@@ -10,7 +10,7 @@ test("GPT SEO restart script validates root Compose and waits for a healthy serv
   assert.match(script, /docker compose up -d --force-recreate --wait --wait-timeout 120 server/);
   assert.doesNotMatch(script, /compose\.prod\.yaml/);
   assert.doesNotMatch(script, /ffp-tool-app/);
-  assert.match(script, /https:\/\/ffp\.b6-team\.site\/health/);
+  assert.match(script, /https:\/\/ffp\.b6-team\.com\/health/);
 });
 
 test("new-store guide restarts GPT SEO with one command", async () => {
