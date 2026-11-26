@@ -74,7 +74,7 @@ Trong **My GPTs**, nhân bản GPT Capozen rồi:
 
 1. Đổi tên, ví dụ `Jeminise SEO Queue`, để người vận hành không chọn nhầm store.
 2. Giữ nguyên Instructions và Knowledge vì các store dùng cùng quy trình SEO.
-3. Giữ nguyên OpenAPI schema và domain `https://ffp.b6-team.site` vì tất cả GPT gọi cùng server.
+3. Giữ nguyên OpenAPI schema và domain `https://ffp.b6-team.com` vì tất cả GPT gọi cùng server.
 4. Chọn **API Key → Bearer**, nhập key mới và lưu GPT. Bearer key sẽ xác định store mà GPT được phép đọc.
 
 ## 6. Kiểm tra

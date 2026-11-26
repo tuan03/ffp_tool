@@ -525,7 +525,7 @@ test("HTTP Handler serves /mcp/ads/install.ps1 and /api/ads-intelligence/mcp/use
   const scriptReq = {
     method: "GET",
     url: "/mcp/ads/install.ps1?token=ffp_pat_test_123",
-    headers: { host: "ffp.b6-team.site" },
+    headers: { host: "ffp.b6-team.com" },
   } as unknown as http.IncomingMessage;
   const scriptRes = {
     set statusCode(code: number) { ps1Status = code; },
@@ -545,7 +545,7 @@ test("HTTP Handler serves /mcp/ads/install.ps1 and /api/ads-intelligence/mcp/use
   const shReq = {
     method: "GET",
     url: "/mcp/ads/install.sh?token=ffp_pat_test_unix_456",
-    headers: { host: "ffp.b6-team.site" },
+    headers: { host: "ffp.b6-team.com" },
   } as unknown as http.IncomingMessage;
   const shRes = {
     set statusCode(code: number) { shStatus = code; },

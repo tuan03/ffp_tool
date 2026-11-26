@@ -7,7 +7,7 @@
 # ==============================================================================
 
 param(
-    [string]$ServerUrl = $(if ($env:FFP_SERVER_URL) { $env:FFP_SERVER_URL } else { "https://ffp.b6-team.site" }),
+    [string]$ServerUrl = $(if ($env:FFP_SERVER_URL) { $env:FFP_SERVER_URL } else { "https://ffp.b6-team.com" }),
     [string]$DisplayName = $env:COMPUTERNAME,
     [string]$InstallDirectory = "",
     [switch]$NoStart

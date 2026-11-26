@@ -53,7 +53,7 @@ GPT_SEO_MCP_KEYS_JSON={"capozen":"<capozen-random-mcp-token>"}
 Expose the stateless Streamable HTTP endpoint through HTTPS:
 
 ```text
-POST https://ffp.b6-team.site/mcp/gpt-seo
+POST https://ffp.b6-team.com/mcp/gpt-seo
 Authorization: Bearer <machine-specific-token>
 ```
 
@@ -71,7 +71,7 @@ $env:FFP_SEO_MCP_TOKEN = "<machine-specific-token>"
 
 ```toml
 [mcp_servers.ffpSeo]
-url = "https://ffp.b6-team.site/mcp/gpt-seo"
+url = "https://ffp.b6-team.com/mcp/gpt-seo"
 bearer_token_env_var = "FFP_SEO_MCP_TOKEN"
 ```
 

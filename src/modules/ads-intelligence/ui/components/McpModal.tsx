@@ -31,7 +31,7 @@ export function McpModal({ onClose, client, stores = [] }: McpModalProps): React
   const [createError, setCreateError] = useState<string | null>(null);
   const [createdUserSuccess, setCreatedUserSuccess] = useState<McpUserToken | null>(null);
 
-  const baseUrl = typeof window !== "undefined" ? window.location.origin : "https://ffp.b6-team.site";
+  const baseUrl = typeof window !== "undefined" ? window.location.origin : "https://ffp.b6-team.com";
 
   const fetchUsers = useCallback(async () => {
     if (!client?.listMcpUsers) return;

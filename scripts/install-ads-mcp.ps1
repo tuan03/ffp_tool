@@ -2,11 +2,11 @@
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File .\scripts\install-ads-mcp.ps1 -Token "ffp_pat_..."
 # Or 1-line web install:
-#   irm "https://ffp.b6-team.site/mcp/ads/install.ps1?token=ffp_pat_..." | iex
+#   irm "https://ffp.b6-team.com/mcp/ads/install.ps1?token=ffp_pat_..." | iex
 
 param(
   [string]$Token,
-  [string]$HostUrl = "https://ffp.b6-team.site"
+  [string]$HostUrl = "https://ffp.b6-team.com"
 )
 
 Write-Host "==================================================" -ForegroundColor Cyan

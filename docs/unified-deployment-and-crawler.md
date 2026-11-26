@@ -174,7 +174,7 @@ báo. Chỉ tải asset từ GitHub Release chính thức và đối chiếu fil
 ### Cách 1b: Chạy file cài đặt nhanh (Windows)
 Mở link `cai-agent.bat` của server, tải file rồi nhấp đúp để cài. Server sinh file BAT với đúng domain/IP của link tải, nên không cần truyền tham số thủ công:
 ```text
-https://ffp.b6-team.site/cai-agent.bat
+https://ffp.b6-team.com/cai-agent.bat
 ```
 Trong cùng Wi-Fi, gửi link dùng IP LAN của máy chạy Docker:
 ```text
@@ -186,7 +186,7 @@ http://192.168.1.10:3010/cai-agent.bat
 ### Cách 2: Chạy trực tiếp qua 1 dòng lệnh PowerShell (Remote 1-Liner)
 Người cào mở PowerShell trên Windows và dán 1 dòng lệnh duy nhất:
 ```powershell
-irm https://ffp.b6-team.site/install-agent.ps1 | iex
+irm https://ffp.b6-team.com/install-agent.ps1 | iex
 ```
 
 Trong cùng Wi-Fi, người cài dùng địa chỉ LAN được in ra bởi `npm run dev` hoặc IP của máy chạy Docker:
@@ -199,7 +199,7 @@ Máy chạy Docker phải cho phép kết nối TCP vào cổng `3010` trong Win
 
 ### Cách 3: Chạy trên Linux / macOS
 ```bash
-curl -sSL https://ffp.b6-team.site/install-agent.sh | bash
+curl -sSL https://ffp.b6-team.com/install-agent.sh | bash
 ```
 
 ### Bộ cài đặt tự động làm những gì?

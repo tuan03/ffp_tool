@@ -19,7 +19,7 @@ test("a shareable browser origin is used when no URL is configured", () => {
 test("a loopback browser origin falls back to the public installer", () => {
   assert.equal(resolveAgentInstallServerUrl({
     browserOrigin: "http://localhost:3010",
-  }), "https://ffp.b6-team.site");
+  }), "https://ffp.b6-team.com");
 });
 
 test("configured agent install URL rejects paths and credentials", () => {

@@ -70,7 +70,7 @@ echo Cứ dán xong rồi bấm phím ENTER là được!
 echo ============================================================
 echo.
 
-"%VENV_PYTHON%" "%~dp0ffp_worker.py" login --endpoint https://ffp.b6-team.site/mcp/seo-worker
+"%VENV_PYTHON%" "%~dp0ffp_worker.py" login --endpoint https://ffp.b6-team.com/mcp/seo-worker
 if errorlevel 1 (
     echo.
     echo [LỖI] Đăng nhập thất bại.
@@ -103,7 +103,7 @@ if not exist "%TARGET_WS%" (
     mkdir "%TARGET_WS%" 2>nul
 )
 
-"%VENV_PYTHON%" "%~dp0ffp_worker.py" setup --endpoint https://ffp.b6-team.site/mcp/seo-worker --workspace "%TARGET_WS%" >nul 2>nul
+"%VENV_PYTHON%" "%~dp0ffp_worker.py" setup --endpoint https://ffp.b6-team.com/mcp/seo-worker --workspace "%TARGET_WS%" >nul 2>nul
 if errorlevel 1 (
     if exist "%TARGET_WS%\.agents\skills\ffp-seo\SKILL.md" (
         echo [OK] Codex Workspace đã có cấu hình FFP từ trước. Token mới đã được cập nhật!

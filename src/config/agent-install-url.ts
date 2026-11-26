@@ -1,4 +1,4 @@
-const DEFAULT_PUBLIC_AGENT_INSTALL_URL = "https://ffp.b6-team.site";
+const DEFAULT_PUBLIC_AGENT_INSTALL_URL = "https://ffp.b6-team.com";
 
 interface ResolveAgentInstallServerUrlInput {
   readonly configuredUrl?: string;

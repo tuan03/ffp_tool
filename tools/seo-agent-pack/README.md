@@ -52,9 +52,9 @@ and Linux use `.venv/bin/python` (or activate the environment first).
 
 ```text
 python -m pip install -r requirements.txt
-python ffp_worker.py doctor --endpoint https://ffp.b6-team.site/mcp/seo-worker
-python ffp_worker.py login --endpoint https://ffp.b6-team.site/mcp/seo-worker --profile my-machine
-python ffp_worker.py setup --endpoint https://ffp.b6-team.site/mcp/seo-worker --profile my-machine --workspace /absolute/workspace
+python ffp_worker.py doctor --endpoint https://ffp.b6-team.com/mcp/seo-worker
+python ffp_worker.py login --endpoint https://ffp.b6-team.com/mcp/seo-worker --profile my-machine
+python ffp_worker.py setup --endpoint https://ffp.b6-team.com/mcp/seo-worker --profile my-machine --workspace /absolute/workspace
 ```
 
 Create a token in SEO Queue → Agent Access first. Paste it only at the hidden

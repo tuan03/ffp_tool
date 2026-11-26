@@ -15,7 +15,7 @@
 - Thêm vào `%USERPROFILE%\.codex\config.toml`:
   ```toml
   [mcp_servers.ffpSeo]
-  url = "https://ffp.b6-team.site/mcp/gpt-seo"
+  url = "https://ffp.b6-team.com/mcp/gpt-seo"
   bearer_token_env_var = "FFP_SEO_CAPOZEN_MCP_TOKEN"
   ```
 - Đóng và mở lại Codex/IDE.

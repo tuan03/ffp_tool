@@ -123,7 +123,7 @@ services:
       context: .
       dockerfile: deploy/client/Dockerfile
       args:
-        VITE_AGENT_INSTALL_URL: ${VITE_AGENT_INSTALL_URL:-https://ffp.b6-team.site}
+        VITE_AGENT_INSTALL_URL: ${VITE_AGENT_INSTALL_URL:-https://ffp.b6-team.com}
     image: ${CLIENT_IMAGE:-ghcr.io/tuan03/ffp-tool-client:latest}
     container_name: ffp-client
     restart: unless-stopped

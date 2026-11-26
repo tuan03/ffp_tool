@@ -69,7 +69,7 @@ echo "Dán xong hãy bấm phím ENTER:"
 echo "============================================================"
 echo ""
 
-if ! "$VENV_PYTHON" "$DIR/ffp_worker.py" login --endpoint https://ffp.b6-team.site/mcp/seo-worker; then
+if ! "$VENV_PYTHON" "$DIR/ffp_worker.py" login --endpoint https://ffp.b6-team.com/mcp/seo-worker; then
   echo ""
   echo "[LỖI] Đăng nhập thất bại."
   echo "Vui lòng kiểm tra lại token: tạo mới trên web và thử lại."
@@ -115,7 +115,7 @@ if [ ! -d "$TARGET_WS" ]; then
   fi
 fi
 
-if "$VENV_PYTHON" "$DIR/ffp_worker.py" setup --endpoint https://ffp.b6-team.site/mcp/seo-worker --workspace "$TARGET_WS" 2>/dev/null; then
+if "$VENV_PYTHON" "$DIR/ffp_worker.py" setup --endpoint https://ffp.b6-team.com/mcp/seo-worker --workspace "$TARGET_WS" 2>/dev/null; then
   echo "[OK] Đã thêm cấu hình MCP và Skill vào Workspace: $TARGET_WS"
 else
   if [ -f "$TARGET_WS/.agents/skills/ffp-seo/SKILL.md" ]; then

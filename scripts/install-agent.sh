@@ -2,7 +2,7 @@
 # FFP Tool - Remote Crawler Agent Installer (Linux / macOS)
 set -euo pipefail
 
-SERVER_URL="${1:-${FFP_SERVER_URL:-https://ffp.b6-team.site}}"
+SERVER_URL="${1:-${FFP_SERVER_URL:-https://ffp.b6-team.com}}"
 DISPLAY_NAME="${2:-$(hostname)}"
 AGENT_ROOT="${FFP_AGENT_HOME:-$HOME/.local/share/ffp-crawler-agent}"
 SERVER_URL="${SERVER_URL%/}"

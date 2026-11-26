@@ -195,7 +195,7 @@ export function createAdsMcpHandler(options: AdsMcpHandlerOptions = {}) {
 
     // Serve 1-Click Installer script for PowerShell if requested
     if (req.method === "GET" && parsedUrl.pathname.endsWith("/install.ps1")) {
-      const host = req.headers.host || "ffp.b6-team.site";
+      const host = req.headers.host || "ffp.b6-team.com";
       const isLocal = host.startsWith("localhost") || host.startsWith("127.0.0.1");
       const proto = isLocal ? "http" : "https";
       const baseUrl = `${proto}://${host}`;
@@ -209,7 +209,7 @@ export function createAdsMcpHandler(options: AdsMcpHandlerOptions = {}) {
 
     // Serve 1-Click Installer script for Bash (macOS / Linux) if requested
     if (req.method === "GET" && parsedUrl.pathname.endsWith("/install.sh")) {
-      const host = req.headers.host || "ffp.b6-team.site";
+      const host = req.headers.host || "ffp.b6-team.com";
       const isLocal = host.startsWith("localhost") || host.startsWith("127.0.0.1");
       const proto = isLocal ? "http" : "https";
       const baseUrl = `${proto}://${host}`;

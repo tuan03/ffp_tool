@@ -7,10 +7,10 @@ set -Eeuo pipefail
 # Usage:
 #   sudo bash scripts/setup-vps-host.sh [DOMAIN] [CLIENT_PORT]
 # Example:
-#   sudo bash scripts/setup-vps-host.sh ffp.b6-team.site 3010
+#   sudo bash scripts/setup-vps-host.sh ffp.b6-team.com 3010
 # ==============================================================================
 
-DOMAIN="${1:-ffp.b6-team.site}"
+DOMAIN="${1:-ffp.b6-team.com}"
 CLIENT_PORT="${2:-3010}"
 
 echo "=== Setting up Host Nginx Reverse Proxy for $DOMAIN (target: 127.0.0.1:$CLIENT_PORT) ==="

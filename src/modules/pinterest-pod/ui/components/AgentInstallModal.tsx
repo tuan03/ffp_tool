@@ -114,7 +114,7 @@ export function AgentInstallModal({
           <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 p-3">
             <p className="text-sm font-semibold text-blue-700 dark:text-blue-300">Khác Wi-Fi</p>
             <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">
-              Dùng domain HTTPS đã deploy trên VPS, ví dụ <code>https://ffp.b6-team.site</code>.
+              Dùng domain HTTPS đã deploy trên VPS, ví dụ <code>https://ffp.b6-team.com</code>.
             </p>
           </div>
         </div>

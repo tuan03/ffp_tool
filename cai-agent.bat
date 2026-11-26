@@ -2,7 +2,7 @@
 setlocal
 title Cai Dat FFP Crawler Agent
 set "SERVER_URL=%~1"
-if "%SERVER_URL%"=="" set "SERVER_URL=https://ffp.b6-team.site"
+if "%SERVER_URL%"=="" set "SERVER_URL=https://ffp.b6-team.com"
 echo ==========================================================
 echo        FFP CRAWLER AGENT - CAI DAT TU XA
 echo ==========================================================
