@@ -292,7 +292,8 @@ class PackagedClientTests(unittest.TestCase):
             portable_config = executable.parent / "agent.json"
             portable_config.write_text("{}", encoding="utf-8")
 
-            with patch("sys.frozen", True, create=True), patch("sys.executable", str(executable)):
+            with patch("sys.frozen", True, create=True), patch("sys.executable", str(executable)), \
+                    patch("engine.distributed.client_setup.setup_config_path", return_value=executable.parent / "saved-agent.json"):
                 self.assertEqual(_resolve_config_path(None), portable_config.resolve())
 
     def test_explicit_config_overrides_packaged_default(self) -> None:
