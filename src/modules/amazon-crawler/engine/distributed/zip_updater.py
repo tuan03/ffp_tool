@@ -163,8 +163,9 @@ def apply_update(plan_path: Path) -> int:
     try:
         with AgentInstanceLock(data):
             store = ClientStore(data / "agent.sqlite3")
-            if store.drain_outbox_count() or store.recover_assignments():
+            if store.zip_update_pending_count() or store.recover_assignments():
                 raise ValueError("Agent still has assignments or unacknowledged outbox; update cancelled.")
+            retained_digest = store.zip_update_retained_digest()
             store.set_paused(True)
             with sqlite3.connect(data / "agent.sqlite3") as source, sqlite3.connect(database_backup) as backup:
                 source.backup(backup)
@@ -179,6 +180,8 @@ def apply_update(plan_path: Path) -> int:
                 if (report.get("version") != manifest["version"] or report.get("status") != "PASS"
                         or report.get("clientId") != store.client_id()):
                     raise ValueError("New Agent version, identity or database verification failed.")
+                if store.zip_update_retained_digest() != retained_digest:
+                    raise ValueError("Retained Agent outbox changed during the startup probe.")
 
             try:
                 install_runtime(install, staged, recovery, probe)

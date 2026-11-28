@@ -431,7 +431,7 @@ class DistributedCrawlerAgent:
         if is_paused:
             self._queue_pause_releases()
 
-    async def install_zip_release(self, envelope: dict, archive: Path, notify) -> None:
+    async def install_zip_release(self, envelope: dict, archive: Path, notify, *, on_stage=lambda stage: None) -> None:
         """Drain admission without interrupting active tasks; persist pause before exiting."""
         from .zip_updater import prepare_update, launch_prepared_update
         if self._zip_update_draining:
@@ -440,21 +440,24 @@ class DistributedCrawlerAgent:
             raise ValueError("Persistent Agent configuration is required.")
         self._zip_update_draining = True
         try:
+            on_stage('drain')
             await self.outbound_queue.put({"type": "ready", "availableSlots": 0})
             notify("Đang chờ task hoàn tất và toàn bộ kết quả được server ACK.")
             while (self.active or self.executing_task_ids or not self.assignment_queue.empty()
-                   or self._pause_release_count() or self.store.drain_outbox_count() or not self._is_connected):
+                   or self._pause_release_count() or self.store.zip_update_pending_count() or not self._is_connected):
                 if self.stop_event.is_set():
                     raise ValueError("Agent stopped before update drain completed.")
                 await asyncio.sleep(1)
+            on_stage('prepare')
             notify("Đang chuẩn bị bản cập nhật và bản phục hồi.")
             work = await asyncio.to_thread(prepare_update, self.project_root,
                 self.config.config_file_path, self.config.data_directory, envelope, archive)
             # Recheck after disk preparation; admission stayed closed throughout.
             if (self.active or self.executing_task_ids or not self.assignment_queue.empty()
-                    or self._pause_release_count() or self.store.drain_outbox_count() or not self._is_connected):
+                    or self._pause_release_count() or self.store.zip_update_pending_count() or not self._is_connected):
                 raise ValueError("Agent is no longer drained; update cancelled.")
             self.set_paused(True)
+            on_stage('launch')
             await asyncio.to_thread(launch_prepared_update, work)
             notify(f"Đang cài và khởi động lại. Nhật ký: {work}")
             self._update_exit_requested = True

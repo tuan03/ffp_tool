@@ -22,6 +22,7 @@ from typing import Any
 from . import AGENT_VERSION
 from .client_agent import DistributedCrawlerAgent
 from .client_storage_pressure import storage_warning_text
+from .update_diagnostics import safe_update_error, update_failure_message, UPDATE_STAGE_LABELS
 
 
 def format_status(status: dict[str, Any]) -> str:
@@ -170,8 +171,12 @@ class TrayApplication:
         except Exception as error:
             self._latest_agent_version = None
             self._latest_release_payload = None
+            self._update_message = update_failure_message('catalog', error)
+            self.agent._debug_event('agent_update_failed', stage='catalog',
+                reason=type(error).__name__, error=safe_update_error(error),
+                httpStatus=getattr(error, 'code', None))
             if notify:
-                self._notify(f"Không thể kiểm tra cập nhật: {error}")
+                self._notify(self._update_message)
             return None
 
     def _start_update_check(self, _icon: Any = None, _item: Any = None) -> None:
@@ -251,36 +256,59 @@ class TrayApplication:
     def _run_update_agent(self) -> None:
         latest = self._check_for_update(notify=False)
         if latest is None:
-            self._notify("Không thể xác định phiên bản Agent mới nhất. Hãy kiểm tra kết nối rồi thử lại.")
+            self._notify(self._update_message)
             return
         if self._version_parts(latest) <= self._version_parts(AGENT_VERSION):
             self._notify(f"Agent {AGENT_VERSION} hiện là phiên bản mới nhất. Không cần cập nhật.")
             return
         if self._lifecycle_action_running:
             return
+        # A periodic catalog check must not replace the release while the user confirms.
+        payload = self._latest_release_payload
         if not self._confirm(f"Cập nhật Agent lên {latest}? Tool sẽ chờ task và kết quả gửi xong, rồi tự khởi động lại ở trạng thái tạm ngưng."):
             return
         self._lifecycle_action_running = True
+        stage = 'preflight'
         def report(message: str) -> None:
             self._update_message = message
             if self._icon:
-                self._icon.update_menu()
+                try:
+                    self._icon.update_menu()
+                except Exception as error:
+                    self.agent._debug_event('agent_update_display_failed', stage=stage,
+                        reason=type(error).__name__, error=safe_update_error(error))
+        def set_stage(value: str) -> None:
+            nonlocal stage
+            stage = value
+            self.agent._debug_event('agent_update_stage', stage=stage)
+            report(f"Đang {UPDATE_STAGE_LABELS.get(stage, stage)}…")
+        def retry(attempt: int, error: BaseException) -> None:
+            self.agent._debug_event('agent_update_download_retry', stage=stage, attempt=attempt,
+                reason=type(error).__name__, error=safe_update_error(error))
+            report(f'Kết nối tải bị gián đoạn. Đang thử lại lần {attempt}/3…')
         try:
             from .zip_release import verify_release, require_compatible, download_zip
-            payload = self._latest_release_payload
+            set_stage('preflight')
             if payload is None or self._loop is None or not self._loop.is_running():
                 raise ValueError("Không có thông tin phát hành hoặc agent chưa chạy.")
+            set_stage('compatibility')
             manifest = verify_release(payload["release"])
             require_compatible(manifest, AGENT_VERSION, payload["serverVersion"], payload["protocolVersion"])
+            set_stage('download')
             with tempfile.TemporaryDirectory(prefix="ffp-release-download-") as temporary:
                 archive = Path(temporary) / "release.zip"
-                download_zip(manifest, archive, lambda count, total: report(f"Đang tải bản {latest}: {count * 100 // total}%"))
+                download_zip(manifest, archive,
+                    lambda count, total: report(f"Đang tải bản {latest}: {count * 100 // total}%"),
+                    on_retry=retry, on_stage=set_stage)
                 future = asyncio.run_coroutine_threadsafe(
-                    self.agent.install_zip_release(payload["release"], archive, report), self._loop)
+                    self.agent.install_zip_release(payload["release"], archive, report, on_stage=set_stage), self._loop)
                 future.result()
             self._actions.put("exit")
-        except Exception:
-            report("Cập nhật chưa hoàn tất — kiểm tra kênh phát hành, dung lượng và trạng thái agent.")
+        except Exception as error:
+            self.agent._debug_event('agent_update_failed', stage=stage,
+                reason=type(error).__name__, error=safe_update_error(error),
+                httpStatus=getattr(error, 'code', None))
+            report(update_failure_message(stage, error))
             self._notify(self._update_message)
         finally:
             self._lifecycle_action_running = False

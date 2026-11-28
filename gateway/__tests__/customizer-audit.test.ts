@@ -38,6 +38,14 @@ test("customizer audit exposes current and source JSON with a stable first-image
   assert.equal(context.rendererSchema.controlTypes.text, "TextInputComponent");
 });
 
+test("customizer instructions distinguish optional preview data from broken control references", () => {
+  const context = getCustomizerAuditContext(job());
+  assert.ok(context);
+  assert.match(context.instructions, /Empty fontGroups or placements alone are not an error/);
+  assert.match(context.instructions, /classification mode does not determine/);
+  assert.match(context.instructions, /required control references unavailable/);
+});
+
 test("customizer audit restores only the exact source snapshot and verifies custom", () => {
   const target = job();
   const context = getCustomizerAuditContext(target);

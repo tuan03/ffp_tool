@@ -55,5 +55,18 @@ test("production workflow prepares service tokens and prints server diagnostics 
   const workflow = await readFile(".github/workflows/deploy.yml", "utf8");
   assert.match(workflow, /prepare-production-service-tokens\.py/);
   assert.match(workflow, /EXISTING_SERVICE_TOKEN_ENV_FILE/);
+  assert.match(workflow, /SHOPIFY_PIPELINE_TOKEN\|FFP_ETSY_TOKEN_ENCRYPTION_KEY/);
   assert.match(workflow, /docker compose logs --no-color --tail=200 server/);
+});
+
+test("production deployment creates an Etsy encryption key and preserves existing vault keys exactly", async t => {
+  const fresh = await prepareTokens(t, "NODE_ENV=production\n");
+  assert.equal(fresh.command.status, 0);
+  const key = fresh.contents.match(/FFP_ETSY_TOKEN_ENCRYPTION_KEY='([^']+)'/)?.[1];
+  assert.ok(key && key.length >= 32);
+  assert.ok(!fresh.command.stdout.includes(key));
+  const existing = await prepareTokens(t, "FFP_ETSY_TOKEN_ENCRYPTION_KEY=stale-ci-key\n", "FFP_ETSY_TOKEN_ENCRYPTION_KEY='old-vault-key'\n");
+  assert.equal(existing.command.status, 0);
+  assert.match(existing.contents, /FFP_ETSY_TOKEN_ENCRYPTION_KEY='old-vault-key'/);
+  assert.doesNotMatch(existing.contents, /stale-ci-key/);
 });

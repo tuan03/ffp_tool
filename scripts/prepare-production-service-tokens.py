@@ -13,6 +13,7 @@ TOKEN_KEYS = (
     "REVIEW_IMAGE_BRIDGE_TOKEN",
     "REVIEW_IMAGE_EXTENSION_TOKEN",
     "SHOPIFY_PIPELINE_TOKEN",
+    "FFP_ETSY_TOKEN_ENCRYPTION_KEY",
 )
 TOKEN_PATTERN = re.compile(r"^\s*(?:export\s+)?(" + "|".join(TOKEN_KEYS) + r")\s*=(.*)$")
 
@@ -42,6 +43,9 @@ def prepare_tokens(env_path: Path, previous_path: Path) -> None:
     # even when a stale GitHub ENV_FILE is applied during a later deployment.
     tokens.update({key: value for key, value in read_tokens(previous_path.read_text(encoding="utf-8")).items() if value})
     for key in TOKEN_KEYS:
+        # Rotating a populated encryption key would orphan the encrypted OAuth vault.
+        if key == "FFP_ETSY_TOKEN_ENCRYPTION_KEY" and tokens.get(key):
+            continue
         if len(tokens.get(key, "")) < 24:
             tokens[key] = secrets.token_urlsafe(32)
 
