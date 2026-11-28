@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import { InMemoryStoreRegistry } from "../store-registry";
 import { ShopifyGraphqlClient } from "../shopify-graphql-client";
 import { InMemoryThrottleManager } from "../throttle-manager";
@@ -7,6 +7,11 @@ import { configureAdsGateway } from "../ads-intelligence/gateway-connection";
 import { ShopifyOrdersClient } from "../ads-intelligence/shopify-client";
 
 const period = { since: "2026-09-01", until: "2026-09-30", timezone: "America/Los_Angeles" };
+beforeEach(t => {
+  // Keep the fixture period inside Shopify's 60-day window regardless of run date.
+  if (!("mock" in t)) throw new Error("Test context with timer mocking is required");
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-10-01T12:00:00Z") });
+});
 const order = (id: string, refund = "0.00") => ({ node: {
   id, createdAt: "2026-09-15T12:00:00Z", test: false, cancelledAt: null, displayFinancialStatus: "PAID",
   totalPriceSet: { shopMoney: { amount: "100.00", currencyCode: "USD" } },

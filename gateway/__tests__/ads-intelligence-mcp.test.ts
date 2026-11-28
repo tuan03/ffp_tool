@@ -2,6 +2,9 @@ import "./ads-test-sources";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import http from "node:http";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -450,9 +453,11 @@ test("Gateway HTTP handler serves /api/ads-intelligence/openapi.json and /mcp/in
   assert.equal(parsedMcp.toolsCount, 39);
 });
 
-test("McpUserManager manages users, verifies tokens, and records audit logs", async () => {
+test("McpUserManager manages users, verifies tokens, and records audit logs", async t => {
   const { McpUserManager } = await import("../ads-intelligence/mcp-users");
-  const mgr = new McpUserManager();
+  const storageDir = mkdtempSync(join(tmpdir(), "ffp-mcp-users-test-"));
+  t.after(() => rmSync(storageDir, { recursive: true, force: true }));
+  const mgr = new McpUserManager(storageDir);
 
   const user = mgr.createUser("Test Media Buyer", ["chillgen", "preaureum_real"]);
   assert.ok(user.id.startsWith("usr_"));
