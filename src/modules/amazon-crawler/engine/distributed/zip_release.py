@@ -6,6 +6,9 @@ import hashlib
 import json
 import re
 import stat
+import ssl
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path, PurePosixPath
@@ -138,18 +141,41 @@ def validate_zip(archive: Path, manifest: dict) -> list[str]:
     return names
 
 
-def download_zip(manifest: dict, destination: Path, progress=lambda count, total: None) -> None:
+def _is_temporary_download_error(error: BaseException) -> bool:
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in {408, 429, 500, 502, 503, 504}
+    if isinstance(error, urllib.error.URLError):
+        return isinstance(error.reason, OSError) and not isinstance(error.reason, ssl.SSLError)
+    return isinstance(error, (TimeoutError, ConnectionError))
+
+
+def download_zip(manifest: dict, destination: Path, progress=lambda count, total: None,
+                 *, on_retry=lambda attempt, error: None, on_stage=lambda stage: None) -> None:
     part = destination.with_suffix(".part")
     try:
-        with urllib.request.build_opener(SecureRedirect()).open(require_https(manifest["url"]), timeout=30) as response:
-            with part.open("xb") as output:
-                count = 0
-                while chunk := response.read(1024 * 1024):
-                    count += len(chunk)
-                    if count > manifest["size"]:
-                        raise ValueError("Download exceeds signed release size.")
-                    output.write(chunk)
-                    progress(count, manifest["size"])
+        on_stage('download')
+        for attempt in range(1, 4):
+            try:
+                progress(0, manifest['size'])
+                request = urllib.request.Request(require_https(manifest['url']),
+                    headers={'User-Agent': 'FFP-Agent-Updater', 'Accept': 'application/octet-stream'})
+                with urllib.request.build_opener(SecureRedirect()).open(request, timeout=30) as response:
+                    with part.open("xb") as output:
+                        count = 0
+                        while chunk := response.read(1024 * 1024):
+                            count += len(chunk)
+                            if count > manifest["size"]:
+                                raise ValueError("Download exceeds signed release size.")
+                            output.write(chunk)
+                            progress(count, manifest["size"])
+                break
+            except (OSError, urllib.error.URLError) as error:
+                part.unlink(missing_ok=True)
+                if attempt == 3 or not _is_temporary_download_error(error):
+                    raise
+                on_retry(attempt + 1, error)
+                time.sleep(attempt * 2)
+        on_stage('verify_archive')
         validate_zip(part, manifest)
         part.replace(destination)
     finally:

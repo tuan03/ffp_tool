@@ -191,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             from . import AGENT_VERSION
             from .client_store import ClientStore
             store = ClientStore(config.data_directory / "agent.sqlite3")
-            healthy = store.self_test_database_integrity() and store.drain_outbox_count() == 0 and store.is_paused()
+            healthy = store.self_test_database_integrity() and store.zip_update_pending_count() == 0 and store.is_paused()
             arguments.zip_update_probe.write_text(json.dumps({
                 "status": "PASS" if healthy else "FAIL", "version": AGENT_VERSION,
                 "clientId": store.client_id(),

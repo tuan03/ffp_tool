@@ -633,6 +633,22 @@ class ClientStore:
     def drain_outbox_count(self) -> int:
         return int(self.drain_outbox_counts()["total"])
 
+    def zip_update_pending_count(self) -> int:
+        # Portable updates preserve the local database, including quarantine.
+        # Server-command DRAIN retains its stricter unacknowledged-data contract.
+        counts = self.drain_outbox_counts()
+        return counts['total'] - counts['quarantined']
+
+    def zip_update_retained_digest(self) -> str:
+        digest = hashlib.sha256()
+        with self._connection() as connection:
+            for table in ('outbox_quarantine', 'pending_products', 'pending_results'):
+                digest.update(table.encode())
+                for row in connection.execute(f'SELECT * FROM {table} ORDER BY result_id'):
+                    digest.update(json.dumps(dict(row), sort_keys=True, ensure_ascii=False).encode())
+                    digest.update(b'\n')
+        return digest.hexdigest()
+
     def drain_outbox_counts(self) -> dict[str, int]:
         with self._connection() as connection:
             counts = {

@@ -1,8 +1,10 @@
 import base64
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
+import urllib.error
 import unittest
 from unittest.mock import Mock, patch
 import zipfile
@@ -11,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from engine.distributed.zip_release import (
     EXECUTABLE,
     build_release_catalog_request,
+    download_zip,
     require_compatible,
     validate_zip,
     verify_release,
@@ -51,6 +54,98 @@ class ZipReleaseTests(unittest.TestCase):
         for installed, server, protocol in [("5.2.4", "5.2.3", "5"), ("5.2.3", "5.2.2", "5"), ("5.2.3", "5.2.3", "4")]:
             with self.assertRaises(ValueError):
                 require_compatible(self.manifest, installed, server, protocol)
+
+    def test_download_retries_temporary_network_errors_with_a_bounded_budget(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            opener = Mock()
+            opener.open.side_effect = urllib.error.URLError(TimeoutError('timed out'))
+            retry = Mock()
+            with patch('engine.distributed.zip_release.urllib.request.build_opener', return_value=opener), patch(
+                    'engine.distributed.zip_release.time.sleep') as sleep:
+                with self.assertRaises(urllib.error.URLError):
+                    download_zip(self.manifest, Path(temporary) / 'release.zip', on_retry=retry)
+            self.assertEqual(opener.open.call_count, 3)
+            self.assertEqual(retry.call_count, 2)
+            self.assertEqual(sleep.call_count, 2)
+            self.assertFalse((Path(temporary) / 'release.part').exists())
+
+    def test_download_does_not_retry_permanent_http_errors_or_invalid_archives(self):
+        for failure in (urllib.error.HTTPError('https://example.com', 403, 'Forbidden', {}, None),
+                        ValueError('ZIP checksum mismatch.')):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                opener = Mock()
+                opener.open.side_effect = failure
+                with patch('engine.distributed.zip_release.urllib.request.build_opener', return_value=opener):
+                    with self.assertRaises(type(failure)):
+                        download_zip(self.manifest, Path(temporary) / 'release.zip')
+                self.assertEqual(opener.open.call_count, 1)
+
+    def test_invalid_download_is_not_retried_and_partial_file_is_removed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            opener = Mock()
+            opener.open.return_value = io.BytesIO(b'invalid zip')
+            stages = Mock()
+            with patch('engine.distributed.zip_release.urllib.request.build_opener', return_value=opener):
+                with self.assertRaises(ValueError):
+                    download_zip({**self.manifest, 'size': 11}, Path(temporary) / 'release.zip', on_stage=stages)
+            self.assertEqual(opener.open.call_count, 1)
+            self.assertEqual(stages.call_args.args, ('verify_archive',))
+            self.assertFalse((Path(temporary) / 'release.part').exists())
+
+    def test_tray_reports_the_failed_stage_and_records_the_original_exception(self):
+        from engine.distributed.client_tray import TrayApplication
+        tray = object.__new__(TrayApplication)
+        tray.agent = Mock()
+        tray._loop = Mock()
+        tray._loop.is_running.return_value = True
+        tray._icon = None
+        tray._lifecycle_action_running = False
+        tray._latest_release_payload = {'release': self.envelope(), 'serverVersion': '99.0.0', 'protocolVersion': '5'}
+        tray._check_for_update = Mock(return_value='99.0.0')
+        tray._confirm = Mock(return_value=True)
+        tray._notify = Mock()
+        tray._actions = Mock()
+        with patch('engine.distributed.zip_release.verify_release', return_value=self.manifest), patch(
+                'engine.distributed.zip_release.require_compatible'), patch(
+                'engine.distributed.zip_release.download_zip', side_effect=TimeoutError('timed out')):
+            tray._run_update_agent()
+        self.assertIn('tải', tray._update_message.lower())
+        self.assertIn('UPDATE_DOWNLOAD_FAILED', tray._update_message)
+        tray.agent._debug_event.assert_any_call('agent_update_failed', stage='download',
+            reason='TimeoutError', error='timed out', httpStatus=None)
+        tray._actions.put.assert_not_called()
+        self.assertFalse(tray._lifecycle_action_running)
+
+    def test_tray_menu_failure_cannot_abort_download_and_catalog_snapshot_is_retained(self):
+        from engine.distributed.client_tray import TrayApplication
+        tray = object.__new__(TrayApplication)
+        tray.agent = Mock()
+        tray._loop = Mock()
+        tray._loop.is_running.return_value = True
+        tray._icon = Mock()
+        tray._icon.update_menu.side_effect = OSError('menu unavailable')
+        tray._lifecycle_action_running = False
+        tray._latest_release_payload = {'release': self.envelope(), 'serverVersion': '99.0.0', 'protocolVersion': '5'}
+        tray._check_for_update = Mock(return_value='99.0.0')
+        def confirm(message):
+            tray._latest_release_payload = None
+            return True
+        tray._confirm = confirm
+        tray._notify = Mock()
+        tray._actions = Mock()
+        with patch('engine.distributed.zip_release.verify_release', return_value=self.manifest), patch(
+                'engine.distributed.zip_release.require_compatible'), patch(
+                'engine.distributed.zip_release.download_zip', side_effect=TimeoutError('timed out')) as download:
+            tray._run_update_agent()
+        download.assert_called_once()
+        self.assertIn('UPDATE_DOWNLOAD_FAILED', tray._update_message)
+        self.assertTrue(any(call.args[0] == 'agent_update_display_failed' for call in tray.agent._debug_event.call_args_list))
+
+    def test_diagnostic_details_remove_signed_urls_and_credentials(self):
+        from engine.distributed.update_diagnostics import safe_update_error
+        detail = safe_update_error(ValueError('failed https://example.com/file?sig=private token=secret'))
+        self.assertNotIn('private', detail)
+        self.assertNotIn('secret', detail)
 
     def test_zip_requires_exact_signed_bytes_and_safe_managed_paths(self):
         for unsafe in [None, "../escape", "_internal/../../escape", "_internal/CON.txt", "credentials.json",
@@ -123,11 +218,12 @@ class ZipReleaseTests(unittest.TestCase):
         tray._latest_agent_version = "99.0.0"
         tray._latest_release_payload = {"stale": True}
         tray._update_message = ""
+        tray._lifecycle_action_running = False
         with patch("urllib.request.urlopen", side_effect=OSError("offline")):
             self.assertIsNone(tray._check_for_update(notify=False))
         self.assertIsNone(tray._latest_agent_version)
         self.assertIsNone(tray._latest_release_payload)
-        self.assertIn("chưa kiểm tra được", tray._update_status_text(None))
+        self.assertIn("UPDATE_CATALOG_FAILED", tray._update_status_text(None))
 
     def test_tray_identifies_agent_when_loading_public_release_catalog(self):
         from engine.distributed import AGENT_VERSION
@@ -152,6 +248,24 @@ class ZipReleaseTests(unittest.TestCase):
 
 
 class ZipDrainTests(unittest.IsolatedAsyncioTestCase):
+    async def test_zip_update_preserves_quarantine_without_weakening_server_drain(self):
+        from engine.distributed.client_store import ClientStore
+        with tempfile.TemporaryDirectory() as temporary:
+            store = ClientStore(Path(temporary) / 'agent.sqlite3')
+            store.spool_product(task_id='old-task', lease_id='old-lease', product_key='product',
+                checksum='checksum', payload={'product': {'title': 'Retained product'}})
+            self.assertEqual(store.zip_update_pending_count(), 1)
+            store.quarantine_attempt('old-task', 'old-lease', 'cancelled')
+            self.assertEqual(store.zip_update_pending_count(), 0)
+            self.assertEqual(store.drain_outbox_count(), 1)
+            digest = store.zip_update_retained_digest()
+            self.assertEqual(len(store.quarantined_uploads()), 1)
+            self.assertEqual(store.zip_update_retained_digest(), digest)
+            with store._connection() as connection:
+                connection.execute("UPDATE pending_products SET payload_json='{}'")
+                connection.commit()
+            self.assertNotEqual(store.zip_update_retained_digest(), digest)
+
     async def test_local_update_closes_admission_and_waits_for_outbox_without_cancelling_work(self):
         import asyncio
         from engine.distributed.client_agent import DistributedCrawlerAgent
@@ -168,7 +282,7 @@ class ZipDrainTests(unittest.IsolatedAsyncioTestCase):
             count = Mock(return_value=1)
             prepare = Mock(return_value=root / "prepared")
             launch = Mock()
-            with patch.object(agent.store, "drain_outbox_count", count), patch(
+            with patch.object(agent.store, "zip_update_pending_count", count), patch(
                 "engine.distributed.zip_updater.prepare_update", prepare), patch(
                 "engine.distributed.zip_updater.launch_prepared_update", launch):
                 task = asyncio.create_task(agent.install_zip_release({}, root / "release.zip", Mock()))

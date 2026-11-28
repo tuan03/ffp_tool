@@ -260,7 +260,7 @@ class ClientTrayTests(unittest.TestCase):
         tray._run_update_agent()
 
         tray._notify.assert_called_once()
-        self.assertIn("chưa hoàn tất", tray._notify.call_args.args[0])
+        self.assertIn("UPDATE_PREFLIGHT_FAILED", tray._notify.call_args.args[0])
         tray._confirm.assert_called_once()
         tray._launch_lifecycle_script.assert_not_called()
 
