@@ -14,12 +14,14 @@ test("operator transport binds credentials to crawler routes and rejects redirec
   await transport("https://fixture.test/api/v1/clients");
   await transport("https://fixture.test/api/v1/clients/agent-1/commands?limit=20");
   await transport("https://fixture.test/api/v1/admission-gate");
+  await transport("https://fixture.test/api/v1/asin-discovery/sample");
+  await assert.rejects(transport("https://fixture.test/api/v1/asin-discovery-other"));
   await transport("https://fixture.test/api/v1/dead-letter/actions", { method: "POST" });
   await transport("https://fixture.test/api/v1/crawl-tasks/task-1/attempts");
   await assert.rejects(transport("https://other.test/api/v1/clients"));
   await assert.rejects(transport("https://fixture.test/api/shopify"));
   await assert.rejects(transport("https://fixture.test/api/v1/worker/register"));
-  assert.equal(calls, 5);
+  assert.equal(calls, 6);
 });
 
 test("operator transport dispatches the validated absolute destination", async () => {

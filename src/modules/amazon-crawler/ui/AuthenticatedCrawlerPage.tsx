@@ -19,6 +19,7 @@ import {
   discoverCrawlerOperatorAuth,
 } from "../service";
 import { AmazonCrawlerPage } from "./AmazonCrawlerPage";
+import { createDiscoveryClient } from "../discovery-client";
 import { resolveAmbientCrawlerOperatorFetch } from "./ambient-operator-session";
 import type { AmazonCrawlerPageProps } from "./AmazonCrawlerPage";
 
@@ -34,6 +35,7 @@ type AmazonCrawlerOperatorPageProps = Required<Pick<AmazonCrawlerPageProps,
   | "imageProcessingProfiles"
   | "checkAmazonAsins"
   | "filterShopifyAsins"
+  | "discoveryClient"
   | "etsyClient"
 >>;
 
@@ -44,6 +46,7 @@ export function createAmazonCrawlerOperatorPageProps(
   const options = { engineUrl, fetchImplementation };
   return {
     etsyClient: createEtsyCrawlerClient(options),
+    discoveryClient: createDiscoveryClient(engineUrl, fetchImplementation),
     runAmazonCrawler: createAmazonCrawlerRunner(options),
     loadAmazonCrawlerClients: createAmazonCrawlerClientsLoader(options),
     amazonCrawlerCommands: createAmazonCrawlerCommandController(options),

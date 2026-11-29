@@ -27,7 +27,9 @@ from .global_admission_gate import GlobalAdmissionGate, GlobalAdmissionGateEvent
 from . import image_profile_repository  # Register profile tables before creating metadata.
 from .fleet_circuit_breaker import STATE_KEY as FLEET_BREAKER_STATE_KEY, _default_state as default_fleet_breaker_state
 
-MIGRATION_VERSION = 17
+from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
+
+MIGRATION_VERSION = 18
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -325,4 +327,8 @@ def _migrate_coordinator_connection(engine, connection) -> None:
         EtsyListingRegistry.__table__.create(connection, checkfirst=True)
         EtsyOAuthCredential.__table__.create(connection, checkfirst=True)
         connection.execute(MIGRATIONS.insert().values(version=17))
-        versions.add(17)
+    if 18 not in versions:
+        for table in (DiscoveryProfile, DiscoveryRun, DiscoveryCandidate):
+            table.__table__.create(connection, checkfirst=True)
+        connection.execute(MIGRATIONS.insert().values(version=18))
+        versions.add(18)

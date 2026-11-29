@@ -1,0 +1,111 @@
+import asyncio
+import re
+from urllib.parse import urlencode, urlsplit
+from bs4 import BeautifulSoup
+from ..playwright_pool import CaptchaTimeout, PlaywrightPool
+from .discovery_ai import ask
+
+
+def result_title(card, asin, image):
+    # A card may contain a brand heading before the linked product title.
+    headings = card.select("h2")
+    linked = []
+    for heading in headings:
+        link = heading.find_parent("a", href=True) or heading.find("a", href=True)
+        if link and re.search(r"/(?:dp|gp/product)/" + asin + r"(?:[/?#]|$)", link["href"], re.I):
+            linked.extend([heading.get_text(" ", strip=True), heading.get("aria-label", "")])
+    alternatives = [h.get_text(" ", strip=True) or h.get("aria-label", "") for h in headings]
+    if image:
+        alternatives.append(image.get("alt", ""))
+    best = max(linked, key=len, default="")
+    if len(best.split()) < 4:
+        best = max([best, *alternatives], key=len)
+    return best.strip()
+
+
+def parse_results(html):
+    soup = BeautifulSoup(html, "html.parser")
+    rows = {}
+    for card in soup.select('[data-component-type="s-search-result"][data-asin]'):
+        asin = card.get("data-asin", "").upper()
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+            continue
+        image = card.select_one("img.s-image")
+        title = result_title(card, asin, image)
+        if not title:
+            title = asin
+        source = image.get("src", "") if image else ""
+        rows[asin] = {"asin": asin, "title": title[:600],
+                      "image": source if urlsplit(source).scheme == "https" else ""}
+    if not rows and not re.search(r"\bno results for\b|\bdid not match any products\b",
+                                  soup.get_text(" ", strip=True), re.I):
+        raise ValueError("Amazon chưa trả danh sách sản phẩm có thể đọc. Đã giữ trang để thử lại.")
+    return list(rows.values()), bool(soup.select_one("a.s-pagination-next[href]:not(.s-pagination-disabled)"))
+
+
+def needs_photo(work, title, verdict):
+    if not isinstance(verdict, dict):
+        return False
+    if verdict.get("fit") == "visual":
+        return True
+    intent = work.get("seed") or (work.get("niche", "") + " " + work.get("request", ""))
+    # Marketplace titles sometimes advertise two incompatible silhouettes for the same bag.
+    return (verdict.get("fit") == "match" and re.search(r"\bhand\s?bags?\b", intent, re.I) is not None
+            and re.search(r"\b(tote|briefcase|backpack)s?\b", title, re.I) is not None
+            and not re.search(r"\b(tote|briefcase|backpack)s?\b", intent, re.I))
+
+
+def browser_pool(config):
+    return PlaywrightPool(profile_root=config.data_directory / "discovery-browser", profiles=1,
+                          tabs_per_profile=1, headless=config.limits.headless, captcha_timeout=30, zip_code="90001")
+
+
+async def perform(work, config):
+    if work.get("products"):
+        rows = [dict(row) for row in work["products"]]
+        resolved = {}
+        for row in rows:
+            if len(row["title"].split()) >= 4:
+                continue
+            pool = browser_pool(config)
+            try:
+                html = await asyncio.wait_for(pool.read_discovery_page("https://www.amazon.com/dp/" + row["asin"]), 45)
+            except CaptchaTimeout:
+                break
+            except (TimeoutError, RuntimeError):
+                continue
+            detail = BeautifulSoup(html, "html.parser").select_one("#productTitle")
+            if detail and detail.get_text(" ", strip=True):
+                row["title"] = resolved[row["asin"]] = detail.get_text(" ", strip=True)[:600]
+        assessments = (await ask(work, rows)).get("assessments")
+        if not isinstance(assessments, dict):
+            raise ValueError("Model chưa trả đánh giá phù hợp cho sản phẩm.")
+        visual = [row for row in rows if needs_photo(work, row["title"], assessments.get(row["asin"]))]
+        if visual:
+            from .discovery_images import evidence_sheet
+            sheet, pictured = await asyncio.to_thread(evidence_sheet, visual)
+            for row in visual:
+                assessments[row["asin"]].update(fit="review", reason="Chưa đủ bằng chứng để xác định từ tiêu đề và ảnh.")
+            if pictured:
+                updated = (await ask(work, [row for row in visual if row["asin"] in pictured], sheet)).get("assessments")
+                if not isinstance(updated, dict) or set(updated) != set(pictured):
+                    raise ValueError("Model chưa đánh giá đủ ảnh sản phẩm.")
+                assessments.update(updated)
+        for asin, title in resolved.items():
+            if isinstance(assessments.get(asin), dict):
+                assessments[asin]["resolvedTitle"] = title
+        return {"assessments": assessments}
+    if work["keyword"] is None:
+        plan = await ask(work)
+        return {"queries": plan.get("queries"), "requestedCount": plan.get("requestedCount")}
+    pool = browser_pool(config)
+    url = "https://www.amazon.com/s?" + urlencode({"k": work["keyword"], "page": work["page"],
+                                                    "language": "en_US", "currency": "USD"})
+    try:
+        html = await asyncio.wait_for(pool.read_discovery_page(url), 120)
+    except CaptchaTimeout as error:
+        raise ValueError("Amazon yêu cầu xác minh. Hãy kiểm tra trên máy Windows rồi tiếp tục.") from error
+    except Exception as error:
+        raise ValueError("Chưa mở được trang Amazon hoặc chưa xác nhận được ZIP Mỹ 90001.") from error
+    rows, more = parse_results(html)
+    return {"rows": rows, "more": more}

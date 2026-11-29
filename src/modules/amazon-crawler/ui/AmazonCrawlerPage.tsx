@@ -54,6 +54,8 @@ import { createEtsyCrawlerClient } from "../service";
 import { replaceCrawlerInputWithAsin } from "./asin-filter-input";
 import { analyzeCrawlerInput } from "./crawler-input";
 import { CrawlerWorkspace } from "./components/CrawlerWorkspace";
+import { DiscoveryPanel } from "./components/DiscoveryPanel";
+import { createDiscoveryClient, type DiscoveryClient } from "../discovery-client";
 import type { CrawlerWorkspaceSection } from "./components/CrawlerWorkspace";
 import { filterConnectedCrawlerClients, getCrawlerClientPresence } from "./client-presence";
 
@@ -95,6 +97,7 @@ import { DeleteStoreModal } from "./components/DeleteStoreModal";
 
 export interface AmazonCrawlerPageProps {
   etsyClient?: EtsyCrawlerClient;
+  discoveryClient?: DiscoveryClient;
   checkAmazonAsins?: AmazonAsinChecker;
   filterShopifyAsins?: ShopifyAsinFilter;
   amazonCrawlerJobs?: AmazonCrawlerJobController;
@@ -130,6 +133,7 @@ const CLIENTS_PER_PAGE = 25;
 const JOBS_PER_PAGE = 10;
 const defaultShopifyAsinFilter = createShopifyAsinFilter();
 const defaultEtsyClient = createEtsyCrawlerClient({ engineUrl: "" });
+const defaultDiscoveryClient = createDiscoveryClient("", fetch);
 
 function formatDownloadSize(sizeBytes: number): string {
   return `${(sizeBytes / 1024 / 1024).toFixed(1)} MB`;
@@ -224,6 +228,7 @@ function isNotFoundError(value: unknown): boolean {
 
 export function AmazonCrawlerPage({
   etsyClient = defaultEtsyClient,
+  discoveryClient = defaultDiscoveryClient,
   checkAmazonAsins = createAmazonAsinChecker(),
   filterShopifyAsins = defaultShopifyAsinFilter,
   amazonCrawlerJobs,
@@ -2538,6 +2543,14 @@ export function AmazonCrawlerPage({
     <>
       <CrawlerWorkspace
         section={workspaceSection}
+        discovery={<div className="space-y-3">
+          <label className="inline-flex items-center gap-3 text-sm font-medium">Store tìm ASIN
+            <select className="rounded-lg border border-slate-300 bg-white px-3 py-2 dark:bg-slate-900" value={activeStoreId} disabled={isRunning || isCheckingAsins} onChange={e => handleStoreChange(e.target.value)}>
+              {availableStores.map(s => <option key={s.storeId}>{s.storeId}</option>)}
+            </select>
+          </label>
+          <DiscoveryPanel key={activeStoreId} store={activeStoreId} client={discoveryClient} />
+        </div>}
         onSectionChange={(section) => { setWorkspaceSection(section); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); }}
         summary={<>
 

@@ -1,0 +1,103 @@
+import uuid
+from typing import Literal
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from .asin_discovery import Candidate, locked
+from .discovery_models import DiscoveryProfile
+
+
+class NicheProfile(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    niche: str = Field(min_length=1, max_length=200)
+
+
+class DiscoveryRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    keyword: str | None = Field(default=None, min_length=1, max_length=160)
+    niche: str | None = Field(default=None, min_length=1, max_length=200)
+    agent: str = Field(min_length=1, max_length=64)
+    runner: Literal["codex", "agy"]
+    model: str = Field(min_length=1, max_length=128)
+    effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
+    request: str = Field(default="", max_length=2000)
+    target: int | None = Field(default=None, ge=1)
+
+
+class ReviewAction(BaseModel):
+    action: Literal["stop", "resume", "retry", "select", "clear", "exported", "dismissed", "remove_results", "delete_run"]
+    asins: list[str] = Field(default_factory=list)
+    agent: str | None = None
+    runner: Literal["codex", "agy"] | None = None
+    model: str | None = None
+    effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
+
+
+def install_discovery(app, discovery, send_to_client, require_actor):
+    router = APIRouter(dependencies=[Depends(require_actor)])
+    @router.get("/api/v1/asin-discovery/{store}")
+    def read(store: str, runId: str = ""):
+        return discovery.snapshot(store, runId)
+
+    @router.post("/api/v1/asin-discovery/{store}")
+    def start(store: str, body: DiscoveryRequest, background: BackgroundTasks):
+        run_id = discovery.start(store, body)
+        background.add_task(send_to_client, body.agent, {"type": "work_available"})
+        return {"id": run_id}
+
+    @router.post("/api/v1/asin-discovery/{store}/profile")
+    def save_profile(store: str, body: NicheProfile):
+        with discovery.sessions.begin() as session:
+            session.merge(DiscoveryProfile(store=store, niche=body.niche))
+        return {"niche": body.niche}
+
+    @router.post("/api/v1/asin-discovery/{store}/{run_id}")
+    def update(store: str, run_id: str, body: ReviewAction, background: BackgroundTasks):
+        with discovery.sessions.begin() as session:
+            run = locked(session, run_id)
+            if run.store != store:
+                raise HTTPException(404, "Sai store của lượt tìm.")
+            if run.status == "deleted" and body.action != "delete_run":
+                raise HTTPException(404, "Lượt tìm đã được xóa.")
+            if body.action == "delete_run" or (body.action == "stop" and run.status not in ("done", "paused")):
+                if run.lease and run.status == "running":
+                    background.add_task(send_to_client, run.agent, {"type": "discovery_cancel", "lease": run.lease})
+                run.status, run.lease = ("deleted" if body.action == "delete_run" else "paused"), ""
+                run.state = {**run.state, "reason": "Bạn đã dừng lượt tìm."}
+            elif body.action in ("resume", "retry"):
+                if run.status != "paused":
+                    raise HTTPException(409, "Trạng thái lượt tìm đã thay đổi.")
+                if body.agent and body.runner and body.model:
+                    same_model = (run.agent, run.state["runner"], run.state["model"]) == (body.agent, body.runner, body.model)
+                    effort = run.state.get("effort") if same_model and "effort" not in body.model_fields_set else body.effort
+                    if not discovery.supports(body.agent, body.runner, body.model, effort):
+                        raise HTTPException(409, "Agent, model hoặc mức suy luận đã chọn chưa khả dụng.")
+                    run.agent = body.agent
+                    run.state = {**run.state, "runner": body.runner, "model": body.model, "effort": effort}
+                run.state = {**run.state, "reason": ""}
+                if run.state.get("pending"):
+                    run.status, run.lease = "queued", ""
+                else:
+                    run.status, run.lease = "checking", uuid.uuid4().hex
+                    background.add_task(discovery.verify, run.id, True, run.lease)
+                background.add_task(send_to_client, run.agent, {"type": "work_available"})
+            elif body.action in ("clear", "select", "dismissed", "exported", "remove_results"):
+                asins = list(dict.fromkeys(body.asins))
+                for offset in range(0, len(asins), 500):
+                    rows = session.scalars(select(Candidate).where(Candidate.run_id == run_id,
+                        Candidate.asin.in_(asins[offset:offset + 500])).with_for_update())
+                    for row in rows:
+                        if body.action == "remove_results":
+                            row.decision = "removed"
+                            continue
+                        if row.decision == "removed":
+                            continue
+                        if row.details["status"] != "missing" or (run.state.get("screening") and row.details.get("fit") != "match"):
+                            continue
+                        if body.action in ("exported", "dismissed"):
+                            history = sorted(set(row.details.get("reviewHistory", [])) | {body.action})
+                            row.details = {**row.details, "reviewHistory": history}
+                        row.decision = {"select": "selected", "clear": ""}.get(body.action, body.action)
+        return {"id": run_id}
+
+    app.include_router(router)

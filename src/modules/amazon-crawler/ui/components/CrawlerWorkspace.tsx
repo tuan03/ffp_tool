@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 
-export type CrawlerWorkspaceSection = "crawl" | "results" | "agents" | "diagnostics";
+export type CrawlerWorkspaceSection = "crawl" | "results" | "agents" | "diagnostics" | "discovery";
 
 interface CrawlerWorkspaceProps {
   section: CrawlerWorkspaceSection;
@@ -8,6 +8,7 @@ interface CrawlerWorkspaceProps {
   summary: ReactNode;
   crawl: ReactNode;
   results?: ReactNode;
+  discovery?: ReactNode;
   agents: ReactNode;
   diagnostics: ReactNode;
 }
@@ -18,6 +19,12 @@ const WORKSPACE_SECTIONS = [
     step: "1.",
     label: "Cào sản phẩm",
     icon: "M10.5 3.75a6.75 6.75 0 1 0 0 13.5 6.75 6.75 0 0 0 0-13.5ZM2.25 10.5a8.25 8.25 0 1 1 14.59 5.28l4.69 4.69a.75.75 0 1 1-1.06 1.06l-4.69-4.69A8.25 8.25 0 0 1 2.25 10.5Z",
+  },
+  {
+    id: "discovery",
+    step: "",
+    label: "Tìm ASIN tự động",
+    icon: "M21 21l-5-5m2-6a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   },
   {
     id: "results",
@@ -40,7 +47,7 @@ const WORKSPACE_SECTIONS = [
 ] as const;
 
 export function CrawlerWorkspace({
-  section, onSectionChange, summary, crawl, results, agents, diagnostics,
+  section, onSectionChange, summary, crawl, results, agents, diagnostics, discovery,
 }: CrawlerWorkspaceProps): React.JSX.Element {
   const [isGuideOpen, setIsGuideOpen] = useState(false);
 
@@ -103,6 +110,7 @@ export function CrawlerWorkspace({
       </header>
       {/* Keep panels mounted: navigation must not discard configuration or audit drafts. */}
       <section id="crawler-panel-crawl" aria-label="Cào sản phẩm" hidden={section !== "crawl"} className="space-y-4">{crawl}</section>
+      {section === "discovery" && <section id="crawler-panel-discovery" aria-label="Tìm ASIN tự động">{discovery}</section>}
       <section id="crawler-panel-results" aria-label="Phiên và kết quả" hidden={section !== "results"} className="space-y-4">{results}</section>
       <section id="crawler-panel-agents" aria-label="Quản lý Agent" hidden={section !== "agents"} className="space-y-4">{agents}</section>
       <section id="crawler-panel-diagnostics" aria-label="Chẩn đoán và bảo trì" hidden={section !== "diagnostics"} className="space-y-4">{diagnostics}</section>
