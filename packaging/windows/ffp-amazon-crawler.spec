@@ -12,7 +12,7 @@ analysis = Analysis(
     [str(repository_root / "scripts" / "amazon-crawler-agent.py")],
     pathex=[str(amazon_root)],
     binaries=[],
-    datas=[(str(browser_root), "ms-playwright")],
+    datas=[(str(browser_root), "ms-playwright"), (str(repository_root / "tools/seo-agent-pack/skill/SKILL.md"), ".")],
     hiddenimports=["engine.distributed.client_main", "engine.distributed.client_dashboard_window", "tkinter", "pystray._win32"],
     hookspath=[],
     hooksconfig={},

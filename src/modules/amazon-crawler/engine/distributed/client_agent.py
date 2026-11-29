@@ -28,6 +28,8 @@ from ..etsy_crawler import build_ffp_etsy_crawled_product, merge_etsy_browser_ve
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
 from .discovery_ai import local_catalog as discovery_catalog
 from .discovery_worker import perform as perform_discovery
+from .seo_cli_runner import perform as perform_seo_cli, CliError
+from .seo_cli_identity import prove as prove_seo_identity
 from ..proxy_profiles import resolve_proxy_assignments
 from ..cache import RawFamilyCache
 from ..process_crawler import ProcessCrawler
@@ -183,6 +185,7 @@ class DistributedCrawlerAgent:
         self.active: dict[str, dict[str, Any]] = {}
         self._discovery_task = None
         self._discovery_lease = None
+        self._seo_cli_proof = {}
         self._discovery_models = {}
         self._discovery_efforts = {}
         self.cancel_events: dict[str, set[threading.Event]] = {}
@@ -1159,6 +1162,7 @@ class DistributedCrawlerAgent:
                     acknowledgement = json.loads(await asyncio.wait_for(websocket.recv(), timeout=15))
                     if acknowledgement.get("type") != "hello_ack":
                         raise RuntimeError("Coordinator did not acknowledge the worker protocol.")
+                    self._seo_cli_proof = await asyncio.to_thread(prove_seo_identity, self.config.data_directory, acknowledgement.get("seoChallenge"))
                     await self._apply_reconciliation(acknowledgement)
                     self._is_connected = True
                     self._dashboard_update("activity", "connected")
@@ -1233,6 +1237,12 @@ class DistributedCrawlerAgent:
                     await self.outbound_queue.put({"type": "ready", "availableSlots": self._available_slots(),
                         "lastProcessedCommandSequence": self.store.last_processed_command_sequence(),
                         "appliedExecutionState": self._remote_execution_state})
+            elif message_type == "seo_cli_assignment":
+                if self._available_slots() and not self._global_admission_stopped and not self._discovery_task:
+                    self._discovery_task = asyncio.create_task(self._run_seo_cli(payload))
+                else:
+                    await self.outbound_queue.put({"type": "seo_cli_result", "id": payload["id"],
+                                                   "ticket": payload["ticket"], "reason": "AGENT_BUSY"})
             elif message_type == "discovery_assignment":
                 if self._available_slots() and not self._global_admission_stopped and not self._discovery_task:
                     self._discovery_lease = payload["lease"]
@@ -1492,6 +1502,18 @@ class DistributedCrawlerAgent:
                 })
                 await asyncio.sleep(1)
 
+    async def _run_seo_cli(self, work):
+        try:
+            reason = await perform_seo_cli(work, self.config)
+        except CliError as error:
+            reason = str(error)
+        except Exception:
+            reason = "CLI_UNAVAILABLE"
+        finally:
+            self._discovery_task = None
+        await self.outbound_queue.put({"type": "seo_cli_result", "id": work["id"],
+                                       "ticket": work["ticket"], "reason": reason})
+
     async def _refresh_discovery_models(self):
         while True:
             self._discovery_models, self._discovery_efforts = await asyncio.to_thread(discovery_catalog)
@@ -1530,6 +1552,8 @@ class DistributedCrawlerAgent:
             await self.outbound_queue.put({
                 "type": "heartbeat",
                 "discoveryRelevance": True,
+                "seoCliVersion": 1,
+                "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,
                 "discoveryEfforts": self._discovery_efforts,
                 "status": "paused" if self._paused else (

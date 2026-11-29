@@ -176,6 +176,10 @@ export function canRetryJob(job: GptSeoJob): boolean {
   return job.status === "FAILED" || job.status === "WAITING_INPUT" || job.status === "NEEDS_CHANGES";
 }
 
+export function canProcessCliJob(job: GptSeoJob): boolean {
+  return job.settings.provider === "codex_mcp" && (job.status === "PENDING" || canRetryJob(job));
+}
+
 function readSourceString(job: GptSeoJob, keys: readonly string[]): string | undefined {
   if (!job.original || typeof job.original !== "object" || Array.isArray(job.original)) return undefined;
   const source = job.original as Readonly<Record<string, unknown>>;

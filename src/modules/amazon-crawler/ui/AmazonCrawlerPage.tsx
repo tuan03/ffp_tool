@@ -3050,7 +3050,7 @@ export function AmazonCrawlerPage({
                     onChange={(event) => updateSetting("autoSyncAfterSeo", event.target.checked)} />
                   <span aria-hidden="true" className="relative mt-0.5 h-6 w-11 shrink-0 rounded-full bg-slate-300 dark:bg-slate-700 transition-colors peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400 after:content-[''] after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
                   <span><strong className="font-bold">Tự sync sau Codex SEO</strong>
-                    <span className="mt-0.5 block max-w-[85ch] text-xs leading-5 text-slate-600 dark:text-slate-400">Chờ SEO và ảnh hoàn tất, tự sync và bật các Sales Channels được phép. Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.</span>
+                    <span className="mt-0.5 block max-w-[85ch] text-xs leading-5 text-slate-600 dark:text-slate-400">Chờ SEO và ảnh hoàn tất, tự sync lên Shopify ở trạng thái nháp (Draft). Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.</span>
                   </span>
                 </label>
               </section>

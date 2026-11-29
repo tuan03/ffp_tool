@@ -18,6 +18,27 @@ def catalog(value):
             for cli, models in value.items() if cli in ("codex", "agy") and isinstance(models, list)}
 
 
+def model_catalog(models, capabilities):
+    models = catalog(models)
+    capabilities = capabilities if isinstance(capabilities, dict) else {}
+    details = {}
+    for cli, names in models.items():
+        offered = capabilities.get(cli)
+        if not isinstance(offered, dict):
+            continue
+        details[cli] = {}
+        for name in names:
+            spec = offered.get(name)
+            if not isinstance(spec, dict) or not isinstance(spec.get("levels"), list):
+                continue
+            levels = list(dict.fromkeys(level for level in spec["levels"][:16]
+                                        if isinstance(level, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", level)))
+            if levels:
+                default = spec.get("default")
+                details[cli][name] = {"levels": levels, "default": default if default in levels else None}
+    return models, details
+
+
 def apply_page(rows, page, keyword):
     for item in page:
         asin = item.get("asin")
@@ -46,24 +67,7 @@ class Discovery:
         self.agent_names = {}
 
     def register_models(self, agent, models, capabilities):
-        self.agents[agent] = catalog(models)
-        capabilities = capabilities if isinstance(capabilities, dict) else {}
-        details = {}
-        for cli, names in self.agents[agent].items():
-            offered = capabilities.get(cli)
-            if not isinstance(offered, dict):
-                continue
-            details[cli] = {}
-            for name in names:
-                spec = offered.get(name)
-                if not isinstance(spec, dict) or not isinstance(spec.get("levels"), list):
-                    continue
-                levels = list(dict.fromkeys(level for level in spec["levels"][:16]
-                                            if isinstance(level, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", level)))
-                if levels:
-                    default = spec.get("default")
-                    details[cli][name] = {"levels": levels, "default": default if default in levels else None}
-        self.efforts[agent] = details
+        self.agents[agent], self.efforts[agent] = model_catalog(models, capabilities)
 
     def supports(self, agent, runner, model, effort):
         return model in self.agents.get(agent, {}).get(runner, []) and (

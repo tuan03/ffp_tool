@@ -473,7 +473,7 @@ test("syncSingleProduct coordinates required operations through an injected Shop
   assertStrict.equal(result.productId, "gid://shopify/Product/hiep-123");
   assertStrict.equal(result.metafieldSet, true);
   assertStrict.equal(result.assetsUploadedCount, 2);
-  assertStrict.equal(createdStatus, "ACTIVE");
+  assertStrict.equal(createdStatus, "DRAFT");
   assertStrict.equal(createdCategory, "gid://shopify/TaxonomyCategory/hg-3-2");
 
   assertStrict.ok(operationsCalled.some((op) => op.startsWith("createProduct")));
@@ -583,7 +583,7 @@ test("syncSingleProduct updates the mapped Shopify product instead of creating a
     },
     async updateProduct(input) {
       operationsCalled.push(`update:${input.productId}`);
-      assertStrict.equal(input.status, undefined);
+      assertStrict.equal(input.status, "DRAFT");
       return {
         productId: input.productId,
         productHandle: "existing-product",

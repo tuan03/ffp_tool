@@ -408,7 +408,36 @@ export class SeoWorkerRepository {
     });
   }
 
-  async claim(token: string, sessionId: string, runId: string, requestId: string): Promise<{ lease: WorkerLease | null; stopReason?: string }> {
+  async cliJobState(storeId: string, jobId: string): Promise<{ state: string; runId: string | null }> {
+    return this.database.transaction(async sql => {
+      const row = (await sql.query(`SELECT w.state,w.run_id FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
+        WHERE w.store_id=$1 AND w.job_id=$2 AND j.provider='codex_mcp' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''`,
+      [storeId, jobId])).rows[0];
+      return { state: row ? String(row.state) : "REMOVED", runId: row?.run_id ? String(row.run_id) : null };
+    });
+  }
+
+  async cliCandidates(storeId: string, mode: "waiting" | "attention", query: string, jobId: string): Promise<string[]> {
+    return this.database.transaction(async sql => {
+      const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows[0];
+      if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
+      const rows = await sql.query(`SELECT j.id FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
+        WHERE j.store_id=$1 AND j.provider='codex_mcp' AND w.lease_id IS NULL
+        AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''
+        AND (($2='waiting' AND w.state='READY' AND j.status='PENDING') OR
+             ($2='attention' AND w.state IN ('RETRY_WAIT','BLOCKED','FAILED_FINAL') AND j.status IN ('PENDING','WAITING_INPUT','NEEDS_CHANGES','FAILED')))
+        AND ($3='' OR j.id=$3)
+        AND ($4='' OR strpos(lower(concat_ws(' ',j.id,j.payload::jsonb->>'sourceIdentity',
+          CASE WHEN j.payload::jsonb->>'source'='auto_seo' THEN 'Shopify #' || replace(j.payload::jsonb->>'sourceIdentity','gid://shopify/Product/','')
+            ELSE 'ASIN ' || replace(replace(j.payload::jsonb->>'sourceIdentity','amazon:',''),':',' · ') END,
+          coalesce(nullif(trim(j.payload::jsonb#>>'{original,title}'),''),j.payload::jsonb#>>'{original,sourceTitle}'),
+          j.payload::jsonb#>>'{original,handle}',j.payload::jsonb->>'source','Codex MCP','codex_mcp')),lower($4))>0)
+        ORDER BY j.created_at,j.id`, [storeId, mode, jobId, query.trim()]);
+      return rows.rows.map(row => String(row.id));
+    });
+  }
+
+  async claim(token: string, sessionId: string, runId: string, requestId: string, jobId?: string): Promise<{ lease: WorkerLease | null; stopReason?: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
       await this.session(sql, principal, sessionId);
@@ -417,15 +446,17 @@ export class SeoWorkerRepository {
       await this.recoverInTransaction(sql);
       const run = await this.getRun(sql, principal, runId);
       if (run.session_id !== sessionId) throw new SeoWorkerError("STALE_SESSION");
-      return this.idempotent(sql, `${sessionId}:claim`, requestId, { runId }, async () => {
+      return this.idempotent(sql, `${sessionId}:claim`, requestId, jobId ? { runId, jobId } : { runId }, async () => {
         if (run.state !== "RUNNING") return { lease: null, stopReason: String(run.stop_reason || "RUN_NOT_RUNNING") };
         if (principal.expiresAt !== null && principal.expiresAt - this.now() < WORKER_DEFAULTS.leaseMs) throw new SeoWorkerError("TOKEN_EXPIRING_SOON");
         const existing = (await sql.query("SELECT * FROM seo_worker_jobs WHERE store_id=$1 AND worker_id=$2 AND lease_id IS NOT NULL", [principal.storeId, principal.workerId])).rows[0];
         if (existing) throw new SeoWorkerError("LEASE_ALREADY_ACTIVE");
         const candidate = (await sql.query(`SELECT w.* FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
           WHERE w.store_id=$1 AND w.state='READY' AND j.status='PENDING' AND j.provider='codex_mcp'
-          ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF w,j SKIP LOCKED`, [principal.storeId])).rows[0];
+          AND ($2::text IS NULL OR (j.id=$2 AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''))
+          ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF w,j SKIP LOCKED`, [principal.storeId, jobId ?? null])).rows[0];
         if (!candidate) {
+          if (jobId) return { lease: null, stopReason: "JOB_UNAVAILABLE" };
           const counts = (await sql.query(`SELECT w.state,count(*) AS count FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
             WHERE w.store_id=$1 AND j.provider='codex_mcp' GROUP BY w.state`, [principal.storeId])).rows;
           const retrying = counts.some(row => row.state === "RETRY_WAIT");

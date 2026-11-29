@@ -1,5 +1,5 @@
 import type { GptSeoJob } from "../../types";
-import { canRetryJob, getJobIdentityLabel, getJobIssueSummary, getJobProgressPresentation, getJobSourceTitle, getProviderPresentation } from "../seo-queue-view-model";
+import { canProcessCliJob, canRetryJob, getJobIdentityLabel, getJobIssueSummary, getJobProgressPresentation, getJobSourceTitle, getProviderPresentation } from "../seo-queue-view-model";
 import { CopyJobIdButton } from "./CopyJobIdButton";
 import { QueueProductImage } from "./QueueProductImage";
 import { QueueStatusBadge } from "./QueueStatusBadge";
@@ -7,31 +7,37 @@ import { QueueStatusBadge } from "./QueueStatusBadge";
 interface QueueJobsTableProps {
   readonly jobs: readonly GptSeoJob[];
   readonly isBusy: boolean;
+  readonly offset?: number;
+  readonly canSelectJob?: (job: GptSeoJob) => boolean;
+  readonly cliBlockedReason?: string;
+  readonly currentCliJobId?: string | null;
   readonly retryingJobIds?: ReadonlySet<string>;
   readonly selectedJobIds?: ReadonlySet<string>;
   readonly onToggleSelection?: (jobId: string) => void;
   readonly onTogglePage?: () => void;
   readonly onOpenJob: (jobId: string) => void;
   readonly onRetryJob: (job: GptSeoJob) => void;
+  readonly onProcessJob?: (job: GptSeoJob) => void;
 }
 
-export function QueueJobsTable({ jobs, isBusy, retryingJobIds, selectedJobIds, onToggleSelection, onTogglePage, onOpenJob, onRetryJob }: QueueJobsTableProps): React.JSX.Element {
-  const selectable = jobs.filter(canRetryJob);
+export function QueueJobsTable({ jobs, isBusy, offset = 0, canSelectJob = canRetryJob, cliBlockedReason, currentCliJobId, retryingJobIds, selectedJobIds, onToggleSelection, onTogglePage, onOpenJob, onRetryJob, onProcessJob }: QueueJobsTableProps): React.JSX.Element {
+  const selectable = jobs.filter(canSelectJob);
   const selectedCount = selectable.filter(job => selectedJobIds?.has(job.id)).length;
   return <div role="region" aria-label="Danh sách sản phẩm SEO có thể cuộn" tabIndex={0} className="max-h-[max(360px,calc(100dvh-420px))] overflow-auto">
     <table className="w-full min-w-[940px] table-fixed text-left text-sm">
       <caption className="sr-only">Sản phẩm, checkpoint đã lưu, trạng thái và thao tác xử lý SEO</caption>
-      <colgroup>{onToggleSelection && <col className="w-[4%]" />}<col className={onToggleSelection ? "w-[35%]" : "w-[39%]"} /><col className="w-[22%]" /><col className="w-[25%]" /><col className="w-[14%]" /></colgroup>
+      <colgroup>{onToggleSelection && <col className="w-10" />}<col className="w-12" /><col /><col className="w-[22%]" /><col className="w-[23%]" /><col className="w-[15%]" /></colgroup>
       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-        <tr>{onToggleSelection && <th scope="col" className="px-3 py-3"><input type="checkbox" aria-label="Chọn tất cả trang này" disabled={isBusy || selectable.length === 0} checked={selectedCount > 0 && selectedCount === selectable.length} ref={node => { if (node) node.indeterminate = selectedCount > 0 && selectedCount < selectable.length; }} onChange={onTogglePage} /></th>}<th scope="col" className="px-5 py-3 font-medium">Sản phẩm / Nguồn</th><th scope="col" className="px-4 py-3 font-medium">Tiến độ đã ghi nhận</th><th scope="col" className="px-4 py-3 font-medium">Trạng thái / Cần xử lý</th><th scope="col" className="px-4 py-3 text-right font-medium">Thao tác</th></tr>
+        <tr>{onToggleSelection && <th scope="col" className="px-3 py-3"><input type="checkbox" aria-label="Chọn tất cả trang này" disabled={isBusy || selectable.length === 0} checked={selectedCount > 0 && selectedCount === selectable.length} ref={node => { if (node) node.indeterminate = selectedCount > 0 && selectedCount < selectable.length; }} onChange={onTogglePage} /></th>}<th scope="col" className="px-2 py-3 font-medium">STT</th><th scope="col" className="px-5 py-3 font-medium">Sản phẩm / Nguồn</th><th scope="col" className="px-4 py-3 font-medium">Tiến độ đã ghi nhận</th><th scope="col" className="px-4 py-3 font-medium">Trạng thái / Cần xử lý</th><th scope="col" className="px-4 py-3 text-right font-medium">Thao tác</th></tr>
       </thead>
       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-        {jobs.map(job => {
+        {jobs.map((job, index) => {
           const progress = getJobProgressPresentation(job, false);
           const issue = getJobIssueSummary(job);
           const title = getJobSourceTitle(job);
           return <tr key={job.id} className="align-top transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/60">
-            {onToggleSelection && <td className="px-3 py-4"><input type="checkbox" aria-label={`Chọn ${title}`} checked={selectedJobIds?.has(job.id) ?? false} disabled={isBusy || !canRetryJob(job) || retryingJobIds?.has(job.id)} onChange={() => onToggleSelection(job.id)} /></td>}
+            {onToggleSelection && <td className="px-3 py-4"><input type="checkbox" aria-label={`Chọn dòng ${offset + index + 1}: ${title}`} checked={selectedJobIds?.has(job.id) ?? false} disabled={isBusy || !canSelectJob(job)} onChange={() => onToggleSelection(job.id)} /></td>}
+            <td className="px-2 py-4 text-sm tabular-nums text-slate-500">{offset + index + 1}</td>
             <td className="px-5 py-4"><div className="flex items-start gap-3">
               <QueueProductImage url={job.input.images[0]?.url} />
               <div className="min-w-0 flex-1">
@@ -46,6 +52,8 @@ export function QueueJobsTable({ jobs, isBusy, retryingJobIds, selectedJobIds, o
             </td>
             <td className="px-4 py-4"><QueueStatusBadge status={job.status} />{issue && <p className="mt-2 max-w-72 text-xs leading-5 text-amber-800 dark:text-amber-300">{issue}</p>}</td>
             <td className="px-4 py-4"><div className="flex flex-col items-end gap-2">
+              {onProcessJob && canProcessCliJob(job) &&
+                <button type="button" title={cliBlockedReason || undefined} disabled={isBusy || Boolean(cliBlockedReason) || retryingJobIds?.has(job.id)} onClick={() => onProcessJob(job)} className="rounded-md px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:text-slate-400 dark:text-blue-300">{currentCliJobId === job.id ? "Đã giao cho máy" : "Xử lý bằng CLI"}</button>}
               {canRetryJob(job) && <button type="button" disabled={isBusy || retryingJobIds?.has(job.id)} aria-busy={retryingJobIds?.has(job.id) || undefined} onClick={() => onRetryJob(job)} className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300 dark:hover:bg-amber-950">{retryingJobIds?.has(job.id) ? "Đang thử lại…" : "Thử lại"}</button>}
               <button type="button" onClick={() => onOpenJob(job.id)} className="whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium text-blue-700 hover:bg-blue-50 dark:text-blue-300 dark:hover:bg-blue-950/60">Xem chi tiết</button>
             </div></td>

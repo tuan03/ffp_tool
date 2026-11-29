@@ -501,6 +501,7 @@ export async function pushSeoReviewProductToShopify(
           expectedUpdatedAt: product.sourceShopifyUpdatedAt ?? options.sourceShopifyUpdatedAt,
           force: product.force ?? options.force,
           product: {
+            status: "DRAFT",
             title: product.productTitle,
             descriptionHtml: product.productDescription,
             ...(product.vendor?.trim() ? { vendor: product.vendor.trim() } : {}),
@@ -633,7 +634,7 @@ export async function pushSeoReviewProductToShopify(
           })),
         };
       }),
-      status: "ACTIVE",
+      status: "DRAFT",
     });
 
     const finalProductId = created.productId;

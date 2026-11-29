@@ -421,13 +421,14 @@ export async function syncSingleProduct(
           expectedUpdatedAt,
           force: options.force,
           ...productWriteInput,
+          status: "DRAFT",
         });
       } else {
         throwIfCancelled();
         hasAttemptedProductWrite = true;
         writtenProduct = await gateway.createProduct({
           ...productWriteInput,
-          status: "ACTIVE",
+          status: "DRAFT",
         });
       }
     } finally {

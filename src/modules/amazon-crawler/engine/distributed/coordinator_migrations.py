@@ -29,7 +29,9 @@ from .fleet_circuit_breaker import STATE_KEY as FLEET_BREAKER_STATE_KEY, _defaul
 
 from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 
-MIGRATION_VERSION = 18
+from .seo_cli_models import SeoCliBatch, SeoCliGrant
+
+MIGRATION_VERSION = 19
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -332,3 +334,7 @@ def _migrate_coordinator_connection(engine, connection) -> None:
             table.__table__.create(connection, checkfirst=True)
         connection.execute(MIGRATIONS.insert().values(version=18))
         versions.add(18)
+    if 19 not in versions:
+        for table in (SeoCliGrant, SeoCliBatch):
+            table.__table__.create(connection, checkfirst=True)
+        connection.execute(MIGRATIONS.insert().values(version=19))
