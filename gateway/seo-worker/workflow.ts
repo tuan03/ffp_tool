@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-import { checkExternalSeoKeywords, extractEtsySeoContext, researchExternalSeo, validateExternalSeoAnalysis } from "../../src/modules/seo-content";
+import { checkExternalSeoKeywords, extractEtsySeoContext, hasBlockingSeoKeywordConflict, researchExternalSeo, validateExternalSeoAnalysis } from "../../src/modules/seo-content";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
 import { downloadProductImage } from "../custom-gpt-seo/images";
 import { assertV2WorkerJob, SEO_WORKER_SCHEMA_VERSION } from "../custom-gpt-seo/input-contract";
@@ -125,8 +125,8 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
     keywords(token: string, lease: WorkerLease, requestId: string, keywords: string[], reason: string) {
       return save(token, lease, requestId, "keywords", { stage: "keywords", keywords, reason }, async job => {
         if (!job.checkpoints.research) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
-        const check = await (dependencies.checkKeywords ?? checkExternalSeoKeywords)(keywords, { execution: job.execution });
-        if (check.conflicts.some(conflict => conflict.matches.length)) throw new SeoWorkerError("KEYWORD_CONFLICT");
+        const check = await (dependencies.checkKeywords ?? checkExternalSeoKeywords)(keywords, { execution: job.execution, input: job.input, analysis: job.checkpoints.analysis });
+        if (hasBlockingSeoKeywordConflict(check)) throw new SeoWorkerError("KEYWORD_CONFLICT");
         return { keywords, reason, check };
       });
     },

@@ -179,6 +179,14 @@ const MIGRATIONS: readonly SeoMigration[] = [
       "CREATE INDEX IF NOT EXISTS seo_outbox_handoff_idx ON seo_outbox(handoff_id)",
     ],
   },
+  {
+    version: 4,
+    name: "allow multiple products to target a shared keyword",
+    statements: [
+      `ALTER TABLE seo_keyword_claims DROP CONSTRAINT seo_keyword_claims_pkey,
+        ADD PRIMARY KEY (store_id, normalized_keyword, product_key)`,
+    ],
+  },
 ];
 
 export async function runSeoContentMigrations(pool: Pool): Promise<void> {

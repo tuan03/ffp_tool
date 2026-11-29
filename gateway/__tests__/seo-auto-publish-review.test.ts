@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
-import { buildAutomaticSeoReview } from "../seo-worker/auto-publish-review";
+import { buildAutomaticSeoReview, needsKeywordReview } from "../seo-worker/auto-publish-review";
 
 import { createTestEnqueue } from "./seo-v2-fixtures";
 
@@ -39,6 +39,15 @@ const output = {
     aeo_json_ld: "{\"@context\":\"https://schema.org\",\"@graph\":[]}",
   },
 };
+
+test("changed or potentially competing keyword targets wait for a human review before publish", () => {
+  const result = (previous: string, current: string, reason: string) =>
+    ({ output: { ...output.output, keywordDecisions: [{ previous, current, reason }] } });
+  assert.equal(needsKeywordReview(output), false);
+  assert.equal(needsKeywordReview(result("keep", "keep", "relevant")), false);
+  assert.equal(needsKeywordReview(result("discard", "keep", "shared_product_attribute")), true);
+  assert.equal(needsKeywordReview(result("keep", "keep", "similar_product_target")), true);
+});
 
 test("automatic Review maps finalized SEO, AEO and Shopify media identity", () => {
   const review = buildAutomaticSeoReview(job({

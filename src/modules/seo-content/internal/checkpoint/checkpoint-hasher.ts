@@ -87,6 +87,7 @@ export function computeSeoResultCacheKey(input: {
   readonly promptVersion: string;
   readonly model: string;
   readonly pipelineVersion: string;
+  readonly keywordScope?: Readonly<Record<string, unknown>>;
 }): string {
   return computeStageHash(
     "result-cache",
@@ -94,6 +95,6 @@ export function computeSeoResultCacheKey(input: {
     String(input.corpusRevision),
     input.promptVersion,
     input.model,
-    { pipelineVersion: input.pipelineVersion },
+    { pipelineVersion: input.pipelineVersion, keywordScope: input.keywordScope },
   );
 }

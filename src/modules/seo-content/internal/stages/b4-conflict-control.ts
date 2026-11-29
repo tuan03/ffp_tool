@@ -1,5 +1,6 @@
 import type { ProviderRequestOptions } from "../provider-runtime";
 import { evolveContext } from "../pipeline-context";
+import { findApplicableCatalogPolicy } from "../store-profiles/types";
 import {
   DefaultKeywordConflictAnalyzer,
   type KeywordConflictAnalyzer,
@@ -32,6 +33,18 @@ export interface B4ConflictControlDependencies {
   readonly conflictAnalyzer?: KeywordConflictAnalyzer;
   readonly conflictCorpus?: SeoConflictCorpus;
   readonly execution?: SeoExecutionEnvelope;
+}
+
+export function readShopifyCollectionTitles(execution?: SeoExecutionEnvelope): string[] {
+  const product = execution?.originalSnapshot;
+  if (execution?.source !== "auto_seo" || !product || typeof product !== "object"
+    || !("collections" in product) || !Array.isArray(product.collections)) return [];
+  return product.collections.flatMap((collection: unknown) => {
+    if (!collection || typeof collection !== "object"
+      || !("id" in collection) || typeof collection.id !== "string" || !collection.id.trim()
+      || !("title" in collection) || typeof collection.title !== "string") return [];
+    return [collection.title];
+  });
 }
 
 /**
@@ -139,6 +152,11 @@ export function createB4ConflictControlStage(
         shoppingContext: context.shoppingContext,
         source: {
           niche: context.effectiveNiche ?? context.source.niche,
+          collectionTitles: readShopifyCollectionTitles(dependencies?.execution),
+          verifiedClaims: context.productUnderstanding?.reviewRequired ? [] : findApplicableCatalogPolicy(
+            context.storeProfile, context.productUnderstanding?.physicalProductIdentity,
+            context.effectiveNiche ?? context.source.niche, context.productUnderstanding?.confidence,
+          )?.allowedClaims,
           title: [
             context.productUnderstanding?.physicalProductIdentity,
             context.productUnderstanding?.visualEntities,

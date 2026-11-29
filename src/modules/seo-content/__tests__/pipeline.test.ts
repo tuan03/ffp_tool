@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createSeoPipeline } from "../internal/pipeline";
+import { InMemorySeoCheckpointStore } from "../internal/checkpoint";
 import { evolveContext } from "../internal/pipeline-context";
 import { SeoStageError } from "../internal/pipeline-errors";
 import { JEMINISE_BEDDING_PROFILE } from "../service";
@@ -13,6 +14,21 @@ function createInput(id: string, niche: string) {
     storeProfile: JEMINISE_BEDDING_PROFILE,
   };
 }
+
+test("catalog keyword checkpoint changes rerun B4 and downstream content without repeating image research", async () => {
+  const calls: string[] = [];
+  const pipeline = createSeoPipeline({
+    checkpointStore: new InMemorySeoCheckpointStore(),
+    stages: (["b1", "b2", "b3", "b4", "b5", "b6"] as const).map(name => ({
+      name, async execute(context) { calls.push(name); return context; },
+    })),
+  });
+  const input = createInput("identical-art", "bag");
+  await pipeline.execute(input, { keywordScope: { productId: "a", corpusRevision: 1 } });
+  calls.length = 0;
+  await pipeline.execute(input, { keywordScope: { productId: "b", corpusRevision: 1 } });
+  assert.deepEqual(calls, ["b4", "b5", "b6"]);
+});
 
 test("resume keeps research fallback and checks content facts beyond approved keywords", async () => {
   let productType = "rug";

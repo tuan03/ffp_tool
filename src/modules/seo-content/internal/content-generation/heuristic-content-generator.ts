@@ -8,15 +8,15 @@ import type {
   GeneratedStyleOption,
   KeywordAllocation,
 } from "./content-generation-types";
-import { fitProductTitle, fitSeoDescription, fitSeoTitle, toTitleCase } from "./content-fitters";
+import { fitSeoDescription, toTitleCase } from "./content-fitters";
 import { findUnsupportedClaimsInText } from "./claim-guard";
 import {
   buildHeuristicProductTitle,
+  fitGroundedProductTitle,
   extractVisionDesignConcept,
 } from "./heuristic-title-builder";
 import { buildJsonLdSchema } from "./json-ld-builder";
 import {
-  ensureProductIdentityInTitle,
   sanitizeBeddingTitle,
 } from "../store-profiles";
 
@@ -335,21 +335,11 @@ export class HeuristicContentGenerator implements ContentGenerator {
     };
 
     // 1. Build Product Title (Preserve -> Enrich -> Rebuild policy)
-    let productTitle = buildHeuristicProductTitle({
+    const productTitle = buildHeuristicProductTitle({
       facts,
       keywords: groundedKeywords,
       maxLength: 80,
     });
-    if (facts.storeProfile?.bedding) {
-      productTitle = sanitizeBeddingTitle(productTitle);
-    }
-    if (facts.storeProfile?.titleIdentity) {
-      productTitle = ensureProductIdentityInTitle(
-        productTitle,
-        facts.storeProfile.titleIdentity,
-        80,
-      );
-    }
 
     // 2. Build Intro
     const category = isMeaningfulText(facts.physicalProductIdentity)
@@ -515,21 +505,7 @@ export class HeuristicContentGenerator implements ContentGenerator {
     } else {
       rawSeoTitle = `${productTitle} | Shop Online`;
     }
-    let productSeoTitle = fitSeoTitle(
-      rawSeoTitle,
-      groundedKeywords.primary,
-      constraints.maxSeoTitleLength,
-    );
-    if (facts.storeProfile?.bedding) {
-      productSeoTitle = sanitizeBeddingTitle(productSeoTitle);
-    }
-    if (facts.storeProfile?.titleIdentity) {
-      productSeoTitle = ensureProductIdentityInTitle(
-        productSeoTitle,
-        facts.storeProfile.titleIdentity,
-        constraints.maxSeoTitleLength,
-      );
-    }
+    const productSeoTitle = fitGroundedProductTitle(rawSeoTitle, facts, constraints.maxSeoTitleLength);
 
     // 7. Build SEO Description (<= 160 chars)
     let productSeoDescription: string;

@@ -8,6 +8,37 @@ import type { ConflictResult, ProductUnderstanding, ShoppingContext } from "../i
 import type { SeoContentInput } from "../types";
 import { TEST_STORE_PROFILE } from "./test-profile";
 
+test("B5 preserves the evidenced season, motif and product type in both final titles", async () => {
+  const initial = createInitialContext({ niche: "Handbag", images: [], storeProfile: TEST_STORE_PROFILE });
+  for (const motif of ["Santa Claus", "Snowman"]) {
+    const context = evolveContext(initial, {
+      productUnderstanding: {
+        physicalProductIdentity: "crossbody bag", visualEntities: `${motif} with red Christmas ornaments`,
+        typography: { visibleTexts: [], styleSummary: "" }, sceneContext: "", confidence: 0.99,
+      },
+      shoppingContext: { targetAudience: [], suitableOccasions: ["Christmas"], useCases: [], buyerIntentKeywords: [] },
+      conflictResult: { approvedKeywords: ["crossbody bag"], discardedKeywords: [], conflictReasons: {} },
+    });
+    const longTitle = `Crossbody Bag for Women with a Colorful Festive Design for Everyday Outfits and Parties - ${motif} Christmas`;
+    for (const title of [longTitle, "Crossbody Bag", "Christmas Crossbody Bag", "Floral Christmas Crossbody Bag"]) {
+      const { contentResult } = await executeB5ContentGeneration(context, {
+        generator: { generate: async () => ({
+          productTitle: title, productSeoTitle: title, intro: "Seasonal artwork.", closing: "Explore the design.",
+          guidance: [], bullets: [], productSeoDescription: "Discover the design details.",
+        }) },
+      });
+      assert.ok(contentResult);
+      for (const fitted of [contentResult.productTitle, contentResult.productSeoTitle]) {
+        assert.match(fitted, new RegExp(motif, "i"));
+        assert.match(fitted, /Christmas/i);
+        assert.match(fitted, /crossbody bag/i);
+      }
+      assert.ok(contentResult.productTitle.length <= 80);
+      assert.ok(contentResult.productSeoTitle.length <= 70);
+    }
+  }
+});
+
 test("B5 integration produces bounded, formatted content without generating a writable handle", async () => {
   const source: SeoContentInput = { niche: "Apparel", images: [{ id: "hero", url: "https://cdn.example.test/hero.webp" }], storeProfile: TEST_STORE_PROFILE };
   const productUnderstanding: ProductUnderstanding = { typography: { visibleTexts: ["WILLIAM 64"], styleSummary: "vintage gothic lettering" }, visualEntities: "black cat and moon illustration", sceneContext: "unknown", physicalProductIdentity: "t-shirt", identityCandidates: ["t-shirt"], excludedSceneEntities: [], confidence: 0.98, reviewRequired: false };
@@ -24,4 +55,44 @@ test("B5 integration produces bounded, formatted content without generating a wr
   assert.equal(content.productHandle, undefined);
   assert.equal(contextAfterB5.contentGenerationMetadata?.corpusRevision, 42);
   assert.ok(!contextAfterB5.contentGenerationMetadata?.targetedKeywords.includes("cheap cat shirts"));
+});
+
+test("B5 uses confirmed collection occasions and rejects Christmas inferred only from shopping context", async () => {
+  const initial = createInitialContext({ niche: "Handbag", images: [], storeProfile: TEST_STORE_PROFILE });
+  for (const verified of [true, false]) {
+    const motif = verified ? "Snowman" : "Black";
+    const context = evolveContext(initial, {
+      productUnderstanding: {
+        physicalProductIdentity: "crossbody bag", visualEntities: motif,
+        typography: { visibleTexts: [], styleSummary: "" }, sceneContext: "Christmas tree", confidence: 0.99,
+      },
+      shoppingContext: { targetAudience: [], suitableOccasions: ["Christmas"], useCases: [], buyerIntentKeywords: [] },
+      conflictResult: {
+        approvedKeywords: ["crossbody bag"], discardedKeywords: [], conflictReasons: {},
+        supportedOccasions: verified ? ["Christmas"] : [],
+      },
+    });
+    const draftTitle = verified ? "Snowman Crossbody Bag" : "Christmas Crossbody Bag";
+    const { contentResult } = await executeB5ContentGeneration(context, {
+      generator: { generate: async () => ({
+        productTitle: draftTitle, productSeoTitle: draftTitle, intro: "Design details.", closing: "Explore the design.",
+        guidance: [], bullets: [], productSeoDescription: "Discover the artwork.",
+      }) },
+    });
+    assert.ok(contentResult);
+    for (const title of [contentResult.productTitle, contentResult.productSeoTitle]) {
+      assert.match(title, new RegExp(motif, "i"));
+      assert.match(title, /crossbody bag/i);
+      assert.equal(/Christmas/i.test(title), verified);
+    }
+    if (!verified) {
+      await assert.rejects(executeB5ContentGeneration(context, {
+        generator: { generate: async () => ({
+          productTitle: "Black Crossbody Bag", productSeoTitle: "Black Crossbody Bag",
+          intro: "A Christmas motif for the holidays.", closing: "Discover this design.", guidance: [], bullets: [],
+          productSeoDescription: "Discover this Christmas design.",
+        }) },
+      }), /unsupported occasion/i);
+    }
+  }
 });

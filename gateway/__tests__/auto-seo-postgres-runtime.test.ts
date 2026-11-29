@@ -11,6 +11,7 @@ import { AutoSeoPostgresRepository, requireLocalAutoSeoDatabase } from "../auto-
 import { recoverAutoSeoHandoffs } from "../custom-gpt-seo/auto-seo-outbox";
 import { CustomGptQueue } from "../custom-gpt-seo/queue";
 import type { AutoSeoPostgresBackupInput } from "../auto-seo-postgres-repository";
+import { createTestStoreProfile } from "./seo-v2-fixtures";
 
 const databaseUrl = process.env.AUTO_SEO_TEST_DATABASE_URL;
 const integrationTest = databaseUrl ? test : test.skip;
@@ -18,7 +19,7 @@ const schema = "auto_seo_b3_test";
 const prefix = `b3-test-${randomUUID()}`;
 let repository: AutoSeoPostgresRepository;
 
-function request(suffix: string, productIds: readonly string[] = ["product-1"]) {
+function request(suffix: string, productIds: readonly string[] = [`${prefix}-${suffix}-product`]) {
   return {
     workflowId: `${prefix}-${suffix}`, storeId: "b3-test-store", shopDomain: "b3-test.myshopify.com",
     products: productIds.map(id => ({ id, handle: id, title: `Title ${id}` })),
@@ -26,7 +27,8 @@ function request(suffix: string, productIds: readonly string[] = ["product-1"]) 
 }
 
 function pendingRecord(suffix: string, settings: string | null = JSON.stringify({ provider: "custom_gpt", batchSize: 5, language: "en-US" })): { record: AutoSeoPostgresBackupInput; settings: string | null } {
-  const product = { id: `gid://shopify/Product/${suffix}`, handle: `handle-${suffix}`, title: `Title ${suffix}` };
+  const product = { id: `gid://shopify/Product/${suffix}`, handle: `handle-${suffix}`, title: `Title ${suffix}`,
+    images: [{ id: "front", url: "https://example.test/front.jpg" }] };
   return { record: {
     backupId: randomUUID(), workflowId: `${prefix}-recovery-${suffix}`, storeId: "b3-test-store", shopDomain: "b3-test.myshopify.com",
     productId: product.id, productHandle: product.handle, productTitle: product.title,
@@ -88,7 +90,7 @@ integrationTest("runtime onConflict update replaces backup and resets status", a
   const input = request("update");
   const runner = async () => ({ success: true, processedCount: 1 });
   const first = await handleAutoSeoRun(input, { backupRepository: repository, seoContentRunner: runner });
-  const second = await handleAutoSeoRun({ ...input, onConflict: "update", products: [{ id: "product-1", handle: "changed", title: "Changed" }] }, { backupRepository: repository, seoContentRunner: async () => {
+  const second = await handleAutoSeoRun({ ...input, onConflict: "update", products: input.products.map(product => ({ ...product, handle: "changed", title: "Changed" })) }, { backupRepository: repository, seoContentRunner: async () => {
     const pending = await repository.findByBackupId(first.backupIds[0] ?? "");
     assert.equal(pending, null);
     return { success: true, processedCount: 1 };
@@ -109,7 +111,7 @@ integrationTest("PostgreSQL recovery selects pending GPT rows and acknowledges a
   try {
     const queue = new CustomGptQueue(queueDb);
     const reopened = new AutoSeoPostgresRepository({ databaseUrl: databaseUrl ?? "", schema });
-    try { await recoverAutoSeoHandoffs(reopened, queue); }
+    try { await recoverAutoSeoHandoffs(reopened, queue, ({ storeId }) => createTestStoreProfile(storeId)); }
     finally { await reopened.close(); }
     assert.equal(queue.list("b3-test-store").length, 1);
     assert.equal((await repository.findByBackupId(pending.record.backupId))?.downstreamStatus, "SENT");

@@ -113,6 +113,7 @@ function toPushProductItem(vm: SeoProductUiViewModel): SeoReviewPushProductItem 
     id: vm.id,
     productId: vm.productId,
     originalStoreId: vm.storeId,
+    sourceOrigin: vm.sourceOrigin,
     asin: vm.asin,
     productTitle: vm.productTitle.value,
     productDescription: vm.productDescription.value,

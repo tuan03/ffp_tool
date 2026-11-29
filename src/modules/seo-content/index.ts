@@ -95,6 +95,7 @@ export type {
   VariantSample,
   VariantSummary,
   SeoContentOutput,
+  SeoKeywordDecision,
   SeoContentPipelineSummary,
   SeoContentRunMetadata,
   SeoPerformanceMetrics,
@@ -113,7 +114,7 @@ export type {
   ClassifiedErrorAction,
   ClassifiedErrorResolution,
 } from "./internal/error-classifier";
-export { validateExternalSeoAnalysis, researchExternalSeo, checkExternalSeoKeywords, finalizeExternalSeo, bindExternalSeoProduct } from "./external-seo";
+export { validateExternalSeoAnalysis, researchExternalSeo, checkExternalSeoKeywords, hasBlockingSeoKeywordConflict, finalizeExternalSeo, bindExternalSeoProduct } from "./external-seo";
 export {
   DEFAULT_STAGE_TIMEOUTS_MS,
   DEFAULT_OVERALL_TIMEOUT_MS,

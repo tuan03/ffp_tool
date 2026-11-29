@@ -12,6 +12,8 @@ export interface SeoConflictSource {
   readonly niche: string;
   readonly title?: string;
   readonly description?: string;
+  readonly collectionTitles?: readonly string[];
+  readonly verifiedClaims?: readonly string[];
   readonly storeId?: string;
   readonly productId?: string;
   readonly handle?: string;

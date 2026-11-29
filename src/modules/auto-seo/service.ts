@@ -67,6 +67,19 @@ export async function runAutoSeoBackupBatches(input: {
         const result = await input.client.runAutoSeoBackup(batchRequest);
         report({ backedUp: progress.backedUp + result.backedUpCount });
         if (result.downstreamStatus !== "SENT") {
+          if (result.failedProductIds?.length && result.workflowId === batchRequest.workflowId) {
+            const accepted = result.acceptedProductIds ?? [];
+            const skipped = result.skippedProducts ?? [];
+            const completed = [...accepted, ...skipped.map(product => product.productId)];
+            const reported = [...completed, ...result.failedProductIds];
+            if (reported.length === batch.length && new Set(reported).size === batch.length
+                && reported.every(id => batch.some(product => product.id === id))) {
+              const alreadyQueued = skipped.filter(product => product.reason === "ACTIVE_DUPLICATE").length;
+              report({ handedOver: progress.handedOver + accepted.length, skipped: progress.skipped + skipped.length,
+                alreadyQueued: progress.alreadyQueued + alreadyQueued, unchanged: progress.unchanged + skipped.length - alreadyQueued });
+              input.onCompletedProductIds?.(completed);
+            }
+          }
           throw new AppError(`Backup đã lưu nhưng bàn giao thất bại: ${result.downstreamError || "Chưa xác nhận được kết quả"}`, "AUTO_SEO_DOWNSTREAM_FAILED");
         }
         const acceptedIds = result.acceptedProductIds ?? (result.backedUpCount === 0 ? [] : batch.map(product => product.id));

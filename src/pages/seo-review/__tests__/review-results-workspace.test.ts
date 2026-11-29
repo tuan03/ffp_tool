@@ -18,6 +18,15 @@ function createProduct() {
     originalBackup: { productTitle: "Saved original title", productDescription: "<p>Saved original description</p>", handle: "original-handle" } };
 }
 
+test("shows keyword decisions and the other product on the review screen", () => {
+  const product = { ...createProduct(), keywordDecisions: [{ keyword: "Santa Christmas bag", previous: "discard" as const,
+    current: "keep" as const, reason: "similar_product_target", conflictingProductKey: "sku-santa", conflictingTitle: "Santa bag" }] };
+  const html = renderToStaticMarkup(createElement(ReviewResultContent, { product }));
+  assert.match(html, /Santa Christmas bag/);
+  assert.match(html, /sku-santa/);
+  assert.match(html, /Santa bag/);
+});
+
 test("result reader opens on sanitized SEO content, not approval or image tools", () => {
   const product = createProduct();
   const html = renderToStaticMarkup(createElement(ReviewResultContent, { product }));

@@ -158,7 +158,7 @@ test("publish transport sends only approved content with a live version guard", 
     if (request.operation === "metafields.get") return { success: true, storeId: "demo", operation: request.operation, data: { value: null } };
     if (request.operation === "products.update") {
       writes++;
-      assert.deepEqual(request.payload, { id: "gid://shopify/Product/123", expectedUpdatedAt: "v1", product: { ...op.fields, status: "DRAFT" } });
+      assert.deepEqual(request.payload, { id: "gid://shopify/Product/123", expectedUpdatedAt: "v1", product: op.fields });
       assert.equal(request.requestId, "seo-publish-receipt");
       assert.equal(request.mode, "apply");
       return { success: true, storeId: "demo", operation: request.operation, data: {} };

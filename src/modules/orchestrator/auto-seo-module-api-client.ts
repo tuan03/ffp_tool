@@ -788,6 +788,8 @@ function isAutoSeoBackupResponse(value: unknown): value is AutoSeoBackupResponse
   if (response.skippedCount !== undefined && typeof response.skippedCount !== "number") {
     return false;
   }
+  if (response.failedProductIds !== undefined && (!Array.isArray(response.failedProductIds)
+      || !response.failedProductIds.every(id => typeof id === "string"))) return false;
   if (response.skippedProducts !== undefined) {
     if (!Array.isArray(response.skippedProducts)) return false;
     for (const skippedProduct of response.skippedProducts) {

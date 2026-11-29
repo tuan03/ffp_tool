@@ -46,7 +46,7 @@ export interface SeoQueueOptions<TSource = unknown> extends SeoQueueEvents<TSour
   /** Runner thực thi SEO (mặc định: runSeoContent) */
   readonly runner?: (
     input: SeoContentInput,
-    options?: { readonly signal?: AbortSignal },
+    options?: { readonly signal?: AbortSignal; readonly source?: TSource },
   ) => Promise<SeoContentOutput>;
   /** Số tác vụ chạy đồng thời (mặc định: 1, tối đa 3) */
   readonly concurrency?: number;

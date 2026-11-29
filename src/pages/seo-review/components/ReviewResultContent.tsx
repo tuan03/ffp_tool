@@ -3,6 +3,7 @@ import type { KeyboardEvent } from "react";
 
 import { sanitizeHtmlDescription } from "../sanitize-html";
 import { EtsyVariantPreview } from "./EtsyVariantPreview";
+import { KeywordDecisions } from "./KeywordDecisions";
 import { buildProductZoomImages } from "../zoom-image-helper";
 import type { SeoProductUiViewModel, ZoomImageItem } from "../types";
 
@@ -102,6 +103,7 @@ function ResultReader({ product, onZoomImage }: ReviewResultContentProps): React
     <div role="tabpanel" id={`${tabId}-panel-${section}`} aria-labelledby={`${tabId}-tab-${section}`} tabIndex={0}
       className="space-y-6 p-5 focus-visible:outline-2 focus-visible:outline-blue-600">
       {section === 0 && <>
+        <KeywordDecisions decisions={product.keywordDecisions} />
         <section aria-label="Tiêu đề và mô tả SEO" className="space-y-2 rounded-lg bg-slate-50 p-4 dark:bg-slate-800/60">
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400"><h4>SEO title</h4><span className="tabular-nums">{product.seoTitle.value.length} ký tự</span></div>
           <p className="text-lg font-medium leading-7 text-blue-700 dark:text-blue-300">{product.seoTitle.value || "Chưa có SEO title"}</p>

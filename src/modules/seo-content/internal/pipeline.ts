@@ -62,6 +62,7 @@ export function extractContextUpdates(
 }
 
 export interface SeoPipelineExecutionOptions {
+  readonly keywordScope?: Readonly<Record<string, unknown>>;
   readonly signal?: AbortSignal;
   readonly resume?: SeoPipelineResume;
   readonly onStage?: (stage: string, durationMs: number) => void;
@@ -242,6 +243,7 @@ export function createSeoPipeline(
           lastHash,
           promptVer,
           model,
+          stage.name === "b4" ? executionOptions.keywordScope : undefined,
         );
         stageHashes.set(stage.name, sHash);
         lastHash = sHash;

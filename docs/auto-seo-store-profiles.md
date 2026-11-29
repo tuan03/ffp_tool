@@ -30,5 +30,21 @@ never falls back silently to another policy.
   eligibility/idempotency checks; it does not mass-reset historical backups or
   automatically enqueue failed records.
 
-No environment variables, credentials, database migration or Windows Agent
-update is required. Deploy the code change separately from selecting a profile.
+Selecting a store profile requires no environment or credential changes.
+
+## Reviewing keyword decisions
+
+Open a generated product in SEO Review and expand **Đối chiếu từ khóa** to see
+the previous and current keyword decisions for that product. A verified
+Christmas collection or recognizable Christmas artwork can support a seasonal
+target across multiple products in the same store. Within each product,
+equivalent phrases are merged. A competing specific target shows the other
+product and its keyword. Older reviews can have no keyword decision history.
+
+When the keyword decision changes or a specific target overlaps, a Codex Auto SEO
+job waits for manual review before publishing. SEO sync for an existing Auto SEO
+product preserves its Shopify publication status and merchandising tags.
+
+PostgreSQL keyword corpus migration 4 retains existing claims and permits multiple
+product owners per term. Deploy the gateway and processes that write the corpus
+together so they use the same policy.

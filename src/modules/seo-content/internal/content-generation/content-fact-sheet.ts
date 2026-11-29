@@ -1,5 +1,6 @@
 import { findExcludedLiteral, normalizeExcludedLiterals, redactExcludedLiterals } from "../literal-text-guard";
 import { findApplicableCatalogPolicy, projectStoreContentProfile } from "../store-profiles/types";
+import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 
 import type { SeoContentInput } from "../../types";
 import type { ProductUnderstanding, SeoPipelineContext } from "../domain-types";
@@ -79,8 +80,10 @@ export function buildContentFactSheet(
     ? redactExcludedLiterals(productUnderstanding.typography.styleSummary, excludedLiteralTexts, "unknown")
     : undefined;
   // Drop a contaminated concept as a whole rather than changing its meaning by word removal.
+  const supportedOccasions = context.conflictResult?.supportedOccasions;
   const safeFraming = (phrases: readonly string[] | undefined): readonly string[] =>
-    (phrases ?? []).filter((phrase) => !findExcludedLiteral(phrase, excludedLiteralTexts));
+    (phrases ?? []).filter((phrase) => !findExcludedLiteral(phrase, excludedLiteralTexts)
+      && (!supportedOccasions || !hasUnsupportedOccasion(phrase, supportedOccasions)));
 
   return {
     originalTitle: [sanitizedProductIdentity, sanitizeFactText(visualEntities)]
@@ -97,6 +100,7 @@ export function buildContentFactSheet(
     visualEntities: sanitizeFactText(visualEntities),
     targetAudience: safeFraming(shoppingContext?.targetAudience),
     occasions: safeFraming(shoppingContext?.suitableOccasions),
+    supportedOccasions,
     useCases: safeFraming(shoppingContext?.useCases),
     personalizationSupported,
     storeProfile,

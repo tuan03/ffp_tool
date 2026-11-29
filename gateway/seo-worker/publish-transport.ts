@@ -49,7 +49,7 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
       try {
         const response = await dispatcher.dispatch({ storeId: op.storeId, operation: "products.update", mode: "apply", requestId: `seo-publish-${op.id}`,
           payload: { id: `gid://shopify/Product/${op.productId}`, expectedUpdatedAt: op.sourceVersion,
-            product: { status: "DRAFT", title: op.fields.title, descriptionHtml: op.fields.descriptionHtml, seo: op.fields.seo,
+            product: { title: op.fields.title, descriptionHtml: op.fields.descriptionHtml, seo: op.fields.seo,
               ...(op.fields.images ? { images: op.fields.images } : {}), ...(op.fields.metafields ? { metafields: op.fields.metafields } : {}) } } });
         if (!response.success) throw new SeoWorkerError("PUBLISH_WRITE_UNCONFIRMED");
       } catch (error) {

@@ -113,6 +113,10 @@ interface DuplicateCluster {
   readonly members: number[];
 }
 
+function orderedIntentTerms(keyword: string): string {
+  return extractCanonicalTokens(keyword).filter(token => !["for", "the", "a", "an", "of"].includes(token)).sort().join(" ");
+}
+
 /**
  * Clusters semantic duplicates and near-duplicates to prevent keyword cannibalization:
  * - Uses Representative-Based Incremental Clustering (Leader Clustering) to prevent
@@ -126,6 +130,7 @@ export function clusterSemanticDuplicates(params: {
   readonly relevantEvaluations: readonly CandidateRelevanceEvaluation[];
   readonly similarityVectors: readonly (readonly number[])[];
   readonly thresholds: ConflictThresholds;
+  readonly differentGroundedModifiers?: (left: string, right: string) => boolean;
 }): SemanticClusteringResult {
   const { relevantEvaluations, similarityVectors, thresholds } = params;
 
@@ -175,6 +180,12 @@ export function clusterSemanticDuplicates(params: {
         }
       }
 
+      if (params.differentGroundedModifiers) {
+        const left = candEval.candidate.keyword;
+        const right = repEval.candidate.keyword;
+        if (orderedIntentTerms(left) === orderedIntentTerms(right)) isDuplicate = true;
+        else if (params.differentGroundedModifiers(left, right)) isDuplicate = false;
+      }
       if (isDuplicate) {
         matchedCluster = cluster;
         break;

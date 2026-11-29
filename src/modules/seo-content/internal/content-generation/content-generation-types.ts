@@ -16,6 +16,8 @@ export interface ContentFactSheet {
   readonly visualEntities?: string;
   readonly targetAudience: readonly string[];
   readonly occasions: readonly string[];
+  /** B4 verified these occasions using the product's own design or collection membership. */
+  readonly supportedOccasions?: readonly string[];
   readonly useCases: readonly string[];
   readonly personalizationSupported: boolean;
   readonly storeProfile?: StoreContentProfile;

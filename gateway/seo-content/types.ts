@@ -34,6 +34,10 @@ export interface SeoContentResult {
   readonly processedCount: number;
   readonly message?: string;
   readonly seoOutputs?: readonly unknown[];
+  readonly productResults?: readonly (
+    | { readonly productId: string; readonly output: SeoContentOutput }
+    | { readonly productId: string; readonly error: string }
+  )[];
   readonly dispatchStatus?: "queued" | "review_ready";
   readonly jobIds?: readonly string[];
   /** Products already owned by another active worker pipeline at dispatch time. */

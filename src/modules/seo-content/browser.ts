@@ -56,5 +56,6 @@ export type {
   SeoContentImageInput,
   SeoContentInput,
   SeoContentOutput,
+  SeoKeywordDecision,
   SeoContentRunOptions,
 } from "./types";

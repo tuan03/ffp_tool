@@ -92,7 +92,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       IMAGE_VIEW_REQUIRED: "Fetch every imageId with job_get_image under the current lease before analysis.",
       INVALID_ANALYSIS: "Read ffp://seo-worker/contracts analysis schema. Evidence must cover exactly all supplied imageIds; use only grounded observations.",
       PRODUCT_IDENTITY_AMBIGUOUS: "Read error.reasons. Correct missing analysis fields only from viewed image evidence. If identity remains uncertain, stop and release for operator review; never lower the threshold or set reviewRequired=false just to pass.",
-      KEYWORD_CONFLICT: "Choose different grounded keywords and submit a new requestId; do not overwrite another product's keywords.",
+      KEYWORD_CONFLICT: "Review the product evidence and revise rejected targets with a new requestId. Auto SEO permits shared descriptive terms across products.",
       STALE_SOURCE: "Stop. Shopify source changed; request operator reassessment, not a forced submission.",
       STALE_LEASE: "Stop mutations for this lease. Read run_status and resume safely.",
       REPAIR_LIMIT_REACHED: "Report a non-retryable validation failure for operator review.",

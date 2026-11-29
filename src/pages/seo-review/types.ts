@@ -8,7 +8,7 @@
 import type { CrawlProduct } from "../../modules/customization-normalizer";
 import type { AmazonCrawlerReviewTarget } from "../../modules/amazon-crawler";
 import type { PodDeliverableItem } from "../../modules/pinterest-pod";
-import type { GeneratedFaqItem } from "../../modules/seo-content";
+import type { GeneratedFaqItem, SeoContentOutput } from "../../modules/seo-content";
 import type { SeoPublishReceipt } from "../../modules/custom-gpt-seo";
 import type { SeoReviewActions, SeoReviewListItem, SeoReviewStage } from "../../shared/seo-review-list";
 
@@ -54,6 +54,7 @@ export interface SeoProductBackup {
 }
 
 export interface SeoProductUiViewModel {
+  readonly keywordDecisions?: SeoContentOutput["keywordDecisions"];
   /** Catalog-only row. Hydrate from its owning backend before reading SEO or performing writes. */
   readonly reviewListItem?: SeoReviewListItem;
   readonly reviewActions?: SeoReviewActions;

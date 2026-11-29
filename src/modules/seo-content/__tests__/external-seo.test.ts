@@ -80,7 +80,17 @@ test("external SEO finalizes without any network and preserves old product keywo
     assert.equal(result.output.aeo_faq?.length, 3);
     assert.match(result.output.aeo_json_ld ?? "", /FAQPage/);
     assert.ok((await corpus.getSnapshot()).products[0]?.keywords.some(keyword => keyword.keyword === "cotton floor rug"));
-    await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, submission, { execution: { ...execution, productId: "2", sourceIdentity: "product-2" }, corpus }), /conflict/i);
+    const shared = await finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, submission, {
+      execution: { ...execution, productId: "2", sourceIdentity: "product-2" }, corpus,
+    });
+    assert.ok(shared.output.keywordDecisions?.some(decision => decision.keyword === "geometric cotton rug"
+      && decision.current === "keep" && decision.conflictingProductKey));
+    await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["Christmas geometric rug"], reason: "Unsupported occasion" }, submission, {
+      execution: { ...execution, productId: "3", sourceIdentity: "product-3" }, corpus,
+    }), /conflict|unsupported/i);
+    await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, submission, {
+      execution: { ...execution, source: "amazon", productId: "4", sourceIdentity: "product-4" }, corpus,
+    }), /conflict/i);
     await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, { ...submission, draft: { ...submission.draft, intro: "Guaranteed waterproof rug" } }, { execution, corpus }), /grounding|claim/i);
     const personalizationAnalysis = {
       ...analysis,

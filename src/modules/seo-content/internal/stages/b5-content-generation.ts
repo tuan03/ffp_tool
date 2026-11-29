@@ -9,23 +9,17 @@ import type {
 import { buildContentFactSheet } from "../content-generation/content-fact-sheet";
 import { allocateKeywords } from "../content-generation/keyword-allocator";
 import { formatProductDescriptionHtml } from "../content-generation/html-description-formatter";
-import {
-  fitProductTitle,
-  fitSeoDescription,
-  fitSeoTitle,
-} from "../content-generation/content-fitters";
+import { fitSeoDescription } from "../content-generation/content-fitters";
 import { validateFinalContent } from "../content-generation/content-result-validator";
 import { HeuristicContentGenerator } from "../content-generation/heuristic-content-generator";
 import { GeminiSeoContentGenerator } from "../content-generation/gemini-content-generator";
 import { FallbackContentGenerator } from "../content-generation/fallback-content-generator";
 import { GoogleGenAIVertexContentGenerator } from "../product-understanding/gemini-content-generator";
 import { buildBeddingSeoDescription } from "../content-generation/heuristic-content-generator";
-import { extractVisionDesignConcept } from "../content-generation/heuristic-title-builder";
+import { extractVisionDesignConcept, fitGroundedProductTitle } from "../content-generation/heuristic-title-builder";
 import {
-  ensureProductIdentityInTitle,
   isJeminiseBeddingProduct,
   JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
-  sanitizeBeddingTitle,
 } from "../store-profiles";
 import { buildJsonLdSchema } from "../content-generation/json-ld-builder";
 import type {
@@ -167,29 +161,8 @@ export async function executeB5ContentGeneration(
     };
   }
 
-  let productTitle = fitProductTitle(draft.productTitle, 80);
-  let productSeoTitle = fitSeoTitle(
-    draft.productSeoTitle,
-    keywords.primary,
-    constraints.maxSeoTitleLength,
-  );
-
-  if (facts.storeProfile?.bedding) {
-    productTitle = sanitizeBeddingTitle(productTitle);
-    productSeoTitle = sanitizeBeddingTitle(productSeoTitle);
-  }
-  if (facts.storeProfile?.titleIdentity) {
-    productTitle = ensureProductIdentityInTitle(
-      productTitle,
-      facts.storeProfile.titleIdentity,
-      80,
-    );
-    productSeoTitle = ensureProductIdentityInTitle(
-      productSeoTitle,
-      facts.storeProfile.titleIdentity,
-      constraints.maxSeoTitleLength,
-    );
-  }
+  const productTitle = fitGroundedProductTitle(draft.productTitle, facts, 80);
+  const productSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength);
 
   let productSeoDescription: string;
   if (facts.storeProfile?.bedding) {

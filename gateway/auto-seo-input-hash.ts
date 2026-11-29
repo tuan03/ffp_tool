@@ -92,6 +92,12 @@ export function normalizeAutoSeoHashInput(
   product: AutoSeoProductPayload,
 ): unknown {
   const seo = asRecord(product.seo);
+  const collections = normalizeRecordArray(product.collections, value => {
+    const collection = asRecord(value);
+    const id = optionalTrimmedString(collection?.id);
+    const title = optionalTrimmedString(collection?.title);
+    return id && title ? { id, title } : null;
+  });
   const tags = Array.isArray(product.tags)
     ? [...new Set(product.tags
       .map(optionalTrimmedString)
@@ -108,6 +114,7 @@ export function normalizeAutoSeoHashInput(
     vendor: optionalTrimmedString(product.vendor) ?? "",
     productType: optionalTrimmedString(product.productType) ?? "",
     tags,
+    ...(collections.length ? { collections } : {}),
     onlineStoreUrl: optionalTrimmedString(product.onlineStoreUrl) ?? "",
     featuredImage: normalizeImage(product.featuredImage),
     images: normalizeRecordArray(product.images, normalizeImage),

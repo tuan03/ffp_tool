@@ -1,4 +1,7 @@
 import type { ContentFactSheet, KeywordAllocation } from "./content-generation-types";
+import { ContentLengthViolationError } from "./content-generation-types";
+import { ensureProductIdentityInTitle, sanitizeBeddingTitle } from "../store-profiles";
+import { buildAttributeEvidence, hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import { fitProductTitle, toTitleCase } from "./content-fitters";
 
 const UNUSABLE_TITLE_PATTERN =
@@ -166,6 +169,58 @@ export function titleContainsVisionConcept(title: string, visionConcept: string)
   return matchCount >= Math.ceil(visionWords.length * 0.6);
 }
 
+function normalizedWords(value: string): string {
+  return (value.toLowerCase().match(/[a-z0-9]+/g) ?? []).join(" ");
+}
+
+function containsPhrase(text: string, phrase: string): boolean {
+  return ` ${normalizedWords(text)} `.includes(` ${normalizedWords(phrase)} `);
+}
+
+/** Fit both titles from the same evidence, reserving room for the identity and distinguishing design. */
+export function fitGroundedProductTitle(rawTitle: string, facts: ContentFactSheet, maxLength: number): string {
+  const title = (facts.storeProfile?.bedding ? sanitizeBeddingTitle(rawTitle) : rawTitle)
+    .replace(/\s*[|–—-]\s*(?:shop online|quality & style|buy now|shop now)\s*$/i, "").trim();
+  const policy = facts.storeProfile?.titleIdentity;
+  const bounded = fitProductTitle(title, maxLength);
+  const shortened = policy ? ensureProductIdentityInTitle(bounded, policy, maxLength) : bounded;
+  if (shortened.length > maxLength) {
+    throw new ContentLengthViolationError("Product identity exceeds the title length budget", "title", shortened.length, maxLength);
+  }
+  const concept = extractVisionDesignConcept(facts);
+  const physicalType = facts.physicalProductIdentity?.trim();
+  if (!physicalType) return shortened;
+
+  const acceptedTypes = policy?.acceptedTerms ?? [physicalType];
+  const identity = acceptedTypes.some(term => containsPhrase(physicalType, term))
+    ? toTitleCase(physicalType)
+    : policy?.preferredTerm ?? toTitleCase(physicalType);
+  const motif = concept?.split(/[,;]|\s+(?:with|against|surrounded by)\s+/i)[0].trim()
+    .replace(/^(?:an? |the )?(?:illustration|depiction|graphic|image|design) of (?:an? |the )?/i, "") ?? "";
+  const supportedOccasions = facts.supportedOccasions ?? buildAttributeEvidence({
+    niche: physicalType, title: facts.visualEntities, description: facts.typographyStyleSummary,
+  }).supportedOccasions;
+  const unsupportedOccasion = hasUnsupportedOccasion(shortened, supportedOccasions);
+  const occasion = supportedOccasions.find(term => containsPhrase(title, term)) ?? supportedOccasions[0];
+  const missingOccasion = occasion && !containsPhrase(shortened, occasion);
+  const simpleTitles = [identity, ...acceptedTypes].flatMap(term =>
+    occasion ? [term, `${occasion} ${term}`, `${term} ${occasion}`] : [term]);
+  const generic = motif && simpleTitles.some(term => normalizedWords(shortened) === normalizedWords(term));
+  // Short, concrete B1 subjects can repair a fluent title that omitted or substituted the artwork.
+  const missingSubject = motif && motif.split(/\s+/).length <= 6 && !titleContainsVisionConcept(shortened, motif);
+  const lostDetail = title.length > maxLength &&
+    (!titleContainsVisionConcept(shortened, motif) || !containsPhrase(shortened, identity));
+  if (!generic && !lostDetail && !missingSubject && !missingOccasion && !unsupportedOccasion) return shortened;
+
+  const extraOccasion = occasion && !containsPhrase(motif, occasion) ? toTitleCase(occasion) : "";
+  const compact = [motif, extraOccasion, containsPhrase(motif, identity) ? "" : identity].filter(Boolean).join(" ");
+  if (compact && compact.length <= maxLength) return compact;
+  const suffix = [occasion, identity].filter(Boolean).join(" ");
+  if (suffix.length > maxLength) return shortened;
+  const design = fitProductTitle(motif, maxLength - suffix.length - 1);
+  return [design, suffix].filter(Boolean).join(" ");
+}
+
 export function enrichTitleWithVisionConcept(
   baseTitle: string,
   visionConcept: string,
@@ -265,6 +320,6 @@ export function buildHeuristicProductTitle(input: TitleBuilderInput): string {
     baseTitle = enrichTitleWithVisionConcept(baseTitle, visionConcept);
   }
 
-  return fitProductTitle(baseTitle, maxLength);
+  return fitGroundedProductTitle(baseTitle, facts, maxLength);
 }
 

@@ -47,7 +47,7 @@ export interface AutoSeoSourceProduct {
  */
 export interface AutoSeoAdapterOptions {
   /** Runner tùy chỉnh (hỗ trợ dependency injection hoặc testing) */
-  readonly runner?: (input: SeoContentInput) => Promise<SeoContentOutput>;
+  readonly runner?: (input: SeoContentInput, source: AutoSeoSourceProduct) => Promise<SeoContentOutput>;
   /** Số lượng sản phẩm xử lý đồng thời tối đa (mặc định: 1, tối đa: 3) */
   readonly concurrency?: number;
   /** Niche mặc định khi sản phẩm không có productType hoặc tags (mặc định: "General") */
@@ -203,7 +203,6 @@ export async function runAutoSeoPipeline(
     };
   }
 
-  const baseRunner = options.runner || runDefaultSeoContent;
   const rawConcurrency = typeof options.concurrency === "number" && !Number.isNaN(options.concurrency)
     ? options.concurrency
     : 1;
@@ -218,7 +217,10 @@ export async function runAutoSeoPipeline(
 
   const queue = createSeoContentQueue<AutoSeoSourceProduct>({
     concurrency,
-    runner: async (seoInput) => baseRunner(seoInput),
+    runner: (seoInput, { source } = {}) => {
+      if (!source) throw new Error("Auto SEO queue item is missing its source product");
+      return options.runner ? options.runner(seoInput, source) : runDefaultSeoContent(seoInput);
+    },
     onItemCompleted: (item, seoOutput) => {
       const product = item.source as AutoSeoSourceProduct;
       const itemResult: AutoSeoItemResult = {

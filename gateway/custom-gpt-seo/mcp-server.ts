@@ -176,7 +176,7 @@ export function createCodexSeoMcpServer(options: CodexSeoMcpServerOptions): McpS
   }, async input => jsonResult(await workflow.research(storeId, PROVIDER, input)));
 
   server.registerTool("choose_seo_keywords", {
-    description: "Check store corpus conflicts and save keywords only when no conflict remains.",
+    description: "Check and save supported keyword targets. Auto SEO allows shared catalog terms and reports overlapping products for review. Revise targets only when the check blocks them.",
     inputSchema: {
       ...mutationSchema,
       keywords: z.array(z.string().min(1).max(120)).min(1).max(10),

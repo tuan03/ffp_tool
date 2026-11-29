@@ -8,6 +8,8 @@ import type {
   SeoProductTitleIdentityPolicy,
   SeoStoreProfile,
 } from "../../shared/seo-content-contract";
+import type { SeoKeywordDecision } from "./internal/domain-types";
+export type { SeoKeywordDecision } from "./internal/domain-types";
 
 export type {
   SeoCatalogOffering,
@@ -55,6 +57,7 @@ export interface GeneratedFaqItem {
 }
 
 export interface SeoContentOutput {
+  readonly keywordDecisions?: readonly SeoKeywordDecision[];
   readonly productTitle: string;
   readonly productDescription: string;
   readonly productSeoTitle: string;
@@ -122,6 +125,7 @@ export interface SeoContentAltOnlyImageOutput {
 }
 
 export interface SeoContentAltOnlyOutput {
+  readonly keywordDecisions?: readonly SeoKeywordDecision[];
   readonly productTitle: string;
   readonly productDescription: string;
   readonly productSeoTitle: string;
