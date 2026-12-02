@@ -33,6 +33,7 @@ interface DiscoveryRun {
   collections: string[];
   reason: string;
   pending?: string[];
+  assessmentLimit?: number;
   lastKeyword?: string;
 }
 
@@ -80,6 +81,7 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
   if (run !== null && (!record(run) || !["id", "agent", "status", "runner", "model", "niche", "request", "reason"].every(k => typeof run[k] === "string")
     || !["pages", "page", "index"].every(k => typeof run[k] === "number") || !strings(run.queries) || !strings(run.collections)
     || (run.target != null && typeof run.target !== "number") || (run.effort != null && typeof run.effort !== "string")
+    || (run.assessmentLimit !== undefined && (typeof run.assessmentLimit !== "number" || !Number.isInteger(run.assessmentLimit) || run.assessmentLimit < 0 || run.assessmentLimit > 12))
     || (run.pending !== undefined && !strings(run.pending)) || (run.lastKeyword !== undefined && typeof run.lastKeyword !== "string"))) return false;
   return Array.isArray(v.rows) && v.rows.every(r => record(r) && typeof r.asin === "string" && /^[A-Z0-9]{10}$/.test(r.asin)
     && ["title", "image", "collection", "decision"].every(k => typeof r[k] === "string") && strings(r.keywords)

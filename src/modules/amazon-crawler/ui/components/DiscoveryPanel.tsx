@@ -72,6 +72,7 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
   const rows = snapshot?.rows ?? [];
   const resultGroup = (row: DiscoveryRow): keyof typeof groups => {
     if (row.fit === "reject" || row.fit === "review") return row.fit;
+    if (row.status === "existing") return "existing";
     if (run?.screening && row.fit !== "match") return "unknown";
     return row.status;
   };
@@ -158,7 +159,7 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
           <strong>{run.status === "running" && run.pending?.length ? "Đang đánh giá sản phẩm" : run.status === "running" && !run.queries.length ? "Đang sinh từ khóa" : states[run.status]}</strong>
           <span>{run.pages} trang đã đọc · {rows.length} ASIN · {snapshot.agentNames?.[run.agent] || run.agent} / {run.model}{run.effort && !run.model.endsWith("-" + run.effort) ? " · " + run.effort : ""}</span>
           {run.target && <span>{matches.length}/{run.target} ASIN {run.screening ? "phù hợp, " : ""}chưa có trên Shopify</span>}
-          {run.pending?.length ? <span>{run.lastKeyword} · {run.pending.length} sản phẩm chờ phân loại</span> : run.status !== "done" && run.queries[run.index] && <span>{run.queries[run.index]} · trang {run.page}</span>}
+          {run.status !== "checking" && run.pending?.length ? <span>{run.lastKeyword} · Nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)} ASIN</span> : run.status !== "done" && run.queries[run.index] && <span>{run.queries[run.index]} · trang {run.page}</span>}
           {run.reason && <span>{run.reason}</span>}
           {run.status === "paused" ? <button className={button} disabled={busy} type="button" onClick={() => void act(() => update("resume"))}>Kiểm tra lại và tiếp tục</button>
             : run.status !== "done" && <button type="button" className={button} disabled={busy} onClick={() => void act(() => update("stop"))}>Dừng tìm</button>}

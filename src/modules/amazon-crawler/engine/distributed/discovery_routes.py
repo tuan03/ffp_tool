@@ -75,11 +75,8 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                     run.agent = body.agent
                     run.state = {**run.state, "runner": body.runner, "model": body.model, "effort": effort}
                 run.state = {**run.state, "reason": ""}
-                if run.state.get("pending"):
-                    run.status, run.lease = "queued", ""
-                else:
-                    run.status, run.lease = "checking", uuid.uuid4().hex
-                    background.add_task(discovery.verify, run.id, True, run.lease)
+                run.status, run.lease = "checking", uuid.uuid4().hex
+                background.add_task(discovery.verify, run.id, True, run.lease)
                 background.add_task(send_to_client, run.agent, {"type": "work_available"})
             elif body.action in ("clear", "select", "dismissed", "exported", "remove_results"):
                 asins = list(dict.fromkeys(body.asins))

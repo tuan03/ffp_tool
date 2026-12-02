@@ -2,7 +2,7 @@
 import re
 import time
 import uuid
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from fastapi import HTTPException
 from .discovery_models import DiscoveryCandidate as Candidate, DiscoveryProfile, DiscoveryRun as Run
 from .discovery_shopify import collections, exact_index
@@ -102,18 +102,25 @@ class Discovery:
                 run.status = "paused"
                 run.state = {**state, "reason": "Model đã ngắt kết nối. Kiểm tra CLI trên máy Windows."}
                 return None
-            run.status, run.lease = "running", uuid.uuid4().hex
-            products = []
-            keyword = None
-            if state.get("pending"):
-                records = session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(state["pending"][:12])).order_by(Candidate.asin))
-                products = [{"asin": r.asin, "title": r.details["title"], "image": r.details.get("image", "")} for r in records]
-                keyword = state["lastKeyword"]
-            elif state["queries"]:
-                keyword = state["queries"][state["index"]]
-            return {"type": "discovery_assignment", "id": run.id, "lease": run.lease, "products": products,
-                    **{k: state[k] for k in ("niche", "request", "target", "collections", "runner", "model", "page")},
-                    "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort")}
+            if state.get("pending") and "assessmentLimit" not in state:
+                # Queued pages saved by older servers still need their Shopify precheck.
+                run.status, run.lease = "checking", uuid.uuid4().hex
+                run_id, lease = run.id, run.lease
+            else:
+                run.status, run.lease = "running", uuid.uuid4().hex
+                products = []
+                keyword = None
+                if state.get("pending"):
+                    records = session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(state["pending"][:state["assessmentLimit"]])).order_by(Candidate.asin))
+                    products = [{"asin": r.asin, "title": r.details["title"], "image": r.details.get("image", "")} for r in records]
+                    keyword = state["lastKeyword"]
+                elif state["queries"]:
+                    keyword = state["queries"][state["index"]]
+                return {"type": "discovery_assignment", "id": run.id, "lease": run.lease, "products": products,
+                        **{k: state[k] for k in ("niche", "request", "target", "collections", "runner", "model", "page")},
+                        "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort")}
+        self.verify(run_id, lease=lease)
+        return None
 
     def disconnected(self, agent):
         with self.sessions.begin() as session:
@@ -148,7 +155,7 @@ class Discovery:
                         state["target"] = count
                     run.status = "queued"
                 elif state.get("pending"):
-                    batch = state["pending"][:12]
+                    batch = state["pending"][:state["assessmentLimit"]]
                     assessments = msg.get("assessments")
                     if not isinstance(assessments, dict) or set(assessments) != set(batch):
                         raise ValueError("Chưa nhận đủ đánh giá theo ASIN. Có thể tiếp tục từ nhóm đã lưu.")
@@ -166,10 +173,7 @@ class Discovery:
                         if isinstance(title, str) and title.strip():
                             row.details = {**row.details, "title": title.strip()[:600]}
                     state["pending"] = state["pending"][len(batch):]
-                    if state["pending"]:
-                        run.status = "queued"
-                    else:
-                        run.status, run.lease = "checking", uuid.uuid4().hex
+                    self._advance_verified_page(session, run, state)
                 else:
                     items = msg.get("rows")
                     if not isinstance(items, list) or len(items) > 150 or not isinstance(msg.get("more"), bool):
@@ -195,10 +199,7 @@ class Discovery:
                         state["page"] += 1
                     else:
                         state.update(index=state["index"] + 1, page=1, dry=0)
-                    if state["pending"]:
-                        run.status = "queued"
-                    else:
-                        run.status, run.lease = "checking", uuid.uuid4().hex
+                    run.status, run.lease = "checking", uuid.uuid4().hex
             except (TypeError, AttributeError, ValueError) as error:
                 run.status, state["reason"] = "paused", str(error)[:300]
             run.state = state
@@ -210,14 +211,17 @@ class Discovery:
             store = run.store
             if run.status != "checking" or run.lease != lease:
                 return
-            asins = [row.asin for row in session.scalars(select(Candidate).where(Candidate.run_id == run_id, Candidate.decision != "removed"))
-                     if row.details["status"] == "unknown" and row.details.get("fit") not in ("review", "reject")]
+            unknown = select(Candidate.asin).where(Candidate.run_id == run_id, Candidate.decision != "removed",
+                Candidate.details["status"].as_string() == "unknown")
+            asins = list(session.scalars(unknown))
         try:
             matches = exact_index(store, fresh) if asins else {}
             activity = {}
             for offset in range(0, len(asins), 200):
                 entries = self.store.filter_asin_activity(store, asins[offset:offset + 200])["entries"]
                 activity.update({e["asin"]: e["status"] for e in entries})
+            if set(asins) != activity.keys():
+                raise ValueError("Incomplete ASIN verification")
         except Exception:
             with self.sessions.begin() as session:
                 run = locked(session, run_id)
@@ -230,25 +234,40 @@ class Discovery:
             if run.status != "checking" or run.lease != lease:
                 return
             run.lease = ""
-            rows = list(session.scalars(select(Candidate).where(Candidate.run_id == run_id, Candidate.decision != "removed")))
-            for row in rows:
-                if row.asin in activity and row.details["status"] == "unknown":
-                    match = matches.get(row.asin)
-                    row.details = {**row.details, "status": "existing" if match else "missing",
-                                   "shopify": match, "activity": activity[row.asin]}
+            active = (Candidate.run_id == run_id, Candidate.decision != "removed")
+            for row in session.scalars(select(Candidate).where(*active, Candidate.asin.in_(asins))):
+                match = matches.get(row.asin)
+                row.details = {**row.details, "status": "existing" if match else "missing",
+                               "shopify": match, "activity": activity[row.asin]}
             state = dict(run.state)
-            count = sum(r.details["status"] == "missing" and (not state.get("screening") or r.details.get("fit") == "match") for r in rows)
-            if state["target"] and count >= state["target"]:
-                state["reason"], run.status = "Đã đạt số ASIN chưa có theo yêu cầu.", "done"
-            elif state["queries"] and state["index"] >= len(state["queries"]):
-                run.status = "done"
-                state["reason"] = (f"Đã tìm hết từ khóa, đạt {count}/{state['target']} ASIN phù hợp chưa có."
-                                   if state["target"] else "Đã tìm hết các từ khóa và trang còn kết quả mới.")
-            elif run.agent not in self.agents:
-                state["reason"], run.status = "Agent đã ngắt kết nối. Chọn máy để tiếp tục.", "paused"
-            else:
-                state["reason"], run.status = "", "queued"
+            self._advance_verified_page(session, run, state)
             run.state = state
+
+    def _advance_verified_page(self, session, run, state):
+        active = (Candidate.run_id == run.id, Candidate.decision != "removed")
+        session.flush()
+        missing = (*active, Candidate.details["status"].as_string() == "missing")
+        matched = select(func.count()).select_from(Candidate).where(*missing)
+        if state.get("screening"):
+            matched = matched.where(Candidate.details["fit"].as_string() == "match")
+        count = session.scalar(matched)
+        pending = state.get("pending", [])
+        eligible = set(session.scalars(select(Candidate.asin).where(*missing, Candidate.asin.in_(pending))))
+        state["pending"] = [asin for asin in pending if asin in eligible]
+        state["assessmentLimit"] = min(12, max(0, state["target"] - count)) if state["target"] else 12
+        if state["target"] and count >= state["target"]:
+            session.execute(delete(Candidate).where(*missing, Candidate.asin.in_(state["pending"]),
+                Candidate.details["fit"].as_string() == "pending"))
+            state["pending"] = []
+            state["reason"], run.status = "Đã đạt số ASIN chưa có theo yêu cầu.", "done"
+        elif not state["pending"] and state["queries"] and state["index"] >= len(state["queries"]):
+            run.status = "done"
+            state["reason"] = (f"Đã tìm hết từ khóa, đạt {count}/{state['target']} ASIN phù hợp chưa có."
+                               if state["target"] else "Đã tìm hết các từ khóa và trang còn kết quả mới.")
+        elif run.agent not in self.agents:
+            state["reason"], run.status = "Agent đã ngắt kết nối. Chọn máy để tiếp tục.", "paused"
+        else:
+            state["reason"], run.status = "", "queued"
 
     def snapshot(self, store, requested):
         with self.sessions() as session:

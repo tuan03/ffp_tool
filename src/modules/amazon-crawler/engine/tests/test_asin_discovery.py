@@ -50,6 +50,57 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(rows["B000000001"]["status"], "existing")
         self.assertEqual(rows["B000000002"]["status"], "unknown")
 
+    def test_page_budget_stops_exactly_after_verified_matches(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from engine.distributed.asin_discovery import Discovery, Run, Candidate
+        from unittest.mock import Mock
+
+        for target, pages, verdicts, expected_sizes, expected_count in (
+            (10, [60], [7, 2, 1], [10, 3, 1], 10),
+            (100, [60, 60], [], [12, 12, 12, 12, 10, 12, 12, 12, 6], 100),
+            (None, [18], [], [12, 4], 16),
+            (100, [18], [], [12, 4], 16),
+        ):
+            with self.subTest(target=target, pages=pages):
+                engine = create_engine("sqlite://")
+                for model in (Run, Candidate):
+                    model.__table__.create(engine)
+                service = Discovery(sessionmaker(engine), Mock())
+                service.register_models("agent", {"agy":["local"]}, {})
+                service.store.filter_asin_activity.side_effect = lambda store, ids: {
+                    "entries": [{"asin": asin, "status": "unknown"} for asin in ids]}
+                with service.sessions.begin() as db:
+                    db.add(Run(id="run", store="store", agent="agent", status="queued", created=1, state={
+                        "queries":["keyword"], "index":0, "page":1, "pages":0, "dry":0, "target":target,
+                        "screening":True, "runner":"agy","model":"local","niche":"","request":"","collections":[]}))
+                sizes, seen, page_index = [], set(), 0
+                with patch("engine.distributed.asin_discovery.exact_index", return_value={
+                        "B000000000":{"title":"already listed"}}):
+                    while (work := service.claim("agent")):
+                        if work["products"]:
+                            ids = [r["asin"] for r in work["products"]]
+                            self.assertNotIn("B000000000", ids)
+                            self.assertFalse(seen.intersection(ids))
+                            seen.update(ids)
+                            accepted = verdicts[len(sizes)] if verdicts else len(ids)
+                            sizes.append(len(ids))
+                            reply = {"assessments": {asin: {"fit":"match" if n < accepted else "review",
+                                     "reason":"test", "collection":""} for n, asin in enumerate(ids)}}
+                        else:
+                            size = pages[page_index]
+                            rows = [{"asin":f"B{n:09}", "title":"Fixture"} for n in range(page_index*60, page_index*60+size-1)]
+                            page_index += 1
+                            reply = {"rows":[*rows, rows[0]], "more":page_index < len(pages)}
+                        lease = service.receive("agent", {**reply,"id":"run","lease":work["lease"]})
+                        if lease:
+                            service.verify("run", lease=lease)
+                with service.sessions() as db:
+                    self.assertEqual(db.get(Run,"run").status, "done")
+                    self.assertEqual(sum(row.details["fit"] == "match" for row in db.query(Candidate)), expected_count)
+                self.assertEqual(sizes, expected_sizes)
+                engine.dispose()
+
     def test_socket_resume_exact_matches_review_history_and_store_isolation(self):
         import time
         heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True, "discoveryModels": {"codex": ["local"]},
@@ -83,6 +134,7 @@ class DiscoveryTests(unittest.TestCase):
                     ws.send_json(heartbeat)
                     msg = ws.receive_json()
                     while msg["type"] == "work_available":
+                        ws.send_json(heartbeat)
                         msg = ws.receive_json()
                     self.assertEqual(msg["type"], "discovery_assignment")
                     return msg
@@ -100,25 +152,25 @@ class DiscoveryTests(unittest.TestCase):
                 client.post(uri, json={"action": "resume"}).raise_for_status()
                 page = next_assignment()
                 finish(page, rows=[{"asin": asin, "title": "Fishing rug", "collection": "Fishing"} for asin in
-                                  ("B000000001", "B000000002", "B000000003")], more=True)
-                classify = next_assignment()
-                self.assertEqual(len(classify["products"]), 3)
-                finish(classify, error="CLI quota")
-                wait_until(lambda: client.get(api).json()["run"]["status"] == "paused")
-                self.assertEqual(len(client.get(api).json()["rows"]), 3)
-                client.post(uri, json={"action": "resume"}).raise_for_status()
-                retry = next_assignment()
-                self.assertEqual(retry["effort"], "high")
-                self.assertEqual(retry["products"], classify["products"])
-                finish(retry, assessments={a: {"fit": fit, "reason": "Test evidence", "collection": "Fishing"} for a, fit in
-                        [("B000000001","match"), ("B000000002","review"), ("B000000003","reject")]})
+                                  ("B000000001", "B000000002", "B000000003")], more=False)
                 wait_until(lambda: client.get(api).json()["run"]["status"] == "paused")
                 self.assertTrue(all(r["status"] == "unknown" for r in client.get(api).json()["rows"]))
                 client.post(uri, json={"action": "retry"}).raise_for_status()
-                state = client.get(api).json()
-                self.assertEqual(state["run"]["status"], "queued")
+                classify = next_assignment()
+                self.assertEqual([r["asin"] for r in classify["products"]], ["B000000002"])
+                finish(classify, error="CLI quota")
+                wait_until(lambda: client.get(api).json()["run"]["status"] == "paused")
+                client.post(uri, json={"action": "resume"}).raise_for_status()
+                retry = next_assignment()
+                self.assertEqual(retry["products"], classify["products"])
+                self.assertEqual(retry["effort"], "high")
+                finish(retry, assessments={"B000000002": {"fit":"review","reason":"Insufficient evidence","collection":""}})
+                classify = next_assignment()
+                self.assertEqual([r["asin"] for r in classify["products"]], ["B000000003"])
+                finish(classify, assessments={"B000000003": {"fit":"reject","reason":"Wrong type","collection":""}})
                 page = next_assignment()
-                finish(page, rows=[{"asin": "B000000004", "title": "Fishing rug"}], more=False)
+                self.assertEqual((page["keyword"], page["page"]), ("angler rug", 1))
+                finish(page, rows=[{"asin": "B000000002", "title": "Duplicate"}, {"asin": "B000000004", "title": "Fishing rug"}], more=False)
                 finish(next_assignment(), assessments={"B000000004": {"fit":"match","collection":"Fishing","reason":"Fishing design"}})
                 state = wait_until(lambda: (s if (s := client.get(api).json())["run"]["status"] == "done" else None))
                 self.assertEqual(state["rows"][0]["shopify"], draft)
