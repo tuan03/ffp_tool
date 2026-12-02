@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { removeTechnicalProductTags } from "../../src/shared/product-tags";
-import { productSearchIntentsSchema } from "../../src/shared/product-search-tags";
+import { newProductSearchIntentsSchema, productSearchIntentsSchema } from "../../src/shared/product-search-tags";
 import { SeoWorkerError } from "./protocol";
 import { categoryMetafieldReviewSchema } from "./category-metafields";
 import type { CategoryMetafieldReview } from "./category-metafields";
@@ -146,7 +146,7 @@ export function requireProductClassification(value: unknown, catalog: Classifica
     productType: z.string().trim().min(1).max(255).optional(), taxonomyCategoryId: z.string().trim().min(1).max(255).optional(),
     reason: z.string().trim().min(1).max(1000), seoTagProfile, searchIntents: z.unknown().optional(), evidence: classificationEvidence.optional() }).strict().safeParse(value);
   if (!parsed.success) throw new SeoWorkerError("CLASSIFICATION_INVALID");
-  const intents = searchIntentsSchema.safeParse(parsed.data.searchIntents);
+  const intents = newProductSearchIntentsSchema.safeParse(parsed.data.searchIntents);
   if (!intents.success || intents.data.some(entry =>
     (options.imageIds && entry.imageIds.some(id => !options.imageIds?.includes(id)))
     || (/\b(personalized|personalised|custom|customized|customised|customizable)\b/i.test(entry.tag)

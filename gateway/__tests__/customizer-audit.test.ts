@@ -17,7 +17,8 @@ function job(): GptSeoJob {
   assert.ok(profile);
   const original = { crawlerCustomizerAuditVersion: 2, customization: current, customizationAuditSource: source };
   const normalized = normalizeSeoEnqueue({
-    input: { images: [{ id: "first", url: "https://cdn.shopify.com/first.jpg" }], niche: "Blanket", storeProfile: profile },
+    input: { images: [{ id: "first", url: "https://cdn.shopify.com/first.jpg" },
+      { id: "second", url: "https://cdn.shopify.com/second.jpg" }], niche: "Blanket", storeProfile: profile },
     execution: { storeId: "jeminise", source: "amazon", sourceIdentity: "amazon:item", providerId: "codex_mcp",
       pipelineVersion: "seo-worker-v2", originalSnapshot: original },
   });
@@ -30,6 +31,7 @@ test("customizer audit exposes current and source JSON with a stable first-image
   const context = getCustomizerAuditContext(job());
   assert.ok(context);
   assert.equal(context.firstImageId, "first");
+  assert.deepEqual(context.imageIds, ["first"]);
   assert.equal(context.hasCurrentJson, true);
   assert.equal(context.hasSourceJson, true);
   assert.deepEqual(context.current, current);
@@ -38,12 +40,12 @@ test("customizer audit exposes current and source JSON with a stable first-image
   assert.equal(context.rendererSchema.controlTypes.text, "TextInputComponent");
 });
 
-test("customizer instructions distinguish optional preview data from broken control references", () => {
+test("customizer instructions require a binary judgment from the main image", () => {
   const context = getCustomizerAuditContext(job());
   assert.ok(context);
   assert.match(context.instructions, /Empty fontGroups or placements alone are not an error/);
-  assert.match(context.instructions, /classification mode does not determine/);
-  assert.match(context.instructions, /required control references unavailable/);
+  assert.match(context.instructions, /firstImageId/);
+  assert.match(context.instructions, /either static or custom/);
 });
 
 test("customizer audit restores only the exact source snapshot and verifies custom", () => {
@@ -57,6 +59,7 @@ test("customizer audit restores only the exact source snapshot and verifies cust
     sourceEvidence: ["source.textInputs[name]"] });
   assert.deepEqual(validated?.normalizedCustomization, source);
   assert.equal(validated?.auditStatus, "verified_custom");
+  assert.equal(validated?.verdict, "custom");
   assert.deepEqual(applyCustomizerAudit({ customization: current }, validated), {
     customization: source,
     customizerAuditStatus: "verified_custom",
@@ -68,12 +71,13 @@ test("customizer audit removes false-positive JSON and verifies a static design"
   const context = getCustomizerAuditContext(target);
   assert.ok(context);
   const validated = validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,
-    outcome: "static", action: "remove_customizer", confidence: 0.97,
+    outcome: "static", action: "remove_customizer", confidence: 0.8,
     hasVisibleCustomizationEvidence: false,
-    reason: "The complete gallery shows fixed artwork without editable slots",
+    reason: "The main image shows fixed artwork without editable slots",
     imageEvidence: [{ imageId: "first", observation: "The design is a complete static composition" }],
     sourceEvidence: ["current control is unrelated generic input"] });
   assert.equal(validated?.auditStatus, "verified_static");
+  assert.equal(validated?.verdict, "static");
   assert.equal(validated?.normalizedCustomization, null);
 });
 
@@ -193,6 +197,7 @@ test("customizer audit records error when required item choices cannot be recons
     imageEvidence: [{ imageId: "first", observation: "The design shows a selectable character slot" }],
     sourceEvidence: ["current and source do not contain the available character choices"] });
   assert.equal(validated?.auditStatus, "error");
+  assert.equal(validated?.verdict, "custom");
   assert.equal(validated?.normalizedCustomization, null);
 });
 
@@ -202,7 +207,9 @@ test("customizer audit rejects uncertainty and unsafe destructive decisions", ()
   assert.ok(context);
   for (const proposal of [
     { outcome: "uncertain", action: "keep_current", confidence: 1, sourceEvidence: ["generic"] },
-    { outcome: "static", action: "remove_customizer", confidence: 0.89, sourceEvidence: ["generic"] },
+    { outcome: "static", action: "remove_customizer", confidence: 1, sourceEvidence: ["generic"],
+      hasVisibleCustomizationEvidence: false,
+      imageEvidence: [{ imageId: "second", observation: "This is not the main image" }] },
     { outcome: "missing", action: "restore_source", confidence: 1, sourceEvidence: [] },
   ]) {
     assert.throws(() => validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,

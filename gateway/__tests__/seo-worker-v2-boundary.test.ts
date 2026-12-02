@@ -1,3 +1,4 @@
+import { testSearchIntents } from "./search-intent-fixtures";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -169,7 +170,7 @@ test("crawler classification is required in manual and automatic modes but never
     assert.equal(Boolean(context.classification), source === "amazon");
     const submission = { draft: { productTitle: "Dragon bedding" }, alts: {}, classification: {
       status: "ready", collectionId: "gid://shopify/Collection/1", productType: "bedding", taxonomyCategoryId: beddingCategory.id, categoryMetafields: categoryProposal, reason: "Viewed bed covering with dragons",
-      searchIntents: [{ tag: "dragon bedding", intent: "theme", imageIds: job.input.images.map(image => image.id), reason: "Dragon motif on bedding" }],
+      searchIntents: testSearchIntents("dragon bedding", job.input.images.map(image => image.id)),
       seoTagProfile: { product: "Bedding", theme: "Dragon", audience: "Fantasy Fans", occasion: "Housewarming", isPersonalized: false },
       evidence: { imageIds: job.input.images.map(image => image.id), visualTheme: "Dragon", collectionTheme: "Dragons", alternatives: [] } } };
     const autoCategory = { taxonomyCategoryId: beddingCategory.id, reason: "Viewed bedding", categoryMetafields: categoryProposal };
@@ -178,10 +179,10 @@ test("crawler classification is required in manual and automatic modes but never
       searchIntents: submission.classification.searchIntents };
     await workflow.submit("token", lease, "submit", source === "auto_seo" ? { ...submission, category: autoCategory, tagging: autoTagging } : submission);
     assert.deepEqual(saved, source === "amazon" ? { ...submission, classification: { ...submission.classification, productType: "Bedding",
-      categoryMetafields: categoryContext, derivedSeoTags: ["dragon bedding"] } } : {
+      categoryMetafields: categoryContext, derivedSeoTags: submission.classification.searchIntents.map(entry => entry.tag) } } : {
         draft: submission.draft, alts: submission.alts, category: { ...autoCategory,
           categoryName: beddingCategory.name, categoryFullName: beddingCategory.fullName, categoryMetafields: categoryContext },
-        tagging: { ...autoTagContext, ...autoTagging, tags: ["dragon bedding"] },
+        tagging: { ...autoTagContext, ...autoTagging, tags: autoTagging.searchIntents.map(entry => entry.tag) },
       });
     if (source === "auto_seo") assert.equal(catalogReads, 0);
     if (source === "amazon") {
@@ -214,7 +215,7 @@ test("automatic submission requires classification and preserves checkpoints unt
   await assert.rejects(workflow.submit("token", lease, "missing", draft), /CLASSIFICATION_REQUIRED/);
   await assert.rejects(workflow.submit("token", lease, "invalid", { ...draft, classification: { status: "ready", taxonomyCategoryId: beddingCategory.id } }), /CLASSIFICATION_INVALID/);
   const classification = { status: "ready", collectionId: "collection-1", productType: "Bedding", taxonomyCategoryId: beddingCategory.id, categoryMetafields: categoryProposal, reason: "Viewed dragon bedding",
-    searchIntents: [{ tag: "dragon bedding", intent: "theme", imageIds: job.input.images.map(image => image.id), reason: "Dragon motif on bedding" }],
+    searchIntents: testSearchIntents("dragon bedding", job.input.images.map(image => image.id)),
       seoTagProfile: { product: "Bedding", theme: "Dragon", audience: "Fantasy Fans", occasion: "Housewarming", isPersonalized: false },
     evidence: { imageIds: job.input.images.map(image => image.id), visualTheme: "Dragon", collectionTheme: "Dragon", alternatives: [] } };
   await assert.rejects(workflow.submit("token", lease, "missing-evidence", { ...draft, classification: { ...classification, evidence: undefined } }), /CLASSIFICATION_EVIDENCE_REQUIRED/);
@@ -228,7 +229,7 @@ test("automatic submission requires classification and preserves checkpoints unt
   offline = false;
   await workflow.submit("token", lease, "repaired", { ...draft, classification });
   assert.deepEqual(saved, { ...draft, classification: { ...classification,
-    categoryMetafields: categoryContext, derivedSeoTags: ["dragon bedding"] } });
+    categoryMetafields: categoryContext, derivedSeoTags: classification.searchIntents.map(entry => entry.tag) } });
 });
 
 test("Jeminise classification always requires a live leaf category and preserves the fixed product type", async () => {
@@ -260,7 +261,7 @@ test("Jeminise classification always requires a live leaf category and preserves
   assert.deepEqual((await workflow.taxonomyCategories("token", lease, "bedding sets")).categories, [category]);
   const classification = { status: "ready", collectionId: "cats", productType: "Bedding", categoryMetafields: categoryProposal, reason: "Viewed cat bedding",
     seoTagProfile: { product: "Bedding", theme: "Cat", audience: "", occasion: "", isPersonalized: false },
-    searchIntents: [{ tag: "cat bedding", intent: "theme", imageIds: ["image-1"], reason: "Visible cats on bedding" }],
+    searchIntents: testSearchIntents("cat bedding", ["image-1"]),
     evidence: { imageIds: ["image-1"], visualTheme: "Cats", collectionTheme: "Cats", alternatives: [] } };
   const draft = { draft: { productTitle: "Cat bedding" }, alts: {} };
   for (const taxonomyCategoryId of [undefined, "invented", "parent"]) {
@@ -275,7 +276,7 @@ test("Jeminise classification always requires a live leaf category and preserves
   }), /CLASSIFICATION_TAXONOMY_UNAVAILABLE/);
   unavailable = false;
   await workflow.submit("token", lease, "repaired", { ...draft, classification: { ...classification, taxonomyCategoryId: category.id } });
-  assert.deepEqual(saved, [{ ...draft, classification: { ...classification, categoryMetafields: categoryContext, taxonomyCategoryId: category.id, derivedSeoTags: ["cat bedding"] } }]);
+  assert.deepEqual(saved, [{ ...draft, classification: { ...classification, categoryMetafields: categoryContext, taxonomyCategoryId: category.id, derivedSeoTags: classification.searchIntents.map(entry => entry.tag) } }]);
 });
 
 test("non-Jeminise manual classification searches and validates Shopify taxonomy", async () => {
@@ -299,12 +300,12 @@ test("non-Jeminise manual classification searches and validates Shopify taxonomy
   const lease = { jobId: job.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
   assert.deepEqual(await workflow.taxonomyCategories("token", lease, "area rug"), { query: "area rug", categories: [category] });
   const classification = { status: "ready", collectionId: "collection-1", productType: "Rug", taxonomyCategoryId: category.id, categoryMetafields: { ...categoryProposal, categoryId: category.id },
-    searchIntents: [{ tag: "ocean rug", intent: "theme", imageIds: job.input.images.map(image => image.id), reason: "Ocean motif on rug" }],
+    searchIntents: testSearchIntents("ocean rug", job.input.images.map(image => image.id)),
     reason: "Viewed ocean rug", seoTagProfile: { product: "Area Rug", theme: "Ocean", audience: "Coastal Decor Fans", occasion: "Housewarming", isPersonalized: false },
     evidence: { imageIds: job.input.images.map(image => image.id), visualTheme: "Ocean", collectionTheme: "Ocean designs", alternatives: [] } };
   await workflow.submit("token", lease, "submit-taxonomy", { draft: { productTitle: "Ocean rug" }, alts: {}, classification });
   assert.deepEqual((saved as { classification: { derivedSeoTags: string[] } }).classification.derivedSeoTags,
-    ["ocean rug"]);
+    classification.searchIntents.map(entry => entry.tag));
   await assert.rejects(workflow.submit("token", lease, "bad-taxonomy", { draft: {}, alts: {}, classification: { ...classification,
     taxonomyCategoryId: "gid://shopify/TaxonomyCategory/invented" } }), /CLASSIFICATION_TAXONOMY_INVALID/);
 });

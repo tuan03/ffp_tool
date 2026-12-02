@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, getSearchIntentVariantContext, requireProductClassification, validateLiveProductClassification, validateProductClassification } from "../seo-worker/product-classification";
 import type { StoreConfig } from "../types";
+import { testSearchIntents } from "./search-intent-fixtures";
 
 const catalog = { collections: [{ id: "gid://shopify/Collection/1", title: "Cats", description: "Cat designs" }], productTypes: ["Handbag"] };
 const taxonomyCategory = { id: "gid://shopify/TaxonomyCategory/aa-1-1", name: "Handbags", fullName: "Apparel & Accessories > Handbags", isLeaf: true };
@@ -12,22 +13,24 @@ test("search-intent tags require valid image provenance and reject technical or 
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Bedding", reason: "Cat design",
     seoTagProfile: { product: "Bedding", theme: "Cat", audience: "", occasion: "", isPersonalized: false },
     evidence: { imageIds: ["front"], visualTheme: "Cat", collectionTheme: "Cats", alternatives: [] },
-    searchIntents: [searchIntent] };
+    searchIntents: testSearchIntents("cat bedding", ["front"]) };
   // Unsupported audience/occasion stay empty instead of forcing invented gift intent.
   const valid = candidate;
-  for (const searchIntents of [undefined, [], [{ ...searchIntent, tag: "seo:theme:cat" }],
-    [{ ...searchIntent, imageIds: ["foreign"] }], [{ ...searchIntent, tag: "personalized cat bedding" }],
+  const remaining = valid.searchIntents.slice(1);
+  for (const searchIntents of [undefined, [], remaining, Array(9).fill(searchIntent),
+    [...remaining, { ...searchIntent, tag: "seo:theme:cat" }],
+    [...remaining, { ...searchIntent, imageIds: ["foreign"] }], [...remaining, { ...searchIntent, tag: "personalized cat bedding" }],
     Array.from({ length: 51 }, () => searchIntent)]) {
     assert.throws(() => requireProductClassification({ ...valid, searchIntents }, catalog,
       { imageIds: ["front"], customizerAuditStatus: "verified_static" }), /CLASSIFICATION_SEO_TAGS_INVALID/);
   }
   const classification = requireProductClassification({ ...valid, searchIntents: [
-    searchIntent, { ...searchIntent, tag: "Cat Bedding" },
+    searchIntent, { ...searchIntent, tag: "Cat Bedding" }, ...remaining,
   ] }, catalog, { imageIds: ["front"], customizerAuditStatus: "verified_static" });
-  assert.deepEqual(classification.derivedSeoTags, ["cat bedding"]);
+  assert.deepEqual(classification.derivedSeoTags, valid.searchIntents.map(entry => entry.tag));
   const sync = buildClassificationSyncFields({ classification: { ...classification, collectionTags: ["Cats"] },
     tags: ["seo:theme:old", "personalized", "asin:B0SOURCE", "operator-tag"], collectionIds: [] });
-  assert.deepEqual(sync.tags, ["operator-tag", "Cats", "cat bedding"]);
+  assert.deepEqual(sync.tags, ["operator-tag", "Cats", ...valid.searchIntents.map(entry => entry.tag)]);
 });
 
 test("tag context exposes actual variant options without leaking old titles or source tags", () => {
@@ -162,7 +165,7 @@ test("complex rules are blocked instead of changing price or inventing membershi
 test("automatic classification requires image evidence and comparison, not just an available ID", () => {
   const twoCollections = { ...catalog, collections: [...catalog.collections, { id: "other", title: "Seasonal", description: "Seasonal theme" }] };
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Visible cat",
-    searchIntents: [{ tag: "cat handbag", intent: "theme", imageIds: ["image-1"], reason: "Cat motif on the handbag" }],
+    searchIntents: testSearchIntents("cat handbag", ["image-1"]),
     seoTagProfile: { product: "Handbag", theme: "Cat", audience: "Cat Lovers", occasion: "Birthday", isPersonalized: false } };
   const options = { imageIds: ["image-1"] };
   assert.throws(() => requireProductClassification(candidate, twoCollections, options), /EVIDENCE_REQUIRED/);
@@ -187,7 +190,7 @@ test("non-Jeminise classification requires a live leaf taxonomy category and der
   const candidate = {
     status: "ready", collectionId: catalog.collections[0].id, productType: "Rug",
     taxonomyCategoryId: "gid://shopify/TaxonomyCategory/hg-3-2", reason: "Viewed cat rug",
-    searchIntents: [{ tag: "Cat Rug", intent: "theme", imageIds: ["front"], reason: "Cat portrait on the rug" }],
+    searchIntents: testSearchIntents("Cat Rug", ["front"]),
     seoTagProfile: { product: "Area Rug", theme: "Cat Portrait", audience: "Cat Lovers", occasion: "Housewarming", isPersonalized: true },
     evidence: { imageIds: ["front"], visualTheme: "Cat portrait", collectionTheme: "Cat designs", alternatives: [] },
   };
@@ -198,7 +201,7 @@ test("non-Jeminise classification requires a live leaf taxonomy category and der
   });
   assert.equal(resolved.taxonomyCategoryId, candidate.taxonomyCategoryId);
   assert.deepEqual(resolved.derivedSeoTags, [
-    "cat rug", "personalized",
+    ...candidate.searchIntents.map(entry => entry.tag.toLowerCase()), "personalized",
   ]);
   assert.throws(() => requireProductClassification({ ...candidate, taxonomyCategoryId: "invented" }, catalog, {
     imageIds: ["front"], requireProductType: true, requireTaxonomyCategory: true,
@@ -214,7 +217,7 @@ test("non-Jeminise classification requires a live leaf taxonomy category and der
 
 test("personalized SEO tag must agree with the customizer audit", () => {
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Viewed handbag",
-    searchIntents: [{ tag: "floral handbag", intent: "theme", imageIds: ["front"], reason: "Floral motifs" }],
+    searchIntents: testSearchIntents("floral handbag", ["front"]),
     seoTagProfile: { product: "Handbag", theme: "Floral", audience: "Women", occasion: "Birthday", isPersonalized: true } };
   assert.throws(() => requireProductClassification(candidate, catalog), /CLASSIFICATION_PERSONALIZATION_CONFLICT/);
   assert.throws(() => requireProductClassification(candidate, catalog, { customizerAuditStatus: "verified_static" }), /CLASSIFICATION_PERSONALIZATION_CONFLICT/);

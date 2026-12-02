@@ -69,7 +69,7 @@ test("Auto SEO freezes only checkpoint-approved tags and reconciles tag order/ca
   let writes = 0;
   let live: PublishFields = { ...f.operation.fields, tags: tagging.originalTags };
   try {
-    assert.deepEqual(f.operation.fields.tags, ["app:managed", "cat shirt"]);
+    assert.deepEqual(f.operation.fields.tags, ["app:managed", ...createTestAutoSeoTagReview().searchIntents.map(entry => entry.tag)]);
     await processSeoPublish(f.repository, {
       read: async () => ({ version: writes ? "v2" : "v1", fields: live }),
       write: async op => { writes += 1; live = { ...op.fields, tags: [...(op.fields.tags ?? [])].reverse().map(tag => tag.toUpperCase()) }; },

@@ -60,29 +60,35 @@ For each job:
 5. Create natural English search intents from the design and offered product formats.
    Each intent needs a concise tag, intent group, viewed image IDs and a reason.
    Cover each actual sold format with a useful motif-plus-format phrase; do not
-   mechanically multiply synonyms/options. Use 1–50 intents, at most 6 words and
-   60 characters per tag; no quota, technical/seo prefixes, ASINs, source codes,
+   mechanically multiply synonyms/options. Use 9–50 distinct intents and cover all
+   supported buyer needs across product, theme, style, season, use, and recipient,
+   including personalization when verified. Use at most 6 words and 60 characters
+   per tag; avoid technical/seo prefixes, ASINs, source codes,
    slogans, fluff, invented occasions/recipients or near-duplicate permutations.
-   Custom/personalized intent requires visible buyer-editable points in the gallery,
-   not old tags, JSON existence or a printed sample name alone.
+   Use only `firstImageId` for personalization. Choose the best-supported verdict,
+   static or custom, and name the decisive visual cue in one short sentence. Placement, typography
+   and context can make one plausible name, initials, date or number enough to infer
+   an editable sample. Distinguish it from a logo, slogan, quotation or fixed artwork.
+   Inspect other photos for the separate SEO tasks.
    - Crawler jobs: submit `classification.searchIntents`; keep `isPersonalized`
      consistent with the supplied/resolved Customizer audit.
    - Auto SEO: call `job_get_tag_context`; submit `tagging` with sourceHash,
-     searchIntents and a personalization verdict covering the full gallery.
+     searchIntents and a personalization verdict citing only `firstImageId`.
      Server derives final tags and preserves operational/collection tags. Report
      rule/personalization conflicts; never fake a custom verdict to preserve a tag.
-6. If context supplies `customizerAudit`, inspect all images and both current/source
-   JSON. Images decide static/custom even when JSON or old metadata disagrees.
-   - No visible customization evidence: `hasVisibleCustomizationEvidence: false`,
-     `outcome: static`, `action: remove_customizer` regardless of existing JSON.
-   - Visible customization: keep fitting current JSON, restore an exact fitting
+6. If context supplies `customizerAudit`, cite exactly one entry in `imageEvidence`
+   using `firstImageId`. Use your best visual judgment even when evidence is imperfect.
+   Check current/source JSON for configuration after choosing the verdict.
+   - Static: `hasVisibleCustomizationEvidence: false`,
+     `outcome: static`, `action: remove_customizer`.
+   - Custom: `hasVisibleCustomizationEvidence: true`. Keep fitting current JSON, restore an exact fitting
      source, or rebuild the complete renderer JSON in `targetCustomization`.
      For rebuild, preserve authoritative envelope/source/product/pricing/surface/
      asset data and repair the full control graph/references. Codex builds it;
      server validates/applies it. Never invent choices, prices, URLs, assets,
      product IDs, placements or limits.
-   - If required authoritative data are unavailable, use `error` + `mark_error`.
-     Do not finish as uncertain or keep incorrect JSON merely to avoid a blocker.
+   - If a custom design lacks required authoritative configuration data, keep the
+     custom verdict and report the setup issue using `error` + `mark_error`.
 7. If context supplies `sizeOptions`, return every group/choice ID with cleaned or
    unchanged display labels. Preserve actual sizes and offered choices.
 8. Write title/description/SEO/AEO and one alt per image, following the store policy.

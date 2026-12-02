@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { autoSeoTagProposalSchema } from "../../src/shared/product-search-tags";
+import { autoSeoTagProposalSchema, newAutoSeoTagProposalSchema } from "../../src/shared/product-search-tags";
 import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
 import { removeTechnicalProductTags } from "../../src/shared/product-tags";
 
@@ -18,15 +18,20 @@ export function autoSeoTagContextHash(context: Omit<AutoSeoTagContext, "sourceHa
 }
 
 export function validateAutoSeoTags(value: unknown, context: AutoSeoTagContext, imageIds: readonly string[]): AutoSeoTagReview {
+  return validateTagProposal(value, context, imageIds);
+}
+
+function validateTagProposal(value: unknown, context: AutoSeoTagContext, imageIds?: readonly string[]): AutoSeoTagReview {
   if (value == null) throw new SeoWorkerError("AUTO_SEO_TAGS_REQUIRED");
-  const parsed = autoSeoTagProposalSchema.safeParse(value);
+  const parsed = (imageIds ? newAutoSeoTagProposalSchema : autoSeoTagProposalSchema).safeParse(value);
   if (!parsed.success) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
   const proposal = parsed.data;
   if (proposal.sourceHash !== context.sourceHash) throw new SeoWorkerError("AUTO_SEO_TAGS_STALE");
-  const viewed = new Set(proposal.personalization.imageIds);
-  if (viewed.size !== imageIds.length || imageIds.some(id => !viewed.has(id))
-    || proposal.searchIntents.some(intent => intent.imageIds.some(id => !imageIds.includes(id))
-      || (!proposal.personalization.hasVisibleCustomizationEvidence && CUSTOM_WORDS.test(intent.tag)))) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+  const personalizationImages = proposal.personalization.imageIds;
+  if ((imageIds && (personalizationImages.length !== 1 || personalizationImages[0] !== imageIds[0]
+    || proposal.searchIntents.some(intent => intent.imageIds.some(id => !imageIds.includes(id)))))
+    || (!proposal.personalization.hasVisibleCustomizationEvidence
+      && proposal.searchIntents.some(intent => CUSTOM_WORDS.test(intent.tag)))) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
   if (!proposal.personalization.hasVisibleCustomizationEvidence && context.protectedTags.some(tag => !tag.includes(":") && CUSTOM_WORDS.test(tag))) {
     throw new SeoWorkerError("AUTO_SEO_TAG_PERSONALIZATION_CONFLICT");
   }
@@ -45,8 +50,9 @@ export function validateAutoSeoTags(value: unknown, context: AutoSeoTagContext, 
 export function revalidateAutoSeoTags(review: AutoSeoTagReview, current: AutoSeoTagContext): AutoSeoTagReview {
   if (review.storeId !== current.storeId || review.productId !== current.productId
     || autoSeoTagContextHash(current) !== review.sourceHash) throw new SeoWorkerError("AUTO_SEO_TAGS_STALE");
-  const validated = validateAutoSeoTags({ version: 1, sourceHash: review.sourceHash,
-    personalization: review.personalization, searchIntents: review.searchIntents }, current, review.personalization.imageIds);
+  // The original image list is available at submission; saved reviews may predate the main-image rule.
+  const validated = validateTagProposal({ version: 1, sourceHash: review.sourceHash,
+    personalization: review.personalization, searchIntents: review.searchIntents }, current);
   if (canonicalizeJson(validated.tags) !== canonicalizeJson(review.tags)) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
   return validated;
 }

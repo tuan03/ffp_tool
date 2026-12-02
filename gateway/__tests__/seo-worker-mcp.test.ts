@@ -97,6 +97,11 @@ test("worker MCP exposes no publish/admin capabilities and rechecks token on eve
     assert.match(JSON.stringify(contracts), /personalization:customizable/);
     assert.match(JSON.stringify(contracts), /must name the physical product/i);
     assert.match(JSON.stringify(contracts), /must never replace the product type/i);
+    assert.match(JSON.stringify(contracts), /single plausible human name/i);
+    assert.match(JSON.stringify(contracts), /only the main image/i);
+    assert.match(JSON.stringify(contracts), /either static or custom/i);
+    assert.match(JSON.stringify(contracts), /one short sentence naming the decisive visual cue/i);
+    assert.match(JSON.stringify(contracts), /error \+ mark_error/i);
     const status = await client.callTool({ name: "worker_status", arguments: {} });
     assert.notEqual(status.isError, true);
     assert.match(JSON.stringify(status), /demo/);

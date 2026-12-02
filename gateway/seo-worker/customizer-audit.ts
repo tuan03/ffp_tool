@@ -6,6 +6,8 @@ import type { CrawlProduct, ProductCustomization } from "../../src/modules/custo
 
 import { SeoWorkerError } from "./protocol";
 
+export const MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS = "Use only the main image (firstImageId) for the personalization verdict. Decide either static or custom, even when evidence is imperfect. In reason, write one short sentence naming the decisive visual cue. Consider how the design would be used: a single plausible human name, initials, date or number can be a buyer-editable example based on placement, typography and context. Distinguish those examples from logos, slogans, quotes and fixed artwork. Report hasVisibleCustomizationEvidence true for custom or false for static. Use other gallery images only for separate SEO tasks.";
+
 export const CUSTOMIZER_AUDIT_VERSION = 2 as const;
 
 export type CustomizerAuditOutcome = "valid" | "static" | "redundant" | "missing" | "mismatched" | "incomplete" | "error";
@@ -29,6 +31,7 @@ export interface CustomizerAuditSubmission {
 }
 
 export interface ValidatedCustomizerAudit extends CustomizerAuditSubmission {
+  readonly verdict: "static" | "custom";
   readonly auditStatus: CustomizerAuditStatus;
   readonly normalizedCustomization: ProductCustomization | null;
 }
@@ -84,7 +87,7 @@ export function getCustomizerAuditContext(job: GptSeoJob): {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
     firstImageId: audit.imageIds[0],
-    imageIds: audit.imageIds,
+    imageIds: [audit.imageIds[0]],
     hasCurrentJson: audit.current !== null,
     hasSourceJson: audit.source !== null,
     current: audit.current,
@@ -102,7 +105,7 @@ export function getCustomizerAuditContext(job: GptSeoJob): {
         "Product-specific source, pricing, surfaces, assets, URLs and IDs are preserved from current/source or omitted; never invented.",
       ],
     },
-    instructions: "View every imageId and compare the complete design with current and source JSON. Resolve the product as verified static, verified custom, or error; uncertain is not a final outcome. Set hasVisibleCustomizationEvidence true only when the viewed pixels show a buyer-editable name, text, number, image upload, item choice, explicit customization instruction, or repeated examples with different buyer values. If it is false, the only valid result is static + remove_customizer: source/current JSON, titles, tags and customization flags must be ignored and removed. For rebuild_customizer, Codex must return targetCustomization as the complete renderer JSON, not a list of controls. The production schema uses schemaVersion 1 plus hasCustomization, source, product, surfaces, optionGroups, textInputs, imageInputs, fontGroups, colorGroups, placements, conditionalRules, regexChoices, controlOrder, componentParent, componentTypes, assets, pricing, fingerprint, shopifyProductId and productId. Preserve correct product-specific envelope, pricing, surfaces and assets exactly from current/source; create or repair the control graph and all of its cross-references yourself. TextInputComponent, ImageInputComponent, OptionChooserComponent, FontChooserComponent and ColorChooserComponent must match controlOrder and componentTypes. Never introduce a URL, Shopify/product/source ID, asset, option, price or placement that is not present in current/source. Empty fontGroups or placements alone are not an error: text or image collection controls may work without font selection or a positioned preview. Product classification mode does not determine whether the Customizer is valid. Preserve a source-backed control graph only when hasVisibleCustomizationEvidence is true and its actual references resolve; use error + mark_error if a visually evidenced required control references unavailable choices or placement data, instead of inventing them. The server validates and applies the exact target; it does not build controls for you.",
+    instructions: `${MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS} Use firstImageId as the sole imageEvidence entry. For static submit static + remove_customizer. For custom, check current and source JSON for a matching control. Keep a fitting current graph, restore an exact fitting source, or rebuild with complete schemaVersion 1 renderer JSON. Preserve authoritative product, source, pricing, assets, surfaces and IDs. Repair all control references and omit invented data. Empty fontGroups or placements alone are not an error. If required authoritative data are unavailable, retain the custom verdict (hasVisibleCustomizationEvidence: true) and report the configuration issue with error + mark_error. The server validates and applies the exact target.`,
   };
 }
 
@@ -265,11 +268,10 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     || value.confidence < 0 || value.confidence > 1
     || typeof value.hasVisibleCustomizationEvidence !== "boolean"
     || typeof value.reason !== "string" || !value.reason.trim() || value.reason.length > 4000
-    || imageEvidence.length !== audit.imageIds.length
+    || imageEvidence.length !== 1
     || imageEvidence.some(entry => !isRecord(entry) || typeof entry.imageId !== "string"
-      || !audit.imageIds.includes(entry.imageId) || typeof entry.observation !== "string"
+      || entry.imageId !== audit.imageIds[0] || typeof entry.observation !== "string"
       || !entry.observation.trim() || entry.observation.length > 4000)
-    || new Set(imageEvidence.map(entry => isRecord(entry) ? entry.imageId : "")).size !== imageEvidence.length
     || !sourceEvidence || sourceEvidence.length > 20
     || (value.action === "rebuild_customizer" ? !targetCustomization : value.targetCustomization !== undefined)) {
     throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
@@ -284,8 +286,9 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
   }
   if (outcome === "valid" && (action !== "keep_current" || !audit.current)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
-  if (action === "remove_customizer" && (!["static", "redundant"].includes(outcome) || value.confidence < 0.9
-    || sourceEvidence.length === 0)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
+  if (action === "remove_customizer" && (outcome !== "static" || sourceEvidence.length === 0)) {
+    throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
+  }
   if (action === "restore_source" && (!audit.source || !["missing", "mismatched"].includes(outcome)
     || value.confidence < 0.9 || sourceEvidence.length === 0)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
   if (action === "rebuild_customizer" && (!targetCustomization || !["missing", "mismatched", "incomplete"].includes(outcome)
@@ -310,6 +313,7 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     imageEvidence: imageEvidence.map(entry => ({ imageId: String((entry as Record<string, unknown>).imageId),
       observation: String((entry as Record<string, unknown>).observation).trim() })),
     sourceEvidence,
+    verdict: hasVisibleCustomizationEvidence ? "custom" : "static",
     ...(targetCustomization ? { targetCustomization } : {}),
     auditStatus,
     normalizedCustomization,

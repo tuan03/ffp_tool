@@ -10,8 +10,8 @@ Auto SEO now uses the same shared search-intent schema as Amazon/Etsy classifica
 2. Call `job_get_tag_context`. The read-only service loads the leased product's current tags, actual Shopify options and every page of its current collections. Old tag text is untrusted metadata, not evidence of themes or personalization.
 3. Submit `tagging` alongside `draft`, `alts` and `category`:
    - `version: 1`, current `sourceHash`.
-   - `personalization`: `hasVisibleCustomizationEvidence`, `imageIds` covering the complete gallery, and a product-specific `reason`. JSON, old tags and visible names alone do not prove a buyer-editable slot.
-   - `searchIntents`: 1–50 useful natural English phrases, each with `tag`, `intent`, viewed `imageIds` and `reason`. Each tag has at most 6 words/60 characters. Fifty is a safety ceiling, not a quota.
+   - `personalization`: `hasVisibleCustomizationEvidence` (true for custom, false for static), `imageIds` containing only `firstImageId`, and a product-specific `reason`. Judge from the main image. A single plausible personal name, initials, date or number can indicate a buyer-editable slot when its placement and presentation fit personalization.
+   - `searchIntents`: 9–50 distinct natural English phrases, each with `tag`, `intent`, viewed `imageIds` and `reason`. Cover the relevant buyer needs across product, theme, style, season, use and recipient, including confirmed personalization. Each tag has at most 6 words/60 characters.
 
 Combine image-grounded motifs with actual offered formats, e.g. `cat quilt`, `cat comforter`, `cat duvet cover`. Scoped Shopify options and applicable store policies establish offered formats only; they cannot prove artwork themes, materials, performance or personalization. No mechanical permutation expansion, technical prefixes, ASINs, source codes, slogans or unsupported gift/recipient/season claims.
 

@@ -1,3 +1,4 @@
+import { testSearchIntents } from "./search-intent-fixtures";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -11,7 +12,7 @@ const tagContext = { version: 1 as const, storeId: "sample", productId: "123", s
   originalTags: ["old"], protectedTags: [], variantOptions: [], collectionRules: [] };
 const tagProposal = { version: 1, sourceHash: tagContext.sourceHash,
   personalization: { hasVisibleCustomizationEvidence: false, imageIds: ["front"], reason: "Fixed shirt design" },
-  searchIntents: [{ tag: "shirt", intent: "product", imageIds: ["front"], reason: "Sold shirt visible" }] };
+  searchIntents: testSearchIntents("shirt", ["front"]) };
 
 test("Auto SEO requires a live category and full attribute assessment without crawler collection rules", async () => {
   const job = { id: "auto-category", storeId: "sample", source: "auto_seo", sourceIdentity: "123",
@@ -53,6 +54,6 @@ test("Auto SEO requires a live category and full attribute assessment without cr
   assert.equal((await workflow.tagContext("token", lease)).sourceHash, tagContext.sourceHash);
   await assert.rejects(workflow.submit("token", lease, "no-tags", { ...draft, category: categoryProposal }), /AUTO_SEO_TAGS_REQUIRED/);
   await workflow.submit("token", lease, "valid", { ...draft, category: categoryProposal, tagging: tagProposal });
-  assert.deepEqual(saved, [{ ...draft, tagging: { ...tagContext, ...tagProposal, tags: ["shirt"] },
+  assert.deepEqual(saved, [{ ...draft, tagging: { ...tagContext, ...tagProposal, tags: tagProposal.searchIntents.map(entry => entry.tag) },
     category: { ...categoryProposal, categoryName: category.name, categoryFullName: category.fullName, categoryMetafields: context } }]);
 });

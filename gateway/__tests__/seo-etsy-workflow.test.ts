@@ -1,3 +1,4 @@
+import { testSearchIntents } from "./search-intent-fixtures";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -198,7 +199,7 @@ test("SEO worker exposes etsySource and catalog-driven classification ONLY for E
       taxonomyCategoryId: "gid://shopify/TaxonomyCategory/hg-1",
       categoryMetafields: { version: 1, categoryId: "gid://shopify/TaxonomyCategory/hg-1", sourceHash: "a".repeat(64), fields: [] },
       reason: "Solid walnut engraved keepsake box matches Keepsake Gifts collection",
-      searchIntents: [{ tag: "engraved keepsake box", intent: "product", imageIds: ["image-1"], reason: "Engraved box visible in image" }],
+      searchIntents: testSearchIntents("engraved keepsake box", ["image-1"]),
       seoTagProfile: {
         product: "Keepsake Box",
         theme: "Engraved Wood",
