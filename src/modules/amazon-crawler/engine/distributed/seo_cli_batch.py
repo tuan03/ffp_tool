@@ -281,6 +281,6 @@ class SeoCli:
                         return
                     reason = "CHECK_DELIVERY" if status in ("VALIDATING", "REVIEW_READY") else "CLI_NO_DRAFT"
                 apply_outcome(batch, "pause", reason if reason in ("CLI_AUTH", "CLI_QUOTA", "CLI_UNAVAILABLE",
-                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_NO_DRAFT", "AGENT_BUSY") else "CHECK_DELIVERY")
+                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "AGENT_BUSY") else "CHECK_DELIVERY")
             except GatewayError as error:
                 apply_outcome(batch, "pause", str(error))

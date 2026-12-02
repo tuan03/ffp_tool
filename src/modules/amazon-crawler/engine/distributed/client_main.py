@@ -190,6 +190,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if arguments.zip_update_probe:
             from . import AGENT_VERSION
             from .client_store import ClientStore
+            if getattr(sys, "frozen", False):
+                from .seo_cli_runner import source_skill
+                source_skill()
             store = ClientStore(config.data_directory / "agent.sqlite3")
             healthy = store.self_test_database_integrity() and store.zip_update_pending_count() == 0 and store.is_paused()
             arguments.zip_update_probe.write_text(json.dumps({
