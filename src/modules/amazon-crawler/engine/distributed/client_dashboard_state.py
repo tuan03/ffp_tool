@@ -11,12 +11,13 @@ from threading import RLock
 
 from ..observability import redact
 from .client_store import ClientStore
+from .machine_cli import REASONS
 
 
 TASK_LIMIT = 1000
 EVENT_LIMIT = 5000
 RETENTION_DAYS = 7
-TERMINAL_STATES = {"completed", "failed", "cancelled", "interrupted"}
+TERMINAL_STATES = {"paused", "completed", "failed", "cancelled", "interrupted"}
 EVENT_MESSAGES = {
     "received": "Đã nhận công việc", "running": "Bắt đầu xử lý", "completed": "Đã xử lý xong",
     "failed": "Xử lý gặp lỗi", "cancelled": "Đã hủy công việc", "sent": "Server đã nhận kết quả",
@@ -78,6 +79,8 @@ class DashboardTask:
     browser_profile: str = ""
     amazon_zip: str = ""
     action: str = ""
+    store: str = ""
+    progress_text: str = ""
 
     def payload(self) -> dict[str, object]:
         return {_camel_name(key): list(value) if isinstance(value, tuple) else value
@@ -190,9 +193,59 @@ class DashboardState:
             task = DashboardTask(*key, job_id=_clean(assignment.get("jobId")), channel=channel,
                 label=default_label, asin=asin or listing_id,
                 received_at=self._timestamp(), amazon_zip=_clean(settings.get("amazonZip")) if channel == "amazon" else "",
-                action=_clean(assignment.get("action")))
+                action=_clean(assignment.get("action")), store=_clean(settings.get("storeId")),
+                progress_text=_clean(assignment.get("linkProgress")))
             self._tasks[key] = task
             self._save(task, "received")
+
+    def cli_activity(self, frame):
+        kind, run_id = frame.get("kind"), _clean(frame.get("id"))
+        if kind not in ("seo", "discovery") or not run_id:
+            return
+        key = (run_id, kind)
+        with self._lock:
+            task = self._tasks.get(key)
+            if not task:
+                task = DashboardTask(*key, job_id=run_id, channel=kind, label="", asin="", received_at=self._timestamp())
+                self._tasks[key] = task
+            status = frame.get("status")
+            previous = task.state
+            task.state = {"done": "completed", "stopped": "cancelled", "deleted": "cancelled", "paused": "paused",
+                          "interrupted": "interrupted", "queued": "queued"}.get(status, "running")
+            task.started_at = task.started_at or self._timestamp()
+            task.finished_at = self._timestamp() if task.state in TERMINAL_STATES else ""
+            task.store = _clean(frame.get("store")) or task.store
+            cli = _clean(frame.get("runner")).upper()
+            model = _clean(frame.get("model"))
+            if kind == "discovery":
+                keyword = _clean(frame.get("keyword") or frame.get("seed"))
+                page = _count(frame.get("displayPage")) or _count(frame.get("page"))
+                if keyword:
+                    task.label = f"{keyword} · trang {page}" if page else keyword
+                task.phase = ("checking" if status == "checking" else "classifying" if frame.get("products")
+                              else "searching" if frame.get("keyword") else "keywords")
+                matched = _count(frame.get("matched")) or 0
+                target = _count(frame.get("target"))
+                task.progress_text = (f"{matched}/{target}" if target else str(matched)) + " ASIN phù hợp"
+            else:
+                current = _clean(frame.get("productLabel") or frame.get("jobId") or frame.get("current"))
+                task.label = current or task.label
+                task.phase = "seo"
+                task.progress_text = f"{_count(frame.get('processed')) or 0}/{_count(frame.get('total')) or 0} sản phẩm"
+            task.progress_text += f" · {cli} {model}"
+            task.message = REASONS.get(str(frame.get("reason")), _clean(frame.get("reason"))) or task.progress_text
+            if task.state in TERMINAL_STATES:
+                task.phase = task.state
+            self._save(task, task.state if task.state != previous else "")
+
+    def interrupt_cli_tasks(self):
+        with self._lock:
+            for task in self._tasks.values():
+                if task.channel in ("seo", "discovery") and task.state not in TERMINAL_STATES:
+                    task.state = task.phase = "interrupted"
+                    task.finished_at = self._timestamp()
+                    task.message = EVENT_MESSAGES["offline"]
+                    self._save(task, "interrupted")
 
     def start(self, assignment: Mapping[str, object]) -> None:
         with self._lock:
@@ -285,12 +338,14 @@ class DashboardState:
             if len(self._tasks) > TASK_LIMIT:
                 self.prune()
 
-    def delivery(self, task_id: str, lease_id: str, state: str) -> None:
+    def delivery(self, task_id: str, lease_id: str, state: str, link_progress: str = "") -> None:
         with self._lock:
             task = self._tasks.get((task_id, lease_id))
             if task is None or task.delivery == state or task.delivery in {"sent", "cancelled"}:
                 return
             task.delivery = state
+            if link_progress:
+                task.progress_text = _clean(link_progress)
             if state in {"sent", "cancelled"}:
                 self._unattributed_captcha_tasks.discard((task_id, lease_id))
             if state == "cancelled":

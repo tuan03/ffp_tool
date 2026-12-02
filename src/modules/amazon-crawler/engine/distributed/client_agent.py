@@ -26,9 +26,9 @@ import websockets
 from ..crawler_core import AmazonCrawler, CrawlSettings
 from ..etsy_crawler import build_ffp_etsy_crawled_product, merge_etsy_browser_verification
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
-from .discovery_ai import local_catalog as discovery_catalog
+from .machine_cli import RUNNERS, CliError, REASONS, inspect_cli, load_preferences, resolve_binary, preferences_path
 from .discovery_worker import perform as perform_discovery
-from .seo_cli_runner import perform as perform_seo_cli, CliError
+from .seo_cli_runner import perform as perform_seo_cli
 from .seo_cli_identity import prove as prove_seo_identity
 from ..proxy_profiles import resolve_proxy_assignments
 from ..cache import RawFamilyCache
@@ -186,6 +186,9 @@ class DistributedCrawlerAgent:
         self._discovery_task = None
         self._discovery_lease = None
         self._seo_cli_proof = {}
+        self._cli_settings = {}
+        self._cli_revision = None
+        self._cli_report = {"version": 1, "runners": {}}
         self._discovery_models = {}
         self._discovery_efforts = {}
         self.cancel_events: dict[str, set[threading.Event]] = {}
@@ -292,7 +295,7 @@ class DistributedCrawlerAgent:
             "clientId": self.client_id,
             "displayName": self.config.display_name,
             "connection": self.connection_status,
-            "activeTasks": len(self.active),
+            "activeTasks": len(self.active) + int(bool(self._discovery_task)),
             "availableSlots": self._available_slots(),
             "workerHealth": self._worker_health_snapshot(),
             "waitingCaptcha": self._captcha_waiting,
@@ -307,7 +310,7 @@ class DistributedCrawlerAgent:
             "startedAt": self._started_at,
             "maxConcurrentInputs": self._agent_runtime_config.maxConcurrentInputs,
             "configuredMaxConcurrentInputs": self.config.max_concurrent_inputs,
-            "runningTasks": len(self.executing_task_ids & self.active.keys()),
+            "runningTasks": len(self.executing_task_ids & self.active.keys()) + int(bool(self._discovery_task)),
             "queuedTasks": len(self.active.keys() - self.executing_task_ids),
             "releasingTasks": self._pause_release_count(),
             "pendingCancellations": pending_cancellations,
@@ -1184,6 +1187,7 @@ class DistributedCrawlerAgent:
                     done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     self._recovery_complete = False
                     self._is_connected = False
+                    self._dashboard_update("interrupt_cli_tasks")
                     if self._discovery_task:
                         self._discovery_task.cancel()
                         await asyncio.gather(self._discovery_task, return_exceptions=True)
@@ -1250,6 +1254,9 @@ class DistributedCrawlerAgent:
                 else:
                     await self.outbound_queue.put({"type": "discovery_result", "id": payload["id"],
                         "lease": payload["lease"], "error": "Agent hiện chưa sẵn sàng. Có thể tiếp tục sau."})
+            elif message_type == "cli_activity":
+                self._dashboard_update("cli_activity", payload)
+                self._publish_status()
             elif message_type == "discovery_cancel":
                 if self._discovery_task and self._discovery_lease == payload.get("lease"):
                     self._discovery_task.cancel()
@@ -1504,7 +1511,8 @@ class DistributedCrawlerAgent:
 
     async def _run_seo_cli(self, work):
         try:
-            reason = await perform_seo_cli(work, self.config)
+            self._dashboard_update("cli_activity", {**work, "kind": "seo", "status": "running"})
+            reason = await perform_seo_cli(self._local_cli_work(work, "seo"), self.config)
         except CliError as error:
             reason = str(error)
         except Exception:
@@ -1514,14 +1522,54 @@ class DistributedCrawlerAgent:
         await self.outbound_queue.put({"type": "seo_cli_result", "id": work["id"],
                                        "ticket": work["ticket"], "reason": reason})
 
+    def _local_cli_work(self, work, kind):
+        runner = work["runner"]
+        try:
+            selection = load_preferences().get(runner) or {}
+        except (OSError, ValueError):
+            raise CliError("CLI_CONFIG_CHANGED") from None
+        checked = self._cli_report["runners"].get(runner, {})
+        if self._cli_settings.get(runner) != selection or not checked:
+            raise CliError("CLI_CONFIG_CHANGED")
+        if checked.get(kind):
+            raise CliError(checked[kind])
+        if (selection["model"], selection["effort"] or None) != (work["model"], work.get("effort")):
+            raise CliError("CLI_CONFIG_CHANGED")
+        binary = resolve_binary(runner, selection["path"])
+        if not binary:
+            raise CliError("CLI_PATH_INVALID")
+        return {**work, "_binary": binary}
+
     async def _refresh_discovery_models(self):
+        elapsed = 90
         while True:
-            self._discovery_models, self._discovery_efforts = await asyncio.to_thread(discovery_catalog)
-            await asyncio.sleep(90)
+            try:
+                path = preferences_path()
+                revision = path.stat().st_mtime_ns if path.exists() else 0
+                if revision != self._cli_revision or elapsed >= 90:
+                    prefs = await asyncio.to_thread(load_preferences, path)
+                    if prefs != self._cli_settings:
+                        self._cli_report = {"version": 1, "seoDefault": prefs["seoDefault"], "runners": {}}
+                        self._discovery_models, self._discovery_efforts = {}, {}
+                    checks = await asyncio.gather(*(asyncio.to_thread(inspect_cli, r, prefs[r], self.config.server_url) for r in RUNNERS))
+                    self._cli_settings, self._cli_revision = prefs, revision
+                    self._cli_report = {"version": 1, "seoDefault": prefs["seoDefault"],
+                                        "runners": {r: check[0] for r, check in zip(RUNNERS, checks)}}
+                    self._discovery_models = {r: [check[0]["model"]] for r, check in zip(RUNNERS, checks) if not check[0]["discovery"]}
+                    self._discovery_efforts = {r: check[2] for r, check in zip(RUNNERS, checks) if r in self._discovery_models}
+                    elapsed = 0
+            except (OSError, ValueError):
+                self._cli_settings, self._discovery_models, self._discovery_efforts = {}, {}, {}
+                self._cli_report = {"version": 1, "runners": {}}
+            await asyncio.sleep(2)
+            elapsed += 2
 
     async def _discover(self, work):
         try:
-            reply = await perform_discovery(work, self.config)
+            self._dashboard_update("cli_activity", {**work, "kind": "discovery", "status": "running"})
+            reply = await perform_discovery(self._local_cli_work(work, "discovery"), self.config)
+        except CliError as error:
+            reply = {"error": REASONS.get(str(error), "CLI chưa hoàn tất phân tích.")}
         except asyncio.CancelledError:
             reply = {"error": "Đã dừng tìm ASIN."}
         except ValueError as error:
@@ -1553,6 +1601,8 @@ class DistributedCrawlerAgent:
                 "type": "heartbeat",
                 "discoveryRelevance": True,
                 "seoCliVersion": 1,
+                "machineCli": self._cli_report,
+                "cliOccupied": bool(self._discovery_task),
                 "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,
                 "discoveryEfforts": self._discovery_efforts,
@@ -2748,7 +2798,8 @@ class DistributedCrawlerAgent:
                             if receipt is None:
                                 raise ValueError("Batch response omitted a result receipt")
                             self._validate_upload_receipt(result, receipt)
-                            self._dashboard_update("delivery", str(result["taskId"]), str(result["leaseId"]), "sent")
+                            self._dashboard_update("delivery", str(result["taskId"]), str(result["leaseId"]),
+                                                   "sent", receipt.get("linkProgress", ""))
                             self.store.acknowledge_result(result["resultId"])
                             if self.active.get(result["taskId"], {}).get("leaseId") == result["leaseId"]:
                                 self.active.pop(result["taskId"], None)

@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 
 const base = process.env.FFP_DISCOVERY_UI_TEST_URL;
 
-test("discovery selects effort per model and submits the exact AGY variant", {skip: !base, timeout: 60000}, async () => {
+test("discovery submits only the requested CLI and search intent", {skip: !base, timeout: 60000}, async () => {
   assert.ok(base && ["127.0.0.1", "localhost"].includes(new URL(base).hostname));
   const browser = await chromium.launch({headless: true, channel: process.env.FFP_CRAWLER_UI_BROWSER_CHANNEL || undefined});
   try {
@@ -20,24 +20,17 @@ test("discovery selects effort per model and submits the exact AGY variant", {sk
       }
       return route.fulfill({json: {niche: "rug", agents: {Windows: models}, efforts: {Windows: caps}, runs: [], run: null, rows: []}});
     });
-    await page.goto(base + "/amazon-crawler");
+    await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
+    await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
     await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
-    const model = page.getByRole("combobox", {name: /^Model/});
-    const effort = page.getByRole("combobox", {name: /^Mức suy luận/});
+    assert.equal(await page.getByRole("combobox", {name: /^Model/}).count(), 0);
+    assert.equal(await page.getByRole("combobox", {name: /^Mức suy luận/}).count(), 0);
     await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("leather handbag christmas");
     await page.getByLabel("Số ASIN muốn tìm", {exact: true}).fill("5");
-    await model.selectOption("model-a");
-    assert.equal(await effort.inputValue(), "high");
-    await effort.selectOption("low");
-    await model.selectOption("model-b");
-    assert.deepEqual(await effort.locator("option").allTextContents(), ["medium"]);
-    assert.equal(await effort.inputValue(), "medium");
-    await page.getByRole("combobox", {name: /^CLI/}).selectOption("agy");
-    assert.deepEqual(await model.locator("option").allTextContents(), ["gemini"]);
-    await effort.selectOption("low");
+    await page.getByRole("combobox", {name: "Công cụ phân tích"}).selectOption("agy");
     await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/asin-discovery/")),
       page.getByRole("button", {name: "Bắt đầu tìm", exact: true}).click()]);
-    assert.deepEqual(submitted, {agent: "Windows", runner: "agy", model: "gemini-low", effort: "low", keyword: "leather handbag christmas", target: 5});
+    assert.deepEqual(submitted, {runner: "agy", keyword: "leather handbag christmas", target: 5});
   } finally { await browser.close(); }
 });
 
@@ -74,7 +67,8 @@ test("crawler discovery keeps existing matches available and exports only select
         run: {id: "job", screening: true, agent: "Windows", status: "done", runner: "codex", model: "model", niche: "rug",
           request: "Fishing", pages: 1, page: 1, index: 1, queries: ["fish rug"], collections: ["Fishing"], reason: ""}, rows}});
     });
-    await page.goto(base + "/amazon-crawler");
+    await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
+    await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
     await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
     await page.getByRole("button", {name: "Không phù hợp (1)", exact: true}).click();
     await page.getByText("Fishing calendar", {exact: true}).waitFor();

@@ -16,6 +16,7 @@ export interface DiscoveryRow {
 }
 
 interface DiscoveryRun {
+  agentName?: string;
   screening?: boolean;
   id: string;
   agent: string;
@@ -53,13 +54,13 @@ export interface DiscoverySnapshot {
 }
 
 export interface DiscoveryStart {
-  agent: string; runner: string; model: string; effort?: string | null; keyword: string; target: number | null;
+  runner: string; keyword: string; target: number | null;
 }
 
 export interface DiscoveryClient {
   read(store: string, id: string, signal: AbortSignal): Promise<DiscoverySnapshot>;
   start(store: string, input: DiscoveryStart): Promise<string>;
-  update(store: string, id: string, action: ReviewAction, asins: readonly string[], execution?: Pick<DiscoveryStart, "agent" | "runner" | "model" | "effort">): Promise<void>;
+  update(store: string, id: string, action: ReviewAction, asins: readonly string[]): Promise<void>;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -113,8 +114,8 @@ export function createDiscoveryClient(engineUrl: string, transport: typeof fetch
       if (!record(value) || typeof value.id !== "string") throw new Error("Chưa nhận được mã lượt tìm.");
       return value.id;
     },
-    async update(store, id, action, asins, execution) {
-      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), { action, asins, ...execution });
+    async update(store, id, action, asins) {
+      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), { action, asins });
     },
   };
 }

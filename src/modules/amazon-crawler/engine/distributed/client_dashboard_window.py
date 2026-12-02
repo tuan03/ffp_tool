@@ -11,7 +11,7 @@ from tkinter import messagebox, ttk
 from .client_storage_pressure import storage_warning_text
 
 STATE_LABELS = {
-    "queued": "Đang chờ", "recovering": "Đang đối chiếu", "running": "Đang xử lý",
+    "paused": "Tạm dừng", "queued": "Đang chờ", "recovering": "Đang đối chiếu", "running": "Đang xử lý",
     "captcha": "Chờ CAPTCHA", "completed": "Hoàn tất", "failed": "Lỗi",
     "cancelled": "Đã hủy", "interrupted": "Gián đoạn",
 }
@@ -19,7 +19,10 @@ DELIVERY_LABELS = {
     "none": "—", "pending": "Chờ gửi", "uploading": "Đang gửi", "sent": "Đã gửi",
     "retry": "Chờ thử lại", "quarantined": "Đã cách ly", "cancelled": "Đã hủy",
 }
+CHANNELS = {"amazon": "Cào Amazon", "etsy": "Cào Etsy", "pinterest": "Pinterest", "discovery": "Tìm ASIN", "seo": "SEO Queue"}
 PHASE_LABELS = {
+    "keywords": "Sinh từ khóa", "searching": "Tìm trên Amazon", "classifying": "Phân loại",
+    "checking": "Đối chiếu Shopify", "seo": "Xử lý SEO", "paused": "Tạm dừng",
     "queued": "Đang chờ", "recovering": "Đang đối chiếu", "starting": "Khởi tạo",
     "product": "Cào sản phẩm", "parent": "Cào sản phẩm chính", "variant_matrix": "Tìm variants",
     "customization": "Amazon Customize", "captcha": "Chờ CAPTCHA", "pinterest": "Pinterest POD",
@@ -55,8 +58,12 @@ def elapsed_time(task: Mapping[str, object], now: datetime | None = None) -> str
 def variant_progress(task: Mapping[str, object]) -> str:
     total = task.get("variantTotal")
     completed = task.get("variantCompleted")
+    progress = str(task.get("progressText") or "")
     if task.get("channel") == "amazon" and isinstance(total, int) and total > 0:
-        return f"{completed if isinstance(completed, int) else 0}/{total} variants"
+        variants = f"{completed if isinstance(completed, int) else 0}/{total} variants"
+        return f"{progress} · {variants}" if progress else variants
+    if progress:
+        return progress
     return "Đang xử lý…" if task.get("state") in {"running", "captcha"} else "—"
 
 
@@ -146,13 +153,13 @@ class AgentDashboardWindow:
         info.rowconfigure(0, weight=1)
         self.empty = ttk.Label(work, text="Chưa có công việc. Agent sẽ tự nhận việc khi server phân công.")
         self.empty.pack(anchor="w", pady=(0, 8))
-        columns = ("Loại", "ASIN / Tác vụ", "Trạng thái", "Bước", "Tiến độ", "Thời gian", "Gửi kết quả")
+        columns = ("Loại", "Store", "ASIN / Tác vụ", "Trạng thái", "Bước", "Tiến độ", "Thời gian", "Gửi kết quả")
         self.work_tree = self._tree(work, columns, height=9)
 
         filters = ttk.Frame(task_history)
         filters.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         ttk.Label(filters, text="Loại tác vụ:").pack(side="left")
-        self.channel_filter = ttk.Combobox(filters, values=("Tất cả", "Amazon", "Pinterest"), state="readonly", width=12)
+        self.channel_filter = ttk.Combobox(filters, values=("Tất cả", *CHANNELS.values()), state="readonly", width=12)
         self.channel_filter.set("Tất cả")
         self.channel_filter.pack(side="left", padx=(6, 16))
         ttk.Label(filters, text="Trạng thái:").pack(side="left")
@@ -161,13 +168,15 @@ class AgentDashboardWindow:
         self.state_filter.pack(side="left", padx=6)
         for combo in (self.channel_filter, self.state_filter):
             combo.bind("<<ComboboxSelected>>", lambda _event: self.render(self._snapshot()))
-        self.history_tree = self._tree(task_history, ("Loại", "ASIN / Tác vụ", "Trạng thái", "Gửi kết quả", "Nhận lúc", "Bắt đầu", "Kết thúc"), height=5, grid_row=1)
+        self.history_tree = self._tree(task_history, ("Loại", "Store", "ASIN / Tác vụ", "Trạng thái", "Gửi kết quả", "Nhận lúc", "Bắt đầu", "Kết thúc"), height=5, grid_row=1)
         ttk.Label(activity_history, text="Hoạt động gần đây — tối đa 500 sự kiện mới nhất").grid(row=0, column=0, sticky="w", pady=(0, 4))
         self.events_tree = self._tree(activity_history, ("Thời điểm", "Tác vụ", "Hoạt động"), height=5, grid_row=1)
         self.events_tree.column("Hoạt động", width=420)
         self.info = self._text(info, height=15, grid_row=0)
         self.copy_agent_button = ttk.Button(info, text="Sao chép ID agent", command=lambda: self._copy(str(self._snapshot().get("clientId", ""))))
         self.copy_agent_button.grid(row=1, column=0, sticky="w", pady=6)
+        self.cli_window = None
+        ttk.Button(info, text="Cấu hình Codex / AGY", command=self.open_cli_settings).grid(row=1, column=0, sticky="e", pady=6)
         ttk.Button(info, text="Đổi kết nối / Chỉnh cấu hình", command=lambda: self._action("reconfigure")).grid(row=2, column=0, sticky="w", pady=6)
 
         details = ttk.LabelFrame(shell, text="Chi tiết công việc được chọn", padding=8)
@@ -242,6 +251,13 @@ class AgentDashboardWindow:
         scroll.pack(side="right", fill="y")
         text.configure(yscrollcommand=scroll.set)
         return text
+
+    def open_cli_settings(self):
+        if self.cli_window and self.cli_window.winfo_exists():
+            self.cli_window.lift()
+            return
+        from .machine_cli_window import MachineCliWindow
+        self.cli_window = MachineCliWindow(self.root, str(self._snapshot().get("serverUrl", "")))
 
     def _set_text(self, widget: tk.Text, content: str) -> None:
         if widget.get("1.0", "end-1c") == content:
@@ -346,19 +362,19 @@ class AgentDashboardWindow:
         work = _rows(dashboard.get("tasks"))
         self.empty.configure(text="Chưa có công việc. Agent sẽ tự nhận việc khi server phân công." if not work else "Chọn một dòng để xem chi tiết ASIN và các variants đang xử lý.")
         self._update_tree(self.work_tree, [(f"{task.get('taskId')}/{task.get('leaseId')}", (
-            str(task.get("channel", "")).title(), task.get("label", ""), STATE_LABELS.get(str(task.get("state")), "—"),
+            CHANNELS.get(task.get("channel"), "—"), task.get("store") or "—", task.get("currentAsin") or task.get("label", ""), STATE_LABELS.get(str(task.get("state")), "—"),
             PHASE_LABELS.get(str(task.get("phase")), "Đang xử lý"), variant_progress(task), elapsed_time(task),
             DELIVERY_LABELS.get(str(task.get("delivery")), "—"))) for task in work])
-        selected_channel = self.channel_filter.get().lower()
+        selected_channel = self.channel_filter.get()
         selected_state = self.state_filter.get()
-        filtered = [task for task in history if (selected_channel == "tất cả" or task.get("channel") == selected_channel)
+        filtered = [task for task in history if (selected_channel == "Tất cả" or CHANNELS.get(task.get("channel")) == selected_channel)
                     and (selected_state == "Tất cả" or STATE_LABELS.get(str(task.get("state"))) == selected_state)]
         self._update_tree(self.history_tree, [(f"{task.get('taskId')}/{task.get('leaseId')}", (
-            str(task.get("channel", "")).title(), task.get("label", ""), STATE_LABELS.get(str(task.get("state")), "—"),
+            CHANNELS.get(task.get("channel"), "—"), task.get("store") or "—", task.get("currentAsin") or task.get("label", ""), STATE_LABELS.get(str(task.get("state")), "—"),
             DELIVERY_LABELS.get(str(task.get("delivery")), "—"), display_time(task.get("receivedAt")),
             display_time(task.get("startedAt")), display_time(task.get("finishedAt")))) for task in filtered])
         self._update_tree(self.events_tree, [(str(event["id"]), (display_time(event.get("timestamp")), event.get("label") or "Agent", event.get("message", "")))
-            for event in _rows(dashboard.get("events")) if selected_channel == "tất cả" or not event.get("channel") or event.get("channel") == selected_channel])
+            for event in _rows(dashboard.get("events")) if selected_channel == "Tất cả" or not event.get("channel") or CHANNELS.get(event.get("channel")) == selected_channel])
         resources = _mapping(_mapping(snapshot.get("observability")).get("resources"))
         cache = _mapping(snapshot.get("cache"))
         ram = resources.get("rssBytes")

@@ -16,8 +16,8 @@ class SelectedJob(BaseModel):
 
 class BatchRequest(BaseModel):
     agent: str = Field(min_length=1, max_length=64)
-    runner: Literal["codex", "agy"]
-    model: str = Field(min_length=1, max_length=128)
+    runner: Literal["codex", "agy"] | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=128)
     effort: str | None = Field(default=None, max_length=24)
     requestId: uuid.UUID
     mode: Literal["waiting", "attention", "selected"]
@@ -78,11 +78,28 @@ def install_seo_cli(app, service, notify, require_actor):
         return {"id": batch_id}
 
     @router.post("/{store}/{batch_id}/{action}")
-    def change(store: str, batch_id: uuid.UUID, action: Literal["pause", "resume", "stop"]):
-        service.action(store, str(batch_id), action)
+    async def change(store: str, batch_id: uuid.UUID, action: Literal["pause", "resume", "stop"]):
+        await asyncio.to_thread(service.action, store, str(batch_id), action)
+        frame = await asyncio.to_thread(service.activity, str(batch_id))
+        if frame:
+            if frame["agent"] in service.fleet.machines:
+                await notify(frame["agent"], frame)
+            await notify(frame["agent"], {"type": "work_available"})
         return {"id": str(batch_id)}
 
     app.include_router(router)
+
+    # Transport-only checks traverse the same worker ingress without granting a lease.
+    @app.post("/api/v1/worker/seo-cli/probe/progress")
+    def probe_progress():
+        return {"protocol": "ffp-cli-probe-v1"}
+
+    @app.post("/api/v1/worker/seo-cli/probe/mcp")
+    def probe_mcp(message: dict):
+        if message.get("method") != "initialize" or message.get("id") != 1:
+            raise HTTPException(400)
+        return {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26",
+                "serverInfo": {"name": "ffp-cli-probe", "version": "1"}, "capabilities": {}}}
 
     @app.post("/api/v1/worker/seo-cli/{batch_id}/{action}")
     async def relay(batch_id: uuid.UUID, action: Literal["mcp", "progress"], request: Request):

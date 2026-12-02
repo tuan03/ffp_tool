@@ -101,6 +101,55 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(sizes, expected_sizes)
                 engine.dispose()
 
+    def test_two_connected_agents_only_selected_runner_receives_discovery_and_probe_is_non_mutating(self):
+        import time
+        from contextlib import ExitStack
+        with tempfile.TemporaryDirectory() as directory, patch("engine.distributed.asin_discovery.collections", return_value=[]):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(directory) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, ExitStack() as stack:
+                api = "/api/v1/asin-discovery/test"
+                probe = "/api/v1/worker/seo-cli/probe/"
+                self.assertEqual(client.post(probe + "progress").json()["protocol"], "ffp-cli-probe-v1")
+                self.assertEqual(client.post(probe + "mcp", json={"method": "tools/call", "id": 1}).status_code, 400)
+                self.assertEqual(client.post(probe + "mcp", json={"method": "initialize", "id": 1}).status_code, 200)
+                self.assertEqual(client.post("/api/v1/worker/seo-cli/00000000-0000-0000-0000-000000000001/progress").status_code, 403)
+                sockets = {}
+                for runner in ("codex", "agy"):
+                    ws = stack.enter_context(client.websocket_connect("/api/v1/worker/connect"))
+                    ws.send_json(hello_message(client_id=runner, display_name=runner.upper(), available_slots=1,
+                                 max_concurrent_inputs=1, limits=AgentLimits()))
+                    self.assertEqual(ws.receive_json()["type"], "hello_ack")
+                    heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True,
+                                 "discoveryModels": {runner: ["fixture"]}, "availableSlots": 1, "status": "online",
+                                 "appliedExecutionState": "RUNNING", "running": [], "machineCli": {"version": 1,
+                                 "seoDefault": runner, "runners": {runner: {"model": "fixture", "effort": None,
+                                 "discovery": "", "seo": ""}}}}
+                    ws.send_json(heartbeat)
+                    sockets[runner] = (ws, heartbeat)
+                for _ in range(120):
+                    if len(client.get(api).json()["agents"]) == 2:
+                        break
+                    time.sleep(.025)
+                self.assertEqual(len(client.get(api).json()["agents"]), 2)
+                request = {"keyword": "winter rug", "target": 3, "runner": "agy"}
+                first = client.post(api, json=request)
+                first.raise_for_status()
+                self.assertEqual(client.post(api, json=request).status_code, 409)
+                ws, heartbeat = sockets["agy"]
+                ws.send_json(heartbeat)
+                for _ in range(8):
+                    frame = ws.receive_json()
+                    if frame["type"] == "discovery_assignment":
+                        break
+                self.assertEqual((frame["type"], frame["id"], frame["store"], frame["runner"], frame["model"]),
+                                 ("discovery_assignment", first.json()["id"], "test", "agy", "fixture"))
+                ws.send_json({"type": "discovery_result", "id": frame["id"], "lease": frame["lease"], "error": "fixture error"})
+                for _ in range(8):
+                    frame = ws.receive_json()
+                    if frame["type"] == "cli_activity":
+                        break
+                self.assertEqual((frame["status"], frame["reason"]), ("paused", "fixture error"))
+
     def test_socket_resume_exact_matches_review_history_and_store_isolation(self):
         import time
         heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True, "discoveryModels": {"codex": ["local"]},
