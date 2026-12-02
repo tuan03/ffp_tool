@@ -156,6 +156,22 @@ class DurableBatchTests(unittest.TestCase):
 
 
 class BatchTests(unittest.TestCase):
+    def test_packaged_prompt_loads_from_bundle_even_when_installed_at_drive_root(self):
+        import tempfile
+        from pathlib import Path
+        from engine.distributed import seo_cli_runner as runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            module = Path(directory).anchor + "FFP/_internal/engine/distributed/seo_cli_runner.py"
+            with patch.object(runner, "__file__", module), patch.object(runner.sys, "frozen", True, create=True), \
+                    patch.object(runner.sys, "_MEIPASS", directory, create=True):
+                (bundle / "SKILL.md").write_text("For each claim: Fixture instructions. The helper heartbeats", encoding="utf-8")
+                self.assertIn("Fixture instructions.", runner.prompt_for("job-1", True))
+                (bundle / "SKILL.md").unlink()
+                with self.assertRaisesRegex(runner.CliError, "CLI_PROMPT_UNAVAILABLE"):
+                    runner.prompt_for("job-2", True)
+
     def test_fences_tools_and_binds_image_to_current_job(self):
         calls = []
         gateway = SimpleNamespace(rpc=lambda *args: calls.append(args) or {"result": {"content": [{"type": "image"}]}})

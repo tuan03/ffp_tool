@@ -32,9 +32,18 @@ def classify(message):
 
 
 def source_skill():
-    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[5]))
-    path = base / ("SKILL.md" if getattr(sys, "frozen", False) else "tools/seo-agent-pack/skill/SKILL.md")
-    return path.read_text("utf-8").split("For each claim:", 1)[1].split("The helper heartbeats", 1)[0].strip()
+    if getattr(sys, "frozen", False):
+        path = Path(sys._MEIPASS) / "SKILL.md"
+    else:
+        path = Path(__file__).resolve().parents[5] / "tools/seo-agent-pack/skill/SKILL.md"
+    try:
+        _, start, section = path.read_text("utf-8").partition("For each claim:")
+    except (OSError, UnicodeError) as error:
+        raise CliError("CLI_PROMPT_UNAVAILABLE") from error
+    rules, end, _ = section.partition("The helper heartbeats")
+    if not start or not end or not rules.strip():
+        raise CliError("CLI_PROMPT_UNAVAILABLE")
+    return rules.strip()
 
 
 def prompt_for(job_id, first_turn):

@@ -22,6 +22,7 @@ const explanations: Record<string, string> = {
   CLI_AUTH: "Cần đăng nhập CLI trên Windows Agent.",
   CLI_IMAGE_UNAVAILABLE: "AGY chưa đọc đúng ảnh thử qua MCP. Kiểm tra CLI rồi tiếp tục lô.",
   CLI_UNAVAILABLE: "Kiểm tra CLI, model và kết nối MCP trên máy đã chọn.",
+  CLI_PROMPT_UNAVAILABLE: "Agent không đọc được hướng dẫn SEO. Hãy cập nhật hoặc cài lại Windows Agent rồi bấm Tiếp tục.",
   CLI_TIMEOUT: "CLI đã hết thời gian xử lý sản phẩm.",
   AGENT_DISCONNECTED: "Máy mất kết nối. Có thể tiếp tục trên cùng máy.",
   CHECK_DELIVERY: "Đang chờ xác nhận bàn giao. Bấm Tiếp tục để đối chiếu.",
