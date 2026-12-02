@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { queryOne, queryRows, withSeoTransaction } from "../persistence/postgres";
 import { checkContextualConflict } from "./contextual-conflict-evaluator";
 import { cosineSimilarity } from "./cosine-similarity";
-import { CorpusRevisionConflictError, KeywordClaimConflictError } from "./corpus-errors";
+import { CorpusRevisionConflictError } from "./corpus-errors";
 import { canonicalizeKeyword } from "./keyword-candidate";
 import { extractCanonicalTokens } from "./local-tfidf-vectorizer";
 import {
@@ -77,7 +77,7 @@ function normalizeOptionalIdentity(value: string | undefined): string | null {
   return normalized ? normalized : null;
 }
 
-/** PostgreSQL catalog corpus with per-store transactional serialization and unique exact claims. */
+/** PostgreSQL catalog corpus with per-store transactional serialization. */
 export class PostgresSeoConflictCorpus implements SeoConflictCorpus {
   private readonly storeId: string;
   private readonly thresholds: CatalogConflictThresholds;
@@ -157,6 +157,7 @@ export class PostgresSeoConflictCorpus implements SeoConflictCorpus {
         throw new CorpusRevisionConflictError(registration.expectedRevision, revision);
       }
       const productKey = computeProductKey({ ...registration.identity, storeId: storeId === DEFAULT_STORE_ID ? undefined : storeId });
+      const seenKeywords = new Set<string>();
       const keywords: SeoCorpusKeyword[] = registration.approvedKeywords
         .slice(0, this.maxRegisteredKeywords)
         .map((item, rank) => {
@@ -166,15 +167,12 @@ export class PostgresSeoConflictCorpus implements SeoConflictCorpus {
           return { keyword, normalizedKeyword: typeof item === "string"
             ? canonicalizeKeyword(keyword) : item.normalizedKeyword ?? canonicalizeKeyword(keyword), rank, embedding };
         })
-        .filter(keyword => keyword.normalizedKeyword.length > 0)
+        .filter(({ normalizedKeyword }) => {
+          if (!normalizedKeyword || seenKeywords.has(normalizedKeyword)) return false;
+          seenKeywords.add(normalizedKeyword);
+          return true;
+        })
         .sort((a, b) => a.rank - b.rank || a.normalizedKeyword.localeCompare(b.normalizedKeyword));
-      for (const keyword of keywords) {
-        const claim = await queryOne<{ product_key: string }>(client,
-          `SELECT product_key FROM seo_keyword_claims
-           WHERE store_id=$1 AND normalized_keyword=$2 AND product_key<>$3 FOR UPDATE`,
-          [storeId, keyword.normalizedKeyword, productKey]);
-        if (claim) throw new KeywordClaimConflictError(storeId, keyword.normalizedKeyword, claim.product_key);
-      }
       const identityMatch = await this.findIdentityProductKey(client, storeId, registration.identity);
       if (identityMatch && identityMatch !== productKey) {
         await client.query("DELETE FROM seo_keyword_products WHERE store_id=$1 AND product_key=$2", [storeId, identityMatch]);
@@ -188,22 +186,12 @@ export class PostgresSeoConflictCorpus implements SeoConflictCorpus {
       );
       await client.query("DELETE FROM seo_keyword_claims WHERE store_id=$1 AND product_key=$2", [storeId, productKey]);
       for (const keyword of keywords) {
-        try {
-          await client.query(
-            `INSERT INTO seo_keyword_claims(store_id,normalized_keyword,product_key,keyword,rank,embedding)
-             VALUES($1,$2,$3,$4,$5,$6::jsonb)`,
-            [storeId, keyword.normalizedKeyword, productKey, keyword.keyword, keyword.rank,
-              JSON.stringify(keyword.embedding ?? null)],
-          );
-        } catch (error) {
-          if (error && typeof error === "object" && (error as { code?: string }).code === "23505") {
-            const owner = await queryOne<{ product_key: string }>(client,
-              "SELECT product_key FROM seo_keyword_claims WHERE store_id=$1 AND normalized_keyword=$2",
-              [storeId, keyword.normalizedKeyword]);
-            throw new KeywordClaimConflictError(storeId, keyword.normalizedKeyword, owner?.product_key ?? "unknown");
-          }
-          throw error;
-        }
+        await client.query(
+          `INSERT INTO seo_keyword_claims(store_id,normalized_keyword,product_key,keyword,rank,embedding)
+           VALUES($1,$2,$3,$4,$5,$6::jsonb)`,
+          [storeId, keyword.normalizedKeyword, productKey, keyword.keyword, keyword.rank,
+            JSON.stringify(keyword.embedding ?? null)],
+        );
       }
       const nextRevision = revision + 1;
       await client.query(

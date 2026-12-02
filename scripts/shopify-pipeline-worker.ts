@@ -39,7 +39,6 @@ import {
   createModuleApiRunner,
   resolveShopifyProductForSync,
   type ShopifyFilesStageBinaryResponse,
-  type ShopifyProductsPublishAllResponse,
 } from "../src/modules/module-api";
 import {
   fromCustomizationNormalizerProduct,
@@ -947,25 +946,13 @@ async function processClaim(
       timeoutMs: 180_000,
       gatewayAuthToken: env.GATEWAY_AUTH_TOKEN,
     });
-    const publishChannels = async (productId: string): Promise<ShopifyProductsPublishAllResponse["data"]> => {
-      try {
-        const response = await runner({ storeId: effectiveProxyStoreId, operation: "products.publishAll", mode: "apply",
-          requestId: `pipeline-publication-${claim.id}-r${claim.review?.syncGeneration ?? 0}-a${claim.review?.publicationAttempt ?? 0}`,
-          payload: { productId } });
-        return response.data;
-      } catch {
-        // Product data is already checkpointed. Never replay its write to repair publication.
-        return { status: "failed", channels: [], error: "Không thể publish Sales Channels. Kiểm tra read_publications/write_publications và kết nối Shopify." };
-      }
-    };
     if (claim.stage === "publish") {
       const saved = claim.shopifyResult;
       const productId = saved?.productId;
       if (!saved?.success || !productId || !claim.existingShopify) throw new Error("Publication retry requires an existing Shopify checkpoint.");
-      const publication = await publishChannels(productId);
       await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/complete`, {
         workerId, storeId: claimStoreId, normalizedChecksum: claim.existingShopify.normalizedChecksum,
-        normalizedProduct: claim.product, shopify: { ...saved, publication },
+        normalizedProduct: claim.product, shopify: { ...saved, publication: undefined },
       });
       return;
     }
@@ -1174,6 +1161,7 @@ async function processClaim(
     if (preflightInput.options?.length === 3) {
       finalChecksum = checksum({ sourceChecksum: finalChecksum, shopifyOptionProjectionVersion: 1 });
     }
+    finalChecksum = checksum({ sourceChecksum: finalChecksum, shopifyStatus: "DRAFT" });
     const isNoOp = Boolean(existingProductId && lastSyncedChecksum === finalChecksum);
     const parsedSyncGeneration = Number(claim.review?.syncGeneration ?? 0);
     const syncGeneration = Number.isSafeInteger(parsedSyncGeneration) && parsedSyncGeneration >= 0
@@ -1406,8 +1394,6 @@ async function processClaim(
     }
 
     throwIfCancelled();
-    const publication = existingProductId ? await publishChannels(existingProductId)
-      : { status: "failed", channels: [], error: "Missing Shopify product checkpoint." };
     await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/complete`, {
       workerId,
       storeId: claimStoreId,
@@ -1415,7 +1401,6 @@ async function processClaim(
       normalizedProduct: shopifyProduct,
       shopify: {
         ...syncResult,
-        publication,
         seo: seoSummary,
         imageProcessing: imageProcessingSummary,
         noOp: isNoOp,

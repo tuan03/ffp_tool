@@ -10,9 +10,12 @@ import type { CustomGptClient, GptQueuePage, SeoQueueStore } from "../service";
 import type { GptSeoJob, GptSeoSettings } from "../types";
 
 import { StoreSelector } from "./StoreSelector";
+import { CliQueuePanel } from "./components/CliQueuePanel";
+import type { CliTarget } from "./components/CliQueuePanel";
 import { AgentAccessPanel } from "./AgentAccessPanel";
 import {
   buildQueueSummaries,
+  canProcessCliJob,
   canRetryJob,
   filterQueueJobs,
   getBatchOwnerLabel,
@@ -49,7 +52,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const [offset, setOffset] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [selectedRetryIds, setSelectedRetryIds] = useState<ReadonlySet<string>>(new Set());
+  const [selectedRows, setSelectedRows] = useState<ReadonlyMap<string, CliTarget | null>>(new Map());
   const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(new Set());
   const pendingRetries = useRef(new Set<string>());
   const storeGeneration = useRef(0);
@@ -108,6 +111,15 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       });
       if (generation !== refreshGeneration.current) return;
       setQueue(nextQueue);
+      setSelectedRows(previous => {
+        const next = new Map(previous);
+        for (const job of nextQueue.jobs) {
+          if (!next.has(job.id)) continue;
+          const selected = next.get(job.id);
+          if (selected ? !canProcessCliJob(job) || (selected.mode === "attention") !== canRetryJob(job) : !canRetryJob(job)) next.delete(job.id);
+        }
+        return next.size === previous.size ? previous : next;
+      });
       setHasQueueLoadError(false);
       setLastRefreshedAt(new Date().toLocaleTimeString("vi-VN"));
     } catch (error) {
@@ -124,7 +136,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       refreshController.current?.abort();
       setQueue(previous => previous ? outcomes.reduce((page, outcome) => outcome.status === "retried" ? applyConfirmedQueueRetry(page, outcome.jobId) : page, previous) : previous);
       setSelectedJob(previous => previous && outcomes.some(outcome => outcome.jobId === previous.id && outcome.status === "retried") ? { ...previous, status: "PENDING", error: undefined } : previous);
-      setSelectedRetryIds(previous => new Set([...previous].filter(id => !outcomes.some(outcome => outcome.jobId === id && outcome.status !== "failed"))));
+      setSelectedRows(previous => new Map([...previous].filter(([id]) => !outcomes.some(outcome => outcome.jobId === id && outcome.status !== "failed"))));
     },
     onFinish: () => {
       const generation = storeGeneration.current;
@@ -136,7 +148,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     },
   });
   const isInteractionBusy = isBusy || bulkRetry.isRunning;
-  useEffect(() => { setSelectedRetryIds(new Set()); }, [storeId, providerFilter, statusGroup, query]);
+  useEffect(() => { setSelectedRows(new Map()); }, [storeId, providerFilter, statusGroup, query]);
   useEffect(() => () => { storeGeneration.current += 1; }, []);
 
   useEffect(() => {
@@ -238,6 +250,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     setHasOpenedAgentPanel(false);
     setHasQueueLoadError(false);
     setStoreId(nextStoreId);
+    setSelectedRows(new Map());
     setOffset(0);
     setSettings(null);
     setQueue(null);
@@ -296,21 +309,29 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const totalCount = summaries.reduce((total, summary) => total + summary.count, 0);
   const canTransferSelectedJob = selectedJob ? TRANSFERABLE_STATUSES.some(status => status === selectedJob.status) : false;
   const retryingJobIds = new Set([...retryingKeys].filter(key => key.startsWith(`${storeId}:`)).map(key => key.slice(storeId.length + 1)));
-  function toggleRetrySelection(jobId: string): void {
-    setSelectedRetryIds(previous => {
-      const next = new Set(previous);
-      if (next.has(jobId)) next.delete(jobId); else next.add(jobId);
+  const canSelectJob = (job: GptSeoJob): boolean => !retryingJobIds.has(job.id) &&
+    (canProcessCliJob(job) || (statusGroup === "attention" && canRetryJob(job)));
+  const selectedCliJobs = [...selectedRows.values()].filter((target): target is CliTarget => target !== null);
+
+  function toggleRows(jobs: readonly GptSeoJob[]): void {
+    setSelectedRows(previous => {
+      const next = new Map(previous);
+      const remove = jobs.every(job => previous.has(job.id));
+      for (const job of jobs) {
+        if (remove) next.delete(job.id);
+        else next.set(job.id, canProcessCliJob(job) ? { id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" } : null);
+      }
       return next;
     });
   }
-  function toggleRetryPage(): void {
-    const ids = filteredJobs.filter(canRetryJob).map(job => job.id);
-    setSelectedRetryIds(previous => {
-      const next = new Set(previous);
-      const isSelected = ids.every(id => previous.has(id));
-      for (const id of ids) { if (isSelected) next.delete(id); else next.add(id); }
+  function handleCliStarted(ids: readonly string[] | null): void {
+    if (viewingStore.current !== storeId) return;
+    setSelectedRows(previous => {
+      const next = new Map(previous);
+      for (const id of ids ?? []) next.delete(id);
       return next;
     });
+    void latestRefresh.current(true).catch(() => undefined);
   }
 
   return (
@@ -371,10 +392,16 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           {(query || statusGroup !== "all" || providerFilter !== "all") && <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400"><span>{queue ? `${filteredJobs.length}/${queue.jobs.length} sản phẩm trên trang khớp bộ lọc` : "Đang tải bộ lọc…"}</span><button type="button" disabled={isInteractionBusy} onClick={() => { setOffset(0); setQuery(""); setStatusGroup("all"); setProviderFilter("all"); }} className="font-medium text-blue-700 dark:text-blue-300">Xóa bộ lọc</button></div>}
         </div>
 
-        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRetryIds.size} totalCount={queue?.filteredCount}
+        <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError}
+          onStarted={handleCliStarted} onClearSelection={() => setSelectedRows(new Map())}
+          onProgress={() => { void refresh(true).catch(() => undefined); }}
+          mode={(providerFilter === "all" || providerFilter === "codex_mcp") && (statusGroup === "waiting" || statusGroup === "all") ? "waiting" :
+            (providerFilter === "all" || providerFilter === "codex_mcp") && statusGroup === "attention" ? "attention" : null}>
+          {({ startJob, blockedReason, currentJobId }) => <>
+        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRows.size} totalCount={queue?.filteredCount}
           isDisabled={isBusy || retryingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
           isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
-          onSelected={() => void bulkRetry.start([...selectedRetryIds])} onAll={() => void bulkRetry.start()}
+          onSelected={() => void bulkRetry.start([...selectedRows.keys()])} onAll={() => void bulkRetry.start()}
           onResume={() => void bulkRetry.resume()} onStop={bulkRetry.stop} />}
         {hasQueueLoadError ? (
           <div className="px-6 py-12 text-center"><AppIcon name="warning" className="mx-auto h-6 w-6 text-amber-600" /><h3 className="mt-3 font-medium text-slate-900 dark:text-slate-100">Chưa tải được hàng đợi</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Trạng thái có thể đã thay đổi. Làm mới để kiểm tra trước khi thao tác.</p><button type="button" disabled={isInteractionBusy} className={`${SECONDARY_BUTTON_CLASS_NAME} mt-4`} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")}>Tải lại hàng đợi</button></div>
@@ -382,12 +409,18 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <div className="space-y-3 p-5" role="status" aria-label="Đang tải hàng đợi">{[1, 2, 3].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />)}</div>
         ) : filteredJobs.length > 0 ? (
           <QueueJobsTable jobs={filteredJobs} isBusy={isInteractionBusy} retryingJobIds={retryingJobIds}
-            {...(statusGroup === "attention" ? { selectedJobIds: selectedRetryIds, onToggleSelection: toggleRetrySelection, onTogglePage: toggleRetryPage } : {})}
+            offset={offset} canSelectJob={canSelectJob} selectedJobIds={new Set(selectedRows.keys())}
+            onToggleSelection={jobId => toggleRows(filteredJobs.filter(job => job.id === jobId && canSelectJob(job)))}
+            onTogglePage={() => toggleRows(filteredJobs.filter(canSelectJob))}
+            cliBlockedReason={blockedReason} currentCliJobId={currentJobId}
+            onProcessJob={job => startJob({ id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" })}
             onOpenJob={handleOpenJob} onRetryJob={job => void handleRetryJob(job)} />
         ) : (
           <div className="px-6 py-14 text-center"><AppIcon name="queue" className="mx-auto h-7 w-7 text-slate-400" /><h3 className="mt-4 font-medium text-slate-900 dark:text-slate-100">{totalCount === 0 ? "Chưa có sản phẩm trong hàng đợi" : "Không có sản phẩm khớp bộ lọc trên trang này"}</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{totalCount === 0 ? "Sản phẩm được gửi sang SEO sẽ xuất hiện tại đây." : "Thử đổi trạng thái, xóa từ khóa hoặc chuyển trang. Tìm kiếm chỉ áp dụng trên trang đang xem."}</p></div>
         )}
 
+          </>}
+        </CliQueuePanel>
         {queue && (queue.jobs.length > 0 || offset > 0) && (
           <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-700 px-5 py-3 text-xs text-slate-500 dark:text-slate-400"><span>Trang {Math.floor(offset / 50) + 1} · hiển thị {filteredJobs.length}/{queue.jobs.length} sản phẩm trên trang</span><div className="flex gap-2"><button type="button" disabled={offset === 0 || isInteractionBusy} onClick={() => handlePageChange(Math.max(0, offset - 50))} className={SECONDARY_BUTTON_CLASS_NAME}>Trang trước</button><button type="button" disabled={queue.nextOffset === null || isInteractionBusy} onClick={() => handlePageChange(queue.nextOffset ?? offset)} className={SECONDARY_BUTTON_CLASS_NAME}>Trang sau</button></div></div>
         )}

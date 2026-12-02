@@ -942,6 +942,20 @@ class PlaywrightPool:
             self._thread_diagnostics.attempts = list(getattr(error, "diagnostics", []))
             raise
 
+    async def read_discovery_page(self, url: str) -> str:
+        """Use a dedicated pool and require a confirmed US location before reading search results."""
+        try:
+            context = await self._ensure_context(0, allow_manual_captcha=False)
+            await self._ensure_us_profile(0, context, None, False)
+            page = await context.new_page()
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            await self._wait_for_captcha(page, url, None, allow_manual=False)
+            if response is None or response.status >= 400:
+                raise RuntimeError("Amazon chưa trả trang kết quả tìm kiếm.")
+            return await page.content()
+        finally:
+            await self._close_async()
+
     def fetch_proxy_fallback(self, url: str, *, cancel_event: threading.Event | None = None) -> str:
         return self.fetch(url, cancel_event=cancel_event, prefer_proxy=True)
 

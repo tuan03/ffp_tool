@@ -84,7 +84,7 @@ export function createCrawlerOperatorFetch(options: {
   return async (input, init) => {
     const target = new URL(input instanceof Request ? input.url : String(input), base);
     if (target.origin !== base.origin || target.username || target.password
-      || !/^\/api\/v1\/(clients|crawl-jobs|crawl-tasks|crawler-metrics|review-jobs|product-reviews|image-profiles|store-vendors|admission-gate|fleet-circuit-breaker|dead-letter|pinterest-jobs|agent-keys|asin-families|etsy|etsy-listings)(\/|$)/.test(target.pathname)) {
+      || !/^\/api\/v1\/(clients|crawl-jobs|crawl-tasks|crawler-metrics|review-jobs|product-reviews|image-profiles|store-vendors|admission-gate|fleet-circuit-breaker|dead-letter|pinterest-jobs|agent-keys|asin-families|asin-discovery|etsy|etsy-listings)(\/|$)/.test(target.pathname)) {
       throw new Error("Operator credential destination rejected.");
     }
     options.sessionSignal?.throwIfAborted();

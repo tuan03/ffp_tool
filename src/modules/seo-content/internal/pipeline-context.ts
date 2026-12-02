@@ -77,6 +77,7 @@ export function finalizePipelineOutput(context: SeoPipelineContext): SeoContentO
 
   return {
     productTitle: content?.productTitle ?? context.productUnderstanding?.physicalProductIdentity ?? "Product",
+    ...(context.conflictResult?.keywordDecisions ? { keywordDecisions: context.conflictResult.keywordDecisions } : {}),
     productDescription: content?.productDescription ?? "",
     productSeoTitle: content?.productSeoTitle ?? context.productUnderstanding?.physicalProductIdentity?.slice(0, 70) ?? "Product",
     productSeoDescription: content?.productSeoDescription ?? "",

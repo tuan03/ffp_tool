@@ -77,6 +77,24 @@ test("an individually oversized product fails before any backup write", async ()
   assert.equal(calls, 0);
 });
 
+test("a partial Gemini review acknowledges only persisted and already skipped products", async () => {
+  const completed: string[] = [];
+  await assert.rejects(runAutoSeoBackupBatches({
+    workflowId: "partial-review", storeId: "demo", shopDomain: "demo.myshopify.com", productIds: ["failed", "ready", "old"],
+    onCompletedProductIds: ids => completed.push(...ids),
+    client: {
+      async hydrateSelectedProductsFresh(ids) { return ids.map(id => product(id)); },
+      async runAutoSeoBackup(request) { return {
+        workflowId: request.workflowId, backupIds: [], backedUpCount: 2, downstreamStatus: "FAILED",
+        acceptedProductIds: ["ready"], failedProductIds: ["failed"], acceptedCount: 1,
+        skippedProducts: [{ productId: "old", reason: "UNCHANGED" }], skippedCount: 1,
+        downstreamError: "failed: invalid content",
+      }; },
+    },
+  }), /failed: invalid content/);
+  assert.deepEqual(completed, ["ready", "old"]);
+});
+
 test("skipped products are confirmed once and counted separately from handed-over products", async () => {
   const completed: string[] = [];
   const result = await runAutoSeoBackupBatches({

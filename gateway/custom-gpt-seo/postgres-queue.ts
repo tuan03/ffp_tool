@@ -13,7 +13,7 @@ import { SeoPublishRepository } from "../seo-worker/publish-repository";
 import { SeoRevisionRepository } from "../seo-worker/revision-repository";
 import { SeoCutoverRepository } from "../seo-worker/cutover";
 import { SeoReviewHistoryRepository } from "../seo-worker/review-history";
-import { buildAutomaticSeoReview } from "../seo-worker/auto-publish-review";
+import { buildAutomaticSeoReview, needsKeywordReview } from "../seo-worker/auto-publish-review";
 import { SeoPublishVersioningIntegration, SeoVersionRepository } from "../seo-versioning";
 import { normalizeSeoEnqueue, SEO_WORKER_SCHEMA_VERSION } from "./input-contract";
 import { QUEUE_CATALOG_PAYLOAD_SQL } from "./queue-catalog";
@@ -643,7 +643,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
       if (job.status !== "VALIDATING") throw new Error("Job is not validating");
       const reviewUpdatedAt = this.now();
       const automaticReview = job.source === "auto_seo" && job.settings.provider === "codex_mcp" &&
-        job.execution.autoPublishAfterSeo === true
+        job.execution.autoPublishAfterSeo === true && !needsKeywordReview(result)
         ? buildAutomaticSeoReview(job, result, reviewUpdatedAt)
         : null;
       (await this.write({ ...job, status: "REVIEW_READY", result, error: undefined }));

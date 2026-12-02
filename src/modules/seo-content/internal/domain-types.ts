@@ -65,8 +65,20 @@ export interface ConflictDetail {
   readonly similarity?: number;
 }
 
+export interface SeoKeywordDecision {
+  readonly keyword: string;
+  readonly previous: "keep" | "discard";
+  readonly current: "keep" | "discard";
+  readonly reason: string;
+  readonly conflictingProductKey?: string;
+  readonly conflictingTitle?: string;
+  readonly conflictingKeyword?: string;
+}
+
 /** B4: Kết quả kiểm tra xung đột và trùng lặp từ khóa */
 export interface ConflictResult {
+  readonly supportedOccasions?: readonly string[];
+  readonly keywordDecisions?: readonly SeoKeywordDecision[];
   readonly approvedKeywords: readonly string[];
   readonly discardedKeywords: readonly string[];
   readonly conflictReasons: Readonly<Record<string, string>>;

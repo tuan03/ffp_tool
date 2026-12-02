@@ -47,6 +47,7 @@ export interface SeoReviewPushProductItem {
   readonly productType?: string;
   readonly metafields?: readonly ShopifyMetafieldInput[];
   readonly originalStoreId?: string;
+  readonly sourceOrigin?: "auto_seo" | "pinterest_pod" | "distributed_crawler";
   readonly collectionsToJoin?: readonly string[];
   readonly priceAddition?: number;
   readonly discountPercent?: number;
@@ -491,6 +492,8 @@ export async function pushSeoReviewProductToShopify(
 
     const normalizedProductId = (isCrossStore ? undefined : normalizeShopifyProductGid(product.productId)) || crossStoreExistingId;
     if (normalizedProductId) {
+      // An SEO patch to an existing listing must not replace live merchandising fields.
+      const isCatalogImport = product.sourceOrigin === "pinterest_pod" || product.sourceOrigin === "distributed_crawler";
       const response = (await moduleApiRunner({
         storeId: targetStoreId,
         mode,
@@ -501,11 +504,11 @@ export async function pushSeoReviewProductToShopify(
           expectedUpdatedAt: product.sourceShopifyUpdatedAt ?? options.sourceShopifyUpdatedAt,
           force: product.force ?? options.force,
           product: {
+            ...(isCatalogImport ? { status: "DRAFT", tags: effectiveTags } : {}),
             title: product.productTitle,
             descriptionHtml: product.productDescription,
             ...(product.vendor?.trim() ? { vendor: product.vendor.trim() } : {}),
             productType: product.productType,
-            tags: effectiveTags,
             seo: {
               title: product.seoTitle,
               description: product.seoDescription,
@@ -633,7 +636,7 @@ export async function pushSeoReviewProductToShopify(
           })),
         };
       }),
-      status: "ACTIVE",
+      status: "DRAFT",
     });
 
     const finalProductId = created.productId;

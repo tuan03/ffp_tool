@@ -9,6 +9,7 @@ import {
   JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
 } from "../store-profiles";
 import { checkClaimGrounding } from "./claim-guard";
+import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import {
   ContentGenerationSchemaError,
   ContentGroundingViolationError,
@@ -200,6 +201,18 @@ export function validateFinalContent(
     ? result.productDescription.slice(JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML.length).trimStart()
     : result.productDescription;
   const descriptionText = extractDescriptionText(descriptionBodyHtml);
+  if (facts.supportedOccasions) {
+    const fields = {
+      productTitle: result.productTitle, productSeoTitle: result.productSeoTitle,
+      productDescription: descriptionText, productSeoDescription: result.productSeoDescription,
+      aeoSummary: result.aeo_quick_summary ?? "",
+      aeoFaq: result.aeo_faq?.map(faq => `${faq.question} ${faq.answer}`).join(" ") ?? "",
+    };
+    const violations = Object.entries(fields)
+      .filter(([, value]) => hasUnsupportedOccasion(value, facts.supportedOccasions ?? []))
+      .map(([field]) => `${field} mentions an unsupported occasion`);
+    if (violations.length) throw new ContentGroundingViolationError(violations.join("; "), violations);
+  }
   const literalViolations = findExcludedLiterals(
     { result: { ...result, productDescription: descriptionText }, draft, keywords },
     facts.excludedLiteralTexts ?? [],

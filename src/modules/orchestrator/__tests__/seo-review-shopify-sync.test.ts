@@ -216,6 +216,8 @@ describe("seo-review-shopify-sync", () => {
     assert.ok(updateCall);
     if (updateCall && updateCall.operation === "products.update") {
       assert.equal(updateCall.payload.id, "gid://shopify/Product/98412351");
+      assert.ok(!("status" in updateCall.payload.product));
+      assert.ok(!("tags" in updateCall.payload.product));
       assert.equal(updateCall.payload.product.title, "Approved Ceramic Mug");
       assert.equal(updateCall.payload.product.seo?.title, "Best Ceramic Mug | Custom Print");
       assert.equal(updateCall.payload.product.images?.[0]?.altText, "Ceramic Mug Front View");

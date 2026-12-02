@@ -16,6 +16,7 @@ test("Auto SEO review reload hydrates rollback backup with empty browser session
         shopifySyncStatus: "synced", shopifyAdminUrl: "https://example.myshopify.com/admin/products/123",
         productTitle: "Generated", productDescription: "Generated body", productSeoTitle: "New SEO",
         productSeoDescription: "New SEO description", productHandle: "generated-handle",
+        keywordDecisions: [{ keyword: "Christmas handbag", previous: "discard", current: "keep", reason: "shared_product_attribute", conflictingProductKey: "other-bag" }],
       }), shopifyUpdatedAt: null, notes: null, updatedAt: "2026-09-30T00:00:00Z",
       backupId: "exact-backup-1", sourceOrigin: "auto_seo",
       originalBackup: { productTitle: "Original", productDescription: "<p>Before</p>", handle: "original-handle", seoTitle: "Old SEO", seoDescription: "Old description" },
@@ -28,6 +29,7 @@ test("Auto SEO review reload hydrates rollback backup with empty browser session
     assert.equal(products[0]?.originalBackup?.productDescription, "<p>Before</p>");
     assert.equal(products[0]?.originalBackup?.seoTitle, "Old SEO");
     assert.equal(products[0]?.sourceOrigin, "auto_seo");
+    assert.equal(products[0]?.keywordDecisions?.[0]?.conflictingProductKey, "other-bag");
     assert.equal(products[0]?.productId, productId);
     assert.equal(products[0]?.shopifySyncStatus, "synced");
     assert.equal(products[0]?.shopifyAdminUrl, "https://example.myshopify.com/admin/products/123");

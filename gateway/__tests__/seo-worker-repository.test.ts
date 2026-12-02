@@ -39,6 +39,21 @@ async function fixture() {
   return { pg, repository, enqueue, worker, deliver, advance: (ms: number) => { now += ms; } };
 }
 
+test("a selected CLI job cannot claim an earlier job or a later arrival", async () => {
+  const f = await fixture();
+  try {
+    await f.enqueue("a", "store-a", "PENDING", "1");
+    await f.enqueue("b", "store-a", "PENDING", "2");
+    await f.repository.enableStore("store-a");
+    const { token, sessionId, run } = await f.worker("windows");
+    assert.deepEqual(await f.repository.claim(token, sessionId, run.id, "missing", "absent"), { lease: null, stopReason: "JOB_UNAVAILABLE" });
+    const selected = await f.repository.claim(token, sessionId, run.id, "selected", "b");
+    assert.equal(selected.lease?.jobId, "b");
+    await assert.rejects(f.repository.claim(token, sessionId, run.id, "selected", "a"), /IDEMPOTENCY_CONFLICT/);
+    assert.equal((await f.repository.cliCandidates("store-a", "waiting", "", "")).join(","), "a");
+  } finally { await f.pg.close(); }
+});
+
 test("additive migration upgrades existing Agent Access tokens to permanent all-store access", async () => {
   const pg = await PGlite.create();
   try {

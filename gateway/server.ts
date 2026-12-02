@@ -309,6 +309,7 @@ export function startGatewayServer(
           return storeRegistry.listStores().map((store) => store.storeId);
         },
         repository: async () => { const runtime = getCustomGptRuntime(); await runtime.initialize(); return runtime.queue.workers; },
+        retryCliJob: async (storeId, jobId, requestId) => { const runtime = getCustomGptRuntime(); await runtime.initialize(); return runtime.queue.retrySafely(storeId, jobId, requestId); },
         publisher: isBackendPublishEnabled ? async () => { const runtime = getCustomGptRuntime(); await runtime.initialize(); return runtime.queue.publisher; } : undefined,
         createRevision: async request => { const runtime = getCustomGptRuntime(); await runtime.initialize(); return createSeoRevision(runtime.queue, dispatcher, request); },
         history: async (storeId, jobId, offset) => { const runtime = getCustomGptRuntime(); await runtime.initialize(); return runtime.queue.workerHistory.list(storeId, jobId, offset); },

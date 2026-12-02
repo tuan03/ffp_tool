@@ -512,6 +512,7 @@ export function createShopifyGatewayAdapter(
           expectedUpdatedAt: input.expectedUpdatedAt,
           force: input.force,
           product: {
+            ...(input.status ? { status: input.status } : {}),
             title: input.title,
             ...(input.handle !== undefined ? { handle: input.handle } : {}),
             seo: input.seo,

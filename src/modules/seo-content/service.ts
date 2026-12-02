@@ -13,7 +13,7 @@ import {
   createB3SearchSuggestionsStage,
   createDefaultSearchSuggestionsCollector,
 } from "./internal/stages/b3-search-suggestions";
-import { createB4ConflictControlStage } from "./internal/stages/b4-conflict-control";
+import { createB4ConflictControlStage, readShopifyCollectionTitles } from "./internal/stages/b4-conflict-control";
 import { createB5ContentGenerationStage } from "./internal/stages/b5-content-generation";
 import { createB6ImageProcessingStage } from "./internal/stages/b6-image-processing";
 import { resolveStoreProfile } from "./internal/store-profiles";
@@ -92,6 +92,7 @@ export async function runSeoContentDetailed(
 }
 
 export function createSeoContentSession(input: SeoContentInput, options: SeoContentRunOptions & { readonly imageMode: "alt_only" }): { run(): Promise<SeoContentAltOnlyDetailedOutput> };
+export function createSeoContentSession(input: SeoContentInput, options: SeoContentRunOptions & { readonly imageMode: "full" }): { run(): Promise<SeoContentDetailedOutput> };
 export function createSeoContentSession(input: SeoContentInput, options?: SeoContentRunOptions): { run(): Promise<SeoContentDetailedResult> };
 export function createSeoContentSession(input: SeoContentInput, options: SeoContentRunOptions = {}): { run(): Promise<SeoContentDetailedResult> } {
   loadServerEnvironment();
@@ -188,10 +189,17 @@ export function createSeoContentSession(input: SeoContentInput, options: SeoCont
       const corpusRevision = conflictCorpus?.getSnapshot
         ? (await conflictCorpus.getSnapshot()).revision
         : 0;
+      const keywordScope = {
+        corpusRevision,
+        storeId: executionEnvelope?.storeId,
+        productId: executionEnvelope?.productId ?? executionEnvelope?.sourceIdentity,
+        collectionTitles: readShopifyCollectionTitles(executionEnvelope).sort(),
+      };
       const promptVersion = ["b1", "b2", "b3", "b4", "b5", "b6"]
         .map(stage => `${stage}:${checkpointManager.getDefaultPromptVersion(stage)}`)
         .join("|");
       const resultCacheKey = computeSeoResultCacheKey({
+        keywordScope,
         inputHash,
         corpusRevision,
         promptVersion,
@@ -205,6 +213,7 @@ export function createSeoContentSession(input: SeoContentInput, options: SeoCont
         return cachedResult;
       }
       const execution = await pipeline.executeDetailed(providerInput, {
+        keywordScope,
         signal: options.signal,
         resume,
         stageTimeouts: options.stageTimeouts,

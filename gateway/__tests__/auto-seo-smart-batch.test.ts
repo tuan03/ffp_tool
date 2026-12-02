@@ -103,6 +103,7 @@ test("SEO input hash changes when grounded SEO source content changes", () => {
     createProduct({ descriptionHtml: "<p>Updated description</p>" }),
     createProduct({ seo: { title: "Updated SEO", description: "A personalized family rug." } }),
     createProduct({ vendor: "Updated vendor" }),
+    createProduct({ collections: [{ id: "gid://shopify/Collection/1", title: "Christmas" }] }),
     createProduct({ images: [{ id: "image-1", url: "https://cdn.example.com/new.jpg" }] }),
     createProduct({ variants: [{ id: "variant-1", title: "Small", price: "49.00" }] }),
   ];

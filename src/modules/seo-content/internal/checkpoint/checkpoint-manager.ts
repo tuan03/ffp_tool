@@ -27,8 +27,8 @@ export const DEFAULT_STAGE_PROMPT_VERSIONS: Readonly<Record<SeoStageName, string
   b1: "1.0.0",
   b2: "1.0.0",
   b3: "1.0.0",
-  b4: "1.0.0",
-  b5: "1.0.0",
+  b4: "2.0.0",
+  b5: "2.0.0",
   b6: "1.0.0",
 });
 

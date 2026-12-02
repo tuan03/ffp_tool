@@ -30,6 +30,11 @@ from .release_catalog import cached_release_version
 from .pipeline_health import attach_pipeline_health
 from .coordinator_models import Base, CrawlTask, create_database_engine, create_session_factory
 from .coordinator_store import ActiveJobExistsError, CoordinatorStore, ProductPipelineActiveError
+from .asin_discovery import Discovery, Run as DiscoveryRun, model_catalog
+from .discovery_routes import install_discovery
+from .seo_cli_batch import SeoCli
+from .seo_cli_identity import verified_key
+from .seo_cli_routes import install_seo_cli
 from .shopify_family_verification import verify_shopify_family, verify_operator_cleared_seo
 from .image_profile_repository import ImageProfileRepository
 from .coordinator_migrations import migrate_coordinator
@@ -322,6 +327,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     store = CoordinatorStore(sessions)
     command_ledger = AgentCommandLedger(sessions)
     manager = ConnectionManager()
+    discovery = Discovery(sessions, store)
+    seo_cli = SeoCli(sessions)
+    discovery_checks: set[asyncio.Task] = set()
+    async def check_discovery(run_id, client_id, lease):
+        await asyncio.to_thread(discovery.verify, run_id, lease=lease)
+        await manager.send_to_client(client_id, {"type": "work_available"})
+
     cache_maintenance_lock = asyncio.Lock()
     project_root = find_project_root()
     image_processing_root = Path(
@@ -347,6 +359,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     async def lifespan(_app: FastAPI):
         if create_schema:
             migrate_coordinator(engine)
+        with sessions.begin() as session:
+            for run in session.query(DiscoveryRun).filter(DiscoveryRun.status.in_(['running', 'checking'])):
+                run.status, run.lease = 'paused', ''
+                run.state = {**run.state, 'reason': 'Server đã khởi động lại. Có thể tiếp tục từ trang đã lưu.'}
+        await asyncio.to_thread(seo_cli.disconnected)
         await asyncio.to_thread(store.etsy_auth.bootstrap_from_env_if_empty)
         await asyncio.to_thread(store.backfill_asin_registry)
         await asyncio.to_thread(image_service.profiles.seed_shared, project_root / "config" / "image-processing-profiles")
@@ -419,10 +436,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             app.state.is_ready = False
             stop.set()
             await asyncio.gather(task, return_exceptions=True)
+            if discovery_checks:
+                await asyncio.gather(*discovery_checks, return_exceptions=True)
             image_service.close()
             engine.dispose()
 
     app = FastAPI(title="FFP Amazon Crawler Coordinator", version="1.0.0", lifespan=lifespan)
+
     app.state.store = store
     app.state.connection_manager = manager
     app.state.image_processing_service = image_service
@@ -1000,6 +1020,9 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         if not operator_credentials.accepts(request.headers.get("authorization", "")):
             raise HTTPException(status_code=401, detail="Operator authorization is required.")
         return operator_credentials.username
+
+    install_discovery(app, discovery, manager.send_to_client, require_operator_actor)
+    install_seo_cli(app, seo_cli, manager.send_to_client, require_operator_actor)
 
     def require_dlq_operator(request: Request) -> str:
         return require_operator_actor(request)
@@ -2398,8 +2421,9 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 executing_task_ids=hello.get("executingTaskIds"),
                 capabilities=hello.get("capabilities"),
             )
+            seo_challenge = str(uuid.uuid4())
             await websocket.send_json({
-                "type": "hello_ack", "protocolVersion": PROTOCOL_VERSION,
+                "type": "hello_ack", "protocolVersion": PROTOCOL_VERSION, "seoChallenge": seo_challenge,
                 "heartbeatIntervalSeconds": applied_agent_config["heartbeatIntervalSeconds"],
                 "clientOfflineAfterSeconds": applied_agent_config["clientOfflineAfterSeconds"],
                 "leaseSeconds": applied_agent_config["leaseSeconds"],
@@ -2427,7 +2451,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     "cacheGeneration": required_cache_generation,
                 })
 
+            discovery_lease = None
+            seo_assignment = None
+
             async def assign(slots: int) -> None:
+                nonlocal discovery_lease, seo_assignment
+                if seo_assignment:
+                    return
                 if not is_cache_ready:
                     return
                 if security:
@@ -2435,6 +2465,22 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     if not await asyncio.to_thread(command_ledger.admission_open, client_id,
                             reported_command_sequence, reported_applied_state):
                         return
+                if slots and (client_id in seo_cli.online or client_id in discovery.agents) and not discovery_lease:
+                    gate = await asyncio.to_thread(store.get_global_admission_gate)
+                    if gate['state'] != 'STOPPED':
+                        if client_id in seo_cli.online:
+                            seo_work = await asyncio.to_thread(seo_cli.claim, client_id)
+                            if seo_work:
+                                seo_assignment = seo_work["id"]
+                                await websocket.send_json(seo_work)
+                                return
+                        work = await asyncio.to_thread(discovery.claim, client_id) if client_id in discovery.agents else None
+                        if work:
+                            discovery_lease = work['lease']
+                            await websocket.send_json(work)
+                            return
+                if discovery_lease:
+                    return
                 leases = await asyncio.to_thread(store.lease_tasks, client_id, slots)
                 await manager.reserve_tasks(client_id, len(leases))
                 for lease in leases:
@@ -2454,7 +2500,37 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 else:
                     message = require_message(await websocket.receive_json())
                 message_type = message["type"]
+                if message_type == "seo_cli_result":
+                    if seo_assignment and message.get("id") == seo_assignment:
+                        await asyncio.to_thread(seo_cli.receive, client_id, message)
+                        seo_assignment = None
+                        await manager.send_to_client(client_id, {"type": "work_available"})
+                    continue
+                if message_type == "discovery_result":
+                    if discovery_lease and message.get("lease") == discovery_lease:
+                        discovery_lease = None
+                        lease = await asyncio.to_thread(discovery.receive, client_id, message)
+                        if lease:
+                            check = asyncio.create_task(check_discovery(message["id"], client_id, lease))
+                            discovery_checks.add(check)
+                            check.add_done_callback(discovery_checks.discard)
+                        else:
+                            await manager.send_to_client(client_id, {"type": "work_available"})
+                    continue
                 if message_type == "heartbeat":
+                    if (message.get("capabilities") or {}).get("amazon") and message.get("discoveryModels") and message.get("discoveryRelevance") is True:
+                        discovery.register_models(client_id, message["discoveryModels"], message.get("discoveryEfforts"))
+                        discovery.agent_names[client_id] = str(hello.get("displayName") or client_id)[:200]
+                    else:
+                        discovery.agents.pop(client_id, None)
+                        discovery.efforts.pop(client_id, None)
+                    signing_key = verified_key(seo_challenge, message.get("seoCliProof"))
+                    if message.get("seoCliVersion") == 1 and signing_key:
+                        models, efforts = model_catalog(message.get("discoveryModels"), message.get("discoveryEfforts"))
+                        seo_cli.online[client_id] = {"key": signing_key, "name": str(hello.get("displayName") or client_id)[:200],
+                                                     "models": models, "efforts": efforts}
+                    else:
+                        seo_cli.online.pop(client_id, None)
                     reported_command_sequence = max(reported_command_sequence,
                         max(0, int(message.get("lastProcessedCommandSequence") or 0)))
                     reported_available_slots = max(0, int(message.get("availableSlots") or 0))
@@ -2605,6 +2681,12 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         finally:
             if client_id:
                 if await manager.remove(client_id, websocket):
+                    discovery.agents.pop(client_id, None)
+                    discovery.agent_names.pop(client_id, None)
+                    discovery.efforts.pop(client_id, None)
+                    seo_cli.online.pop(client_id, None)
+                    await asyncio.to_thread(seo_cli.disconnected, client_id)
+                    await asyncio.to_thread(discovery.disconnected, client_id)
                     await asyncio.to_thread(store.mark_client_disconnected, client_id)
                     await asyncio.to_thread(store.purge_stopped_jobs)
 

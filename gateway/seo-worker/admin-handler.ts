@@ -29,6 +29,7 @@ export async function handleSeoAgentHttp(req: IncomingMessage, res: ServerRespon
   readonly operator?: string;
   readonly hasStore: (storeId: string) => boolean;
   readonly listStoreIds?: () => readonly string[];
+  readonly retryCliJob?: (storeId: string, jobId: string, requestId: string) => Promise<unknown>;
   readonly repository: () => Promise<SeoWorkerRepository>;
   readonly publisher?: () => Promise<Pick<SeoPublishRepository, "status" | "enqueue" | "requestReconciliation">>;
   readonly createRevision?: (request: import("./revision-repository").RevisionRequest) => Promise<{ jobId: string; previousJobId: string }>;
@@ -82,6 +83,21 @@ export async function handleSeoAgentHttp(req: IncomingMessage, res: ServerRespon
     }
     const offset = z.coerce.number().int().min(0).max(1_000_000).parse(url.searchParams.get("offset") ?? 0);
     const repository = await options.repository();
+    if (url.pathname === "/api/seo-agent/cli-job-state" && req.method === "GET") {
+      const jobId = z.string().min(1).max(200).parse(url.searchParams.get("jobId"));
+      send(res, 200, await repository.cliJobState(storeId, jobId)); return;
+    }
+    if (url.pathname === "/api/seo-agent/cli-candidates" && req.method === "GET") {
+      const mode = z.enum(["waiting","attention"]).parse(url.searchParams.get("mode"));
+      const query = z.string().max(250).parse(url.searchParams.get("query") ?? "");
+      const jobId = z.string().max(200).parse(url.searchParams.get("jobId") ?? "");
+      send(res, 200, { jobIds: await repository.cliCandidates(storeId, mode, query, jobId) }); return;
+    }
+    if (url.pathname === "/api/seo-agent/cli-retry" && req.method === "POST" && options.retryCliJob) {
+      const input = z.object({ jobId: z.string().min(1).max(200), requestId: z.string().uuid() }).strict().parse(await readBody(req));
+      const eligible = await repository.cliCandidates(storeId, "attention", "", input.jobId);
+      send(res, 200, eligible.length ? await options.retryCliJob(storeId, input.jobId, input.requestId) : { status: "skipped" }); return;
+    }
     if (req.method === "GET") {
       if (url.pathname === "/api/seo-agent/tokens") { send(res, 200, await repository.listAccess(storeId, offset)); return; }
       if (url.pathname === "/api/seo-agent/runs") { send(res, 200, await repository.listRuns(storeId, offset)); return; }

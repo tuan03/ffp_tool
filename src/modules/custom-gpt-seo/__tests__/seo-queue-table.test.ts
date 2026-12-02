@@ -5,6 +5,26 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { mockJobs } from "../mocks/data";
 import { QueueJobsTable } from "../ui/components/QueueJobsTable";
+import { canProcessCliJob } from "../ui/seo-queue-view-model";
+
+test("queue numbers later pages and keeps waiting rows selectable while the CLI is occupied", () => {
+  const seed = mockJobs[0];
+  assert.ok(seed);
+  const jobs = (["PENDING", "IN_PROGRESS"] as const).map((status, index) => ({
+    ...seed, id: String(index), status, settings: { ...seed.settings, provider: "codex_mcp" as const },
+  }));
+  const html = renderToStaticMarkup(createElement(QueueJobsTable, {
+    jobs, offset: 50, isBusy: false, cliBlockedReason: "Máy đang chạy lô", canSelectJob: canProcessCliJob,
+    selectedJobIds: new Set(["0"]), onToggleSelection: () => undefined, onTogglePage: () => undefined,
+    onProcessJob: () => undefined, onOpenJob: () => undefined, onRetryJob: () => undefined,
+  }));
+  assert.match(html, />STT</);
+  assert.match(html, />51</);
+  assert.match(html, />52</);
+  assert.equal((html.match(/type="checkbox"/g) ?? []).length, 3);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Xử lý bằng CLI</);
+  assert.equal((html.match(/>Xử lý bằng CLI</g) ?? []).length, 1);
+});
 
 test("desktop queue presents source labels, real checkpoint summaries and retry only for eligible jobs", () => {
   const seed = mockJobs[0];

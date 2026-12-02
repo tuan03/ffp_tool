@@ -24,7 +24,7 @@ def verify_operator_cleared_seo(store_id: str, job_id: str, source_key: str) -> 
     return job.get("status") == "CANCELLED" and job.get("cancellationReason") == "OPERATOR_QUEUE_CLEAR"
 
 
-def gateway_read(store_id: str, operation: str, payload: dict) -> dict:
+def gateway_read(store_id: str, operation: str, payload: dict, *, expected_store: str | None = None) -> dict:
     endpoint = os.environ.get("SHOPIFY_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('GATEWAY_PORT', '3001')}/api/shopify"
     request = urllib.request.Request(endpoint, data=json.dumps({
         "storeId": store_id, "operation": operation, "mode": "apply", "payload": payload,
@@ -39,6 +39,8 @@ def gateway_read(store_id: str, operation: str, payload: dict) -> dict:
         raise ValueError("Không xác minh được Shopify; chưa mở khóa. Kiểm tra kết nối và quyền store rồi thử lại.") from error
     if not isinstance(result, dict) or result.get("success") is not True or not isinstance(result.get("data"), dict):
         raise ValueError("Shopify chưa xác nhận kết quả kiểm tra; không thay đổi dữ liệu family.")
+    if expected_store is not None and result.get("storeId") != expected_store:
+        raise ValueError("Shopify trả dữ liệu của store khác.")
     return result["data"]
 
 

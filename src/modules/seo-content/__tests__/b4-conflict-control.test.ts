@@ -8,6 +8,7 @@ import { DefaultKeywordConflictAnalyzer } from "../internal/conflict-control/key
 import { LocalTfidfVectorizer } from "../internal/conflict-control/local-tfidf-vectorizer";
 import { FileSeoConflictCorpus } from "../internal/conflict-control/file-seo-conflict-corpus";
 import { computeProductKey } from "../internal/conflict-control/seo-conflict-corpus";
+import { allocateKeywords } from "../internal/content-generation/keyword-allocator";
 
 test("B4 discards a scene-only discovery candidate lacking product evidence", async () => {
   const result = await new DefaultKeywordConflictAnalyzer({ fallbackEmbeddingProvider: new LocalTfidfVectorizer() }).analyze({
@@ -136,7 +137,7 @@ test("B4 DefaultKeywordConflictAnalyzer isolates keyword conflicts across differ
       fallbackEmbeddingProvider: new LocalTfidfVectorizer(),
     });
 
-    // 1. Same store "capozen" with another product requesting "viking bedding set" -> MUST CONFLICT
+    // Same-store overlaps now remain eligible, with the previous policy visible in Review.
     const sameStoreResult = await analyzer.analyze({
       source: {
         storeId: "capozen",
@@ -157,11 +158,11 @@ test("B4 DefaultKeywordConflictAnalyzer isolates keyword conflicts across differ
       },
     });
 
-    assert.equal(sameStoreResult.approvedKeywords.includes("viking bedding set"), false);
-    assert.equal(
-      sameStoreResult.conflictReasons["viking bedding set"],
-      "existing_url_cannibalization",
-    );
+    assert.ok(sameStoreResult.approvedKeywords.includes("viking bedding set"));
+    const decision = sameStoreResult.keywordDecisions?.find(item => item.keyword === "viking bedding set");
+    assert.equal(decision?.previous, "discard");
+    assert.equal(decision?.reason, "similar_product_target");
+    assert.equal(decision?.conflictingProductKey, "store:capozen:id:cap-1");
 
     // 2. Different store "jeminise" requesting same keyword "viking bedding set" -> MUST BE APPROVED
     const diffStoreResult = await analyzer.analyze({
@@ -192,5 +193,46 @@ test("B4 DefaultKeywordConflictAnalyzer isolates keyword conflicts across differ
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("Christmas category terms stay available in either catalog order without implying a holiday or material", async () => {
+  for (const motifs of [["Santa", "Snowman"], ["Snowman", "Santa"]]) {
+    const directory = mkdtempSync(join(tmpdir(), "b4-season-"));
+    try {
+      const corpus = new FileSeoConflictCorpus({ filePath: join(directory, "test.json") });
+      const analyzer = new DefaultKeywordConflictAnalyzer({ conflictCorpus: corpus });
+      const keyword = "Christmas crossbody bag";
+      for (const motif of motifs) {
+        const result = await analyzer.analyze({
+          source: { niche: "bags", storeId: "test", productId: motif, collectionTitles: ["Christmas"] },
+          productUnderstanding: { physicalProductIdentity: "crossbody bag", visualEntities: motif, sceneContext: "", typography: { visibleTexts: [], styleSummary: "" } },
+          searchResearch: { seedKeywords: [keyword], suggestedQueries: ["crossbody bag for Christmas"], querySources: {} },
+        });
+        assert.equal(result.approvedKeywords.length, 1);
+        const decision = result.keywordDecisions?.find(item => item.current === "keep");
+        assert.ok(decision);
+        if (motif === motifs[1]) assert.equal(decision.reason, "shared_product_attribute");
+        await corpus.upsertProduct({ identity: { storeId: "test", productId: motif }, title: motif, approvedKeywords: result.approvedKeywords });
+      }
+      const plain = await analyzer.analyze({
+        source: { niche: "bags", storeId: "test", productId: "plain" },
+        productUnderstanding: { physicalProductIdentity: "crossbody bag", visualEntities: "plain black", sceneContext: "", typography: { visibleTexts: [], styleSummary: "" } },
+        searchResearch: { seedKeywords: [keyword, "genuine leather crossbody bag", "black crossbody bag"], suggestedQueries: [], querySources: {} },
+      });
+      assert.deepEqual(plain.approvedKeywords, ["black crossbody bag"]);
+      assert.equal(plain.conflictReasons[keyword], "unsupported_attribute");
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }
+});
+
+test("a seed repeated by autocomplete stays eligible for B5, while the same-item alternate phrasing is merged", async () => {
+  const result = await new DefaultKeywordConflictAnalyzer().analyze({
+    source: { niche: "crossbody bag", title: "Christmas crossbody bag with Santa artwork" },
+    searchResearch: { seedKeywords: ["Christmas crossbody bag"], suggestedQueries: ["Christmas crossbody bag", "CHRISTMAS CROSSBODY BAG", "crossbody bag for Christmas"], querySources: {} },
+  });
+  assert.equal(result.approvedKeywords.length, 1);
+  assert.equal(allocateKeywords({ ...result, productCategory: "crossbody bag" }).primary, result.approvedKeywords[0]);
 });
 

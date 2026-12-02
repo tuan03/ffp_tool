@@ -7,7 +7,6 @@ import test from "node:test";
 import { Pool } from "pg";
 
 import { PostgresSeoCheckpointStore } from "../internal/checkpoint/postgres-checkpoint-store";
-import { KeywordClaimConflictError } from "../internal/conflict-control/corpus-errors";
 import { PostgresSeoConflictCorpus } from "../internal/conflict-control/postgres-seo-conflict-corpus";
 import { runSeoContentMigrations } from "../internal/persistence/migrations";
 import { importSeoContentLegacyData } from "../internal/persistence/legacy-importer";
@@ -77,7 +76,7 @@ test("PostgreSQL checkpoint crash matrix recovers the exact committed B1-B6 pref
   }
 });
 
-test("PostgreSQL corpus prevents concurrent products from claiming one keyword", {
+test("PostgreSQL corpus lets concurrent products share a keyword and isolates later removal", {
   skip: connectionString ? false : "SEO_CONTENT_TEST_DATABASE_URL is not configured",
 }, async () => {
   const pool = new Pool({ connectionString });
@@ -86,14 +85,14 @@ test("PostgreSQL corpus prevents concurrent products from claiming one keyword",
     await runSeoContentMigrations(pool);
     await clearTestRows(pool, marker);
     const corpus = new PostgresSeoConflictCorpus(pool, { storeId: marker });
-    const attempts = await Promise.allSettled([
+    await Promise.all([
       corpus.upsertProduct({ identity: { storeId: marker, productId: "one" }, approvedKeywords: ["viking quilt"] }),
       corpus.upsertProduct({ identity: { storeId: marker, productId: "two" }, approvedKeywords: ["Viking Quilt"] }),
     ]);
-    assert.equal(attempts.filter(result => result.status === "fulfilled").length, 1);
-    const rejection = attempts.find(result => result.status === "rejected");
-    assert.ok(rejection?.status === "rejected" && rejection.reason instanceof KeywordClaimConflictError);
-    assert.equal((await corpus.getSnapshot()).products.length, 1);
+    assert.equal((await corpus.getSnapshot()).products.length, 2);
+    assert.equal((await pool.query("SELECT 1 FROM seo_keyword_claims WHERE store_id=$1 AND normalized_keyword=$2", [marker, "viking quilt"])).rowCount, 2);
+    await corpus.removeProduct({ storeId: marker, productId: "one" });
+    assert.deepEqual((await corpus.findConflicts("viking quilt")).map(target => target.productId), ["two"]);
 
     const replacementStore = `${marker}-replacement`;
     const replacement = new PostgresSeoConflictCorpus(pool, { storeId: replacementStore });
@@ -143,7 +142,7 @@ test("legacy corpus importer is idempotent", {
   }
 });
 
-test("legacy corpus importer preserves authoritative keyword claims after the source file changes", {
+test("legacy corpus importer retains both products targeting a shared keyword", {
   skip: connectionString ? false : "SEO_CONTENT_TEST_DATABASE_URL is not configured",
 }, async () => {
   const pool = new Pool({ connectionString });
@@ -178,9 +177,9 @@ test("legacy corpus importer preserves authoritative keyword claims after the so
     });
     const snapshot = await new PostgresSeoConflictCorpus(pool, { storeId: marker }).getSnapshot();
 
-    assert.equal(imported.corpusProducts, 1);
+    assert.equal(imported.corpusProducts, 2);
     assert.equal(replay.skippedSources, 1);
-    assert.deepEqual(snapshot.products.map(entry => entry.productId).sort(), ["first", "new"]);
+    assert.deepEqual(snapshot.products.map(entry => entry.productId).sort(), ["conflicting", "first", "new"]);
   } finally {
     await clearTestRows(pool, marker).catch(() => undefined);
     await pool.query("DELETE FROM seo_legacy_imports WHERE source_key=$1", [corpusPath]).catch(() => undefined);

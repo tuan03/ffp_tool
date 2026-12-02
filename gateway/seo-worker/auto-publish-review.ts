@@ -21,6 +21,22 @@ const outputSchema = z.object({
   }),
 });
 
+const keywordReviewSchema = z.object({
+  output: z.object({ keywordDecisions: z.array(z.object({
+    previous: z.enum(["keep", "discard"]),
+    current: z.enum(["keep", "discard"]),
+    reason: z.string(),
+  })).optional() }),
+});
+
+export function needsKeywordReview(result: unknown): boolean {
+  const parsed = keywordReviewSchema.safeParse(result);
+  if (!parsed.success) return true;
+  return parsed.data.output.keywordDecisions?.some(
+    row => row.previous !== row.current || row.reason === "similar_product_target",
+  ) ?? false;
+}
+
 function imageUrlKey(value: string): string {
   try {
     const url = new URL(value);

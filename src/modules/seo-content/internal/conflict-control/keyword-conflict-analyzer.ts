@@ -22,6 +22,7 @@ import { EmptySeoConflictCorpus } from "./empty-seo-conflict-corpus";
 import { NoopBrandConflictPolicy, type BrandConflictPolicy } from "./brand-conflict-policy";
 import { LocalTfidfVectorizer } from "./local-tfidf-vectorizer";
 import { cosineSimilarity } from "./cosine-similarity";
+import { buildAttributeEvidence } from "./product-attribute-evidence";
 import {
   isSameProduct,
   isEmbeddingCompatible,
@@ -37,7 +38,6 @@ import type { TextEmbeddingProvider } from "./text-embedding-provider";
 import type {
   ConflictDetail,
   ConflictResult,
-  KeywordCluster,
   ProductUnderstanding,
   SearchResearchResult,
   ShoppingContext,
@@ -95,6 +95,13 @@ interface VectorSession {
   readonly catalogSimilarityVectors?: readonly (readonly number[])[];
   readonly vectorSpaceId?: string;
   readonly reusableAcrossRuns: boolean;
+}
+
+interface VectorInputs {
+  readonly identityText: string;
+  readonly intentText: string;
+  readonly candidateKeywords: readonly string[];
+  readonly catalogKeywords: readonly string[];
 }
 
 function collectMeaningfulTerms(value: string | undefined): ReadonlySet<string> {
@@ -285,6 +292,55 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
   }
 
   async analyze(input: KeywordConflictAnalysisInput): Promise<ConflictResult> {
+    const snapshot = await this.corpus.getSnapshot?.();
+    const evidence = buildAttributeEvidence(input.source, input.productUnderstanding);
+    const crossProductMatches = new Map<string, ExistingSeoTarget>();
+    let cached: { keywords: readonly string[]; vectors: VectorSession } | undefined;
+    // Both policies use the same snapshot. Reuse the current policy's cloud
+    // embeddings; the old policy may skip exact matches before embedding.
+    const vectorsFor = async (params: VectorInputs): Promise<VectorSession> => {
+      if (cached) {
+        const { keywords, vectors } = cached;
+        if (params.candidateKeywords.length === keywords.length
+          && params.candidateKeywords.every((keyword, index) => keyword === keywords[index])) return vectors;
+        const indices = params.candidateKeywords.map(keyword => keywords.indexOf(keyword));
+        if (vectors.reusableAcrossRuns && indices.every(index => index >= 0)) {
+          return { ...vectors, candidateQueryVectors: indices.map(i => vectors.candidateQueryVectors[i]),
+            candidateSimilarityVectors: indices.map(i => vectors.candidateSimilarityVectors[i]) };
+        }
+      }
+      const session = await this.createVectorSession(params);
+      cached = { keywords: params.candidateKeywords, vectors: session };
+      return session;
+    };
+    const current = await this.evaluatePolicy(input, snapshot, vectorsFor, crossProductMatches);
+    const previous = await this.evaluatePolicy(input, snapshot, vectorsFor);
+    const previousKept = new Set(previous.approvedKeywords);
+    const currentKept = new Set(current.approvedKeywords);
+    const keywords = new Set(buildKeywordCandidates(input.searchResearch).map(candidate => candidate.keyword));
+    return { ...current, supportedOccasions: evidence.supportedOccasions, keywordDecisions: [...keywords].map(keyword => {
+      const match = crossProductMatches.get(keyword);
+      return {
+        keyword, previous: previousKept.has(keyword) ? "keep" : "discard",
+        current: currentKept.has(keyword) ? "keep" : "discard",
+        reason: currentKept.has(keyword)
+          ? match ? evidence.catalogReason(keyword, match) : "relevant"
+          : current.conflictReasons[keyword] ?? previous.conflictReasons[keyword] ?? CONFLICT_REASON.LOW_SPECIFICITY,
+        ...(match && {
+          conflictingProductKey: match.productKey ?? match.productId ?? match.handle ?? match.url,
+          conflictingTitle: match.title,
+          conflictingKeyword: match.keyword ?? match.primaryKeyword,
+        }),
+      };
+    }) };
+  }
+
+  private async evaluatePolicy(input: KeywordConflictAnalysisInput,
+    corpusSnapshot: SeoConflictCorpusFile | undefined,
+    vectorsFor: (params: VectorInputs) => Promise<VectorSession>,
+    crossProductMatches?: Map<string, ExistingSeoTarget>,
+  ): Promise<ConflictResult> {
+    const evidence = buildAttributeEvidence(input.source, input.productUnderstanding);
     const conflictReasons: Record<string, string> = {};
     const discardedKeywords: string[] = [];
     const conflictDetails: Record<string, ConflictDetail> = {};
@@ -298,10 +354,6 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
         (input.source.handle ? `/products/${input.source.handle}` : undefined),
     };
 
-    // Obtain single snapshot of corpus at the start for immutable snapshot consistency
-    const corpusSnapshot = await (this.corpus.getSnapshot
-      ? this.corpus.getSnapshot()
-      : Promise.resolve(undefined));
     const corpusRevision = corpusSnapshot?.revision;
 
     // 1. Build Candidate Pool
@@ -334,6 +386,9 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
     // 2. Precedence Rank 1: Exact Normalization and Deduplication
     const exactResult = removeExactDuplicates(candidates);
     for (const item of exactResult.discardedCandidates) {
+      // B5 treats discardedKeywords as a blocklist. A repeated spelling is
+      // merged here; blocklisting it would also veto the kept occurrence.
+      if (crossProductMatches) continue;
       recordConflict(
         item.candidate.keyword,
         CONFLICT_REASON.EXACT_DUPLICATE,
@@ -446,7 +501,8 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
         }
       }
 
-      if (exactConflict) {
+      if (exactConflict && crossProductMatches) crossProductMatches.set(candidate.keyword, exactConflict);
+      if (exactConflict && !crossProductMatches) {
         recordConflict(
           candidate.keyword,
           CONFLICT_REASON.EXISTING_URL_CANNIBALIZATION,
@@ -534,12 +590,24 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
     const candidateKeywords = nonCorpusCandidates.map((c) => c.keyword);
     const catalogKeywords = catalogTargets.map((c) => c.keyword);
 
-    const session = await this.createVectorSession({
+    const catalogSession = await vectorsFor({
       identityText: references.productIdentityText,
       intentText: references.shoppingIntentText,
       candidateKeywords,
       catalogKeywords,
     });
+    // Local TF-IDF changes its weights when another SKU enters the corpus.
+    // Compare catalog matches in their joint space, but rank this product
+    // from its own evidence so processing order cannot change its keywords.
+    let session = catalogSession;
+    if (crossProductMatches && catalogSession.providerId === "local_tfidf" && catalogKeywords.length) {
+      const referencesForProduct = [references.productIdentityText, references.shoppingIntentText];
+      const local = new LocalTfidfVectorizer({ referenceTexts: referencesForProduct, candidateTexts: candidateKeywords });
+      const [identityVector, intentVector] = await local.embed(referencesForProduct, { taskType: "RETRIEVAL_DOCUMENT" });
+      const productVectors = await local.embed(candidateKeywords, { taskType: "RETRIEVAL_QUERY" });
+      session = { ...catalogSession, identityVector, intentVector, candidateQueryVectors: productVectors,
+        candidateSimilarityVectors: productVectors };
+    }
 
     // 7. Precedence Rank 4, 5, 6: Category Conflict, Search Intent Mismatch, Semantic Drift
     const relevanceEvaluations = evaluateCandidateRelevance({
@@ -560,7 +628,11 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
 
     for (let i = 0; i < relevanceEvaluations.length; i++) {
       const evaluation = relevanceEvaluations[i];
-      if (evaluation.isRelevant) {
+      const keyword = evaluation.candidate.keyword;
+      if (crossProductMatches && evidence.isUnsupported(keyword)) {
+        recordConflict(keyword, CONFLICT_REASON.UNSUPPORTED_ATTRIBUTE, conflictReasons, discardedKeywords);
+      } else if (evaluation.isRelevant || (crossProductMatches
+        && evaluation.conflictReason === CONFLICT_REASON.SEMANTIC_DRIFT && evidence.isGrounded(keyword))) {
         passedRelevance.push(evaluation);
         passedSimVectors.push(session.candidateSimilarityVectors[i]);
       } else {
@@ -579,6 +651,7 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
       relevantEvaluations: passedRelevance,
       similarityVectors: passedSimVectors,
       thresholds: session.thresholds,
+      differentGroundedModifiers: crossProductMatches ? evidence.differentGroundedModifiers : undefined,
     });
 
     for (const item of clusterResult.discardedEvaluations) {
@@ -594,7 +667,7 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
       const vectorIdx = nonCorpusCandidates.findIndex(
         (c) => c.canonical === evalItem.candidate.canonical,
       );
-      const vector = vectorIdx >= 0 ? session.candidateSimilarityVectors[vectorIdx] : undefined;
+      const vector = vectorIdx >= 0 ? catalogSession.candidateSimilarityVectors[vectorIdx] : undefined;
 
       const storedEmbedding: StoredEmbedding | undefined = vector
         ? {
@@ -611,10 +684,10 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
           }
         : undefined;
 
-      let topConflict: ExistingSeoTarget | undefined;
+      let topConflict = crossProductMatches?.get(kw);
 
       // Check against catalogTargets from snapshot in the current vector session
-      if (vector && catalogTargets.length > 0) {
+      if (!topConflict && vector && catalogTargets.length > 0) {
         for (let catIdx = 0; catIdx < catalogTargets.length; catIdx++) {
           const catTarget = catalogTargets[catIdx];
           let sim: number | undefined;
@@ -693,7 +766,8 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
         }
       }
 
-      if (topConflict) {
+      if (topConflict && crossProductMatches) crossProductMatches.set(kw, topConflict);
+      if (topConflict && !crossProductMatches) {
         recordConflict(
           kw,
           CONFLICT_REASON.EXISTING_URL_CANNIBALIZATION,
@@ -751,7 +825,7 @@ export class DefaultKeywordConflictAnalyzer implements KeywordConflictAnalyzer {
     for (const kw of approvedKeywords) {
       const candIdx = nonCorpusCandidates.findIndex((c) => c.keyword === kw);
       if (candIdx >= 0) {
-        const vec = session.candidateSimilarityVectors[candIdx];
+        const vec = catalogSession.candidateSimilarityVectors[candIdx];
         if (vec && vec.length > 0) {
           approvedEmbeddings[kw] = {
             values: vec,

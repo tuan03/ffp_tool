@@ -1,5 +1,6 @@
 import {
   checkExternalSeoKeywords,
+  hasBlockingSeoKeywordConflict,
   researchExternalSeo,
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
@@ -169,8 +170,8 @@ export function createExternalSeoWorkflow(options: ExternalSeoWorkflowOptions) {
           : {};
         return { saved: !Object.hasOwn(replayPayload, "saved") || replayPayload.saved === true, ...replayPayload };
       }
-      const check = await (options.checkKeywords ?? checkExternalSeoKeywords)([...input.keywords], { execution: job.execution });
-      if (check.conflicts.some(conflict => conflict.matches.length)) {
+      const check = await (options.checkKeywords ?? checkExternalSeoKeywords)([...input.keywords], { execution: job.execution, input: job.input, analysis: job.checkpoints.analysis });
+      if (hasBlockingSeoKeywordConflict(check)) {
         const payload = { saved: false, check };
         (await queue.rememberMutation(input.jobId, input.requestId, requestPayload, payload));
         return payload;
@@ -185,7 +186,7 @@ export function createExternalSeoWorkflow(options: ExternalSeoWorkflowOptions) {
       (await queue.assertLease(storeId, input.batchId, input.leaseToken, input.jobId));
       if (!job.checkpoints.research) throw new Error("Complete research first");
       if (!input.keywords.length || input.keywords.length > 10 || input.keywords.some(keyword => !keyword.trim() || keyword.length > 120)) throw new Error("Invalid keywords");
-      return (options.checkKeywords ?? checkExternalSeoKeywords)([...input.keywords], { execution: job.execution });
+      return (options.checkKeywords ?? checkExternalSeoKeywords)([...input.keywords], { execution: job.execution, input: job.input, analysis: job.checkpoints.analysis });
     },
 
     async submit(storeId: string, provider: ExternalSeoProvider, input: MutationInput & { readonly submission: unknown }) {

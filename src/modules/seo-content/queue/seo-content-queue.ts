@@ -1,6 +1,6 @@
 import { SeoTimeoutError } from "../internal/pipeline-errors";
 import { runDefaultSeoContent } from "../default-runner";
-import type { SeoContentInput, SeoContentOutput } from "../types";
+import type { SeoContentInput } from "../types";
 import type {
   SeoQueueItem,
   SeoQueueOptions,
@@ -50,10 +50,7 @@ async function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | unde
 export class SeoContentQueue<TSource = unknown> {
   private items: SeoQueueItem<TSource>[] = [];
   private readonly options: SeoQueueOptions<TSource>;
-  private readonly runner: (
-    input: SeoContentInput,
-    options?: { readonly signal?: AbortSignal },
-  ) => Promise<SeoContentOutput>;
+  private readonly runner: NonNullable<SeoQueueOptions<TSource>["runner"]>;
   private readonly concurrency: number;
   private readonly autoStart: boolean;
   private readonly itemTimeoutMs?: number;
@@ -364,6 +361,7 @@ export class SeoContentQueue<TSource = unknown> {
 
       const runnerPromise = this.runner(currentItem.seoInput, {
         signal: currentItem.abortController?.signal,
+        source: currentItem.source,
       });
       const output = await awaitWithAbort(runnerPromise, currentItem.abortController?.signal);
 

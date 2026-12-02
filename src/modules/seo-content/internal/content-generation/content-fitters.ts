@@ -15,56 +15,6 @@ export function toTitleCase(str: string): string {
 }
 
 /**
- * Fits and formats an SEO Title within the strict <= 70 character limit,
- * ensuring no words are sliced in half.
- */
-export function fitSeoTitle(
-  rawTitle: string,
-  primaryKeyword?: string,
-  maxLength: number = 70,
-): string {
-  const trimmed = rawTitle.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-
-  // 1. Try stripping common pipe or dash suffixes
-  const stripped = trimmed.replace(/\s*([|•\-–—:]\s*[^|•\-–—:]+)+$/, "").trim();
-  if (stripped.length > 0 && stripped.length <= maxLength) {
-    return stripped;
-  }
-
-  // 2. If primary keyword is available, build a tight title
-  if (primaryKeyword && primaryKeyword.trim().length > 0) {
-    const candidate = toTitleCase(primaryKeyword.trim());
-    if (candidate.length <= maxLength) {
-      return candidate;
-    }
-  }
-
-  // 3. Clean word-boundary truncation
-  const words = trimmed.split(/\s+/);
-  const selected: string[] = [];
-  let length = 0;
-
-  for (const word of words) {
-    const added = selected.length === 0 ? word.length : word.length + 1;
-    if (length + added <= maxLength) {
-      selected.push(word);
-      length += added;
-    } else {
-      break;
-    }
-  }
-
-  if (selected.length > 0) {
-    return selected.join(" ");
-  }
-
-  return trimmed.slice(0, maxLength);
-}
-
-/**
  * Fits and formats a Meta Description within the strict <= 160 character limit,
  * preserving sentence or word boundaries without awkward truncation.
  */

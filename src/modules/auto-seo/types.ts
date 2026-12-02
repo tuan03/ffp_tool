@@ -155,6 +155,7 @@ export interface AutoSeoBackupResponse {
   /** Number of generated SEO outputs durably handed off to SEO Review by the server. */
   readonly reviewPersistedCount?: number;
   readonly acceptedProductIds?: readonly string[];
+  readonly failedProductIds?: readonly string[];
   readonly acceptedCount?: number;
   readonly skippedProducts?: readonly AutoSeoSkippedProduct[];
   readonly skippedCount?: number;

@@ -1,0 +1,119 @@
+import asyncio
+import json
+import os
+import uuid
+from typing import Literal
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field, model_validator
+from .operator_authorization import OperatorCredentials
+from .seo_cli_gateway import GatewayError, scoped_rpc
+
+
+class SelectedJob(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    mode: Literal["waiting", "attention"]
+
+
+class BatchRequest(BaseModel):
+    agent: str = Field(min_length=1, max_length=64)
+    runner: Literal["codex", "agy"]
+    model: str = Field(min_length=1, max_length=128)
+    effort: str | None = Field(default=None, max_length=24)
+    requestId: uuid.UUID
+    mode: Literal["waiting", "attention", "selected"]
+    query: str = Field(default="", max_length=250)
+    jobId: str = Field(default="", max_length=200)
+    jobs: list[SelectedJob] | None = Field(default=None, min_length=1, max_length=5000)
+
+    @model_validator(mode="after")
+    def validate_selection(self):
+        if (self.mode == "selected") != (self.jobs is not None):
+            raise ValueError("Explicit selections require selected mode and at least one job")
+        if self.jobs and (self.query or self.jobId or len({job.id for job in self.jobs}) != len(self.jobs)):
+            raise ValueError("Choose distinct job IDs without other filters")
+        return self
+
+
+class MachineRequest(BaseModel):
+    agent: str = Field(min_length=1, max_length=64)
+
+
+def install_seo_cli(app, service, notify, require_actor):
+    def operator(request: Request):
+        actor = require_actor(request)
+        if actor != "public":
+            return actor
+        # SEO access can spend model quota and deliver publishable content.
+        # Use the same Basic operator identity as the existing SEO Queue.
+        name, password = os.getenv("FFP_OPERATOR_USERNAME"), os.getenv("FFP_OPERATOR_PASSWORD")
+        if not name or not password or not OperatorCredentials(name, password).accepts(request.headers.get("authorization", "")):
+            raise HTTPException(401, "Cần đăng nhập tài khoản vận hành SEO.", headers={"WWW-Authenticate": 'Basic realm="FFP Tool"'})
+        return name
+
+    router = APIRouter(prefix="/api/v1/operator/seo-cli", dependencies=[Depends(operator)])
+
+    @app.exception_handler(GatewayError)
+    async def gateway_failed(request, error):
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": str(error)}, status_code=409)
+
+    @router.get("/{store}")
+    def snapshot(store: str):
+        return service.snapshot(store)
+
+    @router.post("/{store}/enable")
+    def enable(store: str, body: MachineRequest):
+        service.grant(store, body.agent)
+        return {"enabled": True}
+
+    @router.post("/{store}/revoke")
+    def revoke(store: str, body: MachineRequest):
+        service.revoke(body.agent)
+        return {"enabled": False}
+
+    @router.post("/{store}/start")
+    async def start(store: str, body: BatchRequest):
+        batch_id = await asyncio.to_thread(service.start, store, body)
+        await notify(body.agent, {"type": "work_available"})
+        return {"id": batch_id}
+
+    @router.post("/{store}/{batch_id}/{action}")
+    def change(store: str, batch_id: uuid.UUID, action: Literal["pause", "resume", "stop"]):
+        service.action(store, str(batch_id), action)
+        return {"id": str(batch_id)}
+
+    app.include_router(router)
+
+    @app.post("/api/v1/worker/seo-cli/{batch_id}/{action}")
+    async def relay(batch_id: uuid.UUID, action: Literal["mcp", "progress"], request: Request):
+        auth = request.headers.get("authorization", "")
+        if not auth.startswith("Bearer ") or len(auth) > 128:
+            raise HTTPException(403)
+        token, lease = await asyncio.to_thread(service.access, str(batch_id), auth[7:])
+        if action == "progress":
+            run = await asyncio.to_thread(service.gateway.tool, token, "run_status", runId=lease["runId"])
+            if run["successful"] == 1:
+                return {"delivered": True}
+            await asyncio.to_thread(service.gateway.tool, token, "queue_heartbeat", lease=lease, requestId=uuid.uuid4().hex)
+            status = await asyncio.to_thread(service.gateway.tool, token, "job_status", jobId=lease["jobId"])
+            return {"delivered": False, "status": status["status"]}
+        raw = bytearray()
+        async for part in request.stream():
+            raw.extend(part)
+            if len(raw) > 1000000:
+                raise HTTPException(413)
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            raise HTTPException(400) from None
+        if not isinstance(message, dict) or not isinstance(message.get("params", {}), dict):
+            raise HTTPException(400)
+        if "id" not in message:
+            return Response(status_code=202)
+        params = message.get("params", {})
+        if message.get("method") == "tools/call" and params.get("name") == "job_report_blocker":
+            arguments = params.get("arguments", {})
+            await asyncio.to_thread(service.record_blocker, str(batch_id), auth[7:],
+                                    arguments.get("code") if isinstance(arguments, dict) else None)
+            return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "Blocker recorded."}]}}
+        return await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)

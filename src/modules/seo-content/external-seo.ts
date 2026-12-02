@@ -1,5 +1,7 @@
 import { createInitialContext, evolveContext, finalizePipelineOutput } from "./internal/pipeline-context";
 import { executeB5ContentGeneration } from "./internal/stages/b5-content-generation";
+import { createB4ConflictControlStage } from "./internal/stages/b4-conflict-control";
+import { DefaultKeywordConflictAnalyzer } from "./internal/conflict-control/keyword-conflict-analyzer";
 import { validateDraft } from "./internal/content-generation/content-result-validator";
 import { FileSeoConflictCorpus } from "./internal/conflict-control/file-seo-conflict-corpus";
 import { isSameProduct } from "./internal/conflict-control/seo-conflict-corpus";
@@ -9,13 +11,28 @@ import {
   formatExcludedLiteralViolations,
   normalizeExcludedLiterals,
 } from "./internal/literal-text-guard";
-import type { ProductUnderstanding, ShoppingContext } from "./internal/domain-types";
-import type { SeoConflictCorpus } from "./internal/conflict-control/seo-conflict-corpus";
+import type { ConflictResult, ProductUnderstanding, ShoppingContext } from "./internal/domain-types";
+import type { ExistingSeoTarget, SeoConflictCorpus } from "./internal/conflict-control/seo-conflict-corpus";
 import type { SeoContentDetailedOutput, SeoContentInput, SeoExecutionEnvelope } from "./types";
 
 export interface ExternalSeoOperationalOptions {
   readonly execution: SeoExecutionEnvelope;
   readonly corpus?: SeoConflictCorpus;
+}
+
+interface ExternalKeywordCheck {
+  readonly revision: number;
+  readonly previousKeywords: readonly string[];
+  readonly conflicts: readonly { keyword: string; matches: readonly ExistingSeoTarget[] }[];
+  readonly semanticMode: "local_with_gpt_review";
+  readonly autoSeoDecision?: ConflictResult;
+}
+
+export function hasBlockingSeoKeywordConflict(check: ExternalKeywordCheck): boolean {
+  const decision = check.autoSeoDecision;
+  if (!decision) return check.conflicts.some(conflict => conflict.matches.length > 0);
+  return decision.approvedKeywords.length === 0 || decision.discardedKeywords.some(keyword =>
+    !["exact_duplicate", "semantic_duplicate"].includes(decision.conflictReasons[keyword]));
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -119,7 +136,10 @@ export async function researchExternalSeo(seeds: readonly string[], language = "
   return results;
 }
 /** @deprecated Legacy Custom GPT Actions compatibility only. */
-export async function checkExternalSeoKeywords(keywords: readonly string[], options: ExternalSeoOperationalOptions) {
+export async function checkExternalSeoKeywords(keywords: readonly string[], options: ExternalSeoOperationalOptions & {
+  readonly input?: SeoContentInput;
+  readonly analysis?: unknown;
+}): Promise<ExternalKeywordCheck> {
   const { execution } = options;
   if (!execution.storeId || !/^[a-zA-Z0-9_-]+$/.test(execution.storeId)) throw new Error("Valid storeId required");
   if (!keywords.length || keywords.length > 10 || keywords.some(keyword => !keyword.trim() || keyword.length > 120)) throw new Error("Provide 1–10 keywords of at most 120 characters");
@@ -129,7 +149,23 @@ export async function checkExternalSeoKeywords(keywords: readonly string[], opti
   const owner = { storeId: execution.storeId, productId: execution.productId, url: execution.sourceIdentity };
   const conflicts = await Promise.all(keywords.map(async keyword => ({ keyword, matches: await corpus.findConflicts({ keyword, owner, snapshot }) })));
   const previousKeywords = snapshot.products.filter(product => isSameProduct(product, owner)).flatMap(product => product.keywords.map(keyword => keyword.keyword));
-  return { revision: snapshot.revision, previousKeywords, conflicts, semanticMode: "local_with_gpt_review" as const };
+  const check: ExternalKeywordCheck = { revision: snapshot.revision, previousKeywords, conflicts, semanticMode: "local_with_gpt_review" };
+  if (execution.source !== "auto_seo") return check;
+  if (!options.input || !options.analysis) throw new Error("Auto SEO keyword checks require a saved product analysis");
+  const { understanding, shopping } = validateExternalSeoAnalysis(options.input, options.analysis);
+  // Pin the version used for decisions to the revision that registration checks.
+  const analyzer = new DefaultKeywordConflictAnalyzer({ conflictCorpus: {
+    getSnapshot: async () => snapshot, findConflicts: lookup => corpus.findConflicts(lookup),
+  } });
+  const context = await createB4ConflictControlStage({ analyzer, execution }).execute(evolveContext(createInitialContext(options.input), {
+    productUnderstanding: understanding, shoppingContext: shopping,
+    searchResearch: { seedKeywords: keywords, suggestedQueries: [], querySources: {} },
+  }));
+  if (!context.conflictResult) throw new Error("Auto SEO keyword check did not produce a decision");
+  const { approvedKeywords, discardedKeywords, conflictReasons, supportedOccasions, keywordDecisions } = context.conflictResult;
+  return { ...check, autoSeoDecision: {
+    approvedKeywords, discardedKeywords, conflictReasons, supportedOccasions, keywordDecisions, corpusRevision: snapshot.revision,
+  } };
 }
 /**
  * No default provider factories are called: every reasoning result comes from the external draft.
@@ -140,8 +176,8 @@ export async function finalizeExternalSeo(input: SeoContentInput, analysisPayloa
   const decision = object(keywordPayload);
   const keywords = strings(decision.keywords, "keywords");
   text(decision.reason, "keyword decision reason");
-  const check = await checkExternalSeoKeywords(keywords, options);
-  if (check.conflicts.some(conflict => conflict.matches.length)) throw new Error("Keyword conflict: check keywords again and choose non-conflicting targets");
+  const check = await checkExternalSeoKeywords(keywords, { ...options, input, analysis: analysisPayload });
+  if (hasBlockingSeoKeywordConflict(check)) throw new Error("Keyword conflict: review discarded keywords and choose supported targets");
   const raw = object(submission);
   const excludedLiteralTexts = analysis.understanding.typography.excludedLiteralTexts ?? [];
   const literalViolations = findExcludedLiterals(
@@ -168,7 +204,7 @@ export async function finalizeExternalSeo(input: SeoContentInput, analysisPayloa
   let context = evolveContext(createInitialContext(input), {
     productUnderstanding: analysis.understanding,
     shoppingContext: analysis.shopping,
-    conflictResult: { approvedKeywords: keywords, discardedKeywords: [], conflictReasons: {}, corpusRevision: check.revision },
+    conflictResult: check.autoSeoDecision ?? { approvedKeywords: keywords, discardedKeywords: [], conflictReasons: {}, corpusRevision: check.revision },
   });
   context = await executeB5ContentGeneration(context, { generator: { generate: async () => draft } });
   context = evolveContext(context, { imageResult: { processedImages: imageOutputs } });
@@ -176,6 +212,7 @@ export async function finalizeExternalSeo(input: SeoContentInput, analysisPayloa
   if (!corpus.upsertProduct) throw new Error("Persistent corpus registration required");
   // Preserve previously committed keywords while a replacement is only a review draft.
   // Replaying after a crash is harmless: upsert replaces this same owner's union.
-  await corpus.upsertProduct({ identity: { storeId: options.execution.storeId, productId: options.execution.productId, url: options.execution.sourceIdentity }, title: context.contentResult?.productTitle, approvedKeywords: [...new Set([...keywords, ...check.previousKeywords])], expectedRevision: check.revision });
-  return { output: finalizePipelineOutput(context), metadata: { engine: "custom_gpt", fieldsApplied: ["title", "description", "seoTitle", "seoDescription", "alt", "aeoQuickSummary", "aeoFaq", "aeoJsonLd"], fallbackStages: [], warnings: ["Image evidence is supplied by an external reasoning provider and must be reviewed. Semantic conflict review uses local retrieval, not Vertex embeddings."], approvedKeywords: keywords, corpusRevision: check.revision + 1 } };
+  const approvedKeywords = check.autoSeoDecision?.approvedKeywords ?? keywords;
+  await corpus.upsertProduct({ identity: { storeId: options.execution.storeId, productId: options.execution.productId, url: options.execution.sourceIdentity }, title: context.contentResult?.productTitle, approvedKeywords: [...new Set([...approvedKeywords, ...check.previousKeywords])], expectedRevision: check.revision });
+  return { output: finalizePipelineOutput(context), metadata: { engine: "custom_gpt", fieldsApplied: ["title", "description", "seoTitle", "seoDescription", "alt", "aeoQuickSummary", "aeoFaq", "aeoJsonLd"], fallbackStages: [], warnings: ["Image evidence is supplied by an external reasoning provider and must be reviewed. Semantic conflict review uses local retrieval, not Vertex embeddings."], approvedKeywords, corpusRevision: check.revision + 1 } };
 }

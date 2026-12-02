@@ -59,6 +59,7 @@ export interface AutoSeoRunResult {
   readonly downstreamError?: string | null;
   readonly reviewPersistedCount: number;
   readonly acceptedProductIds: readonly string[];
+  readonly failedProductIds?: readonly string[];
   readonly acceptedCount: number;
   readonly skippedProducts: readonly AutoSeoSkippedProduct[];
   readonly skippedCount: number;
@@ -91,6 +92,31 @@ export interface AutoSeoHandlerOptions {
   readonly seoContentRunner?: SeoContentRunner;
   readonly storeProfileResolver?: typeof requireAutoSeoStoreProfile;
   readonly onConflict?: "error" | "update";
+}
+
+type GeminiReviewOutcome = { readonly output: unknown } | { readonly error: string };
+
+function resolveGeminiResults(
+  result: SeoContentResult, products: readonly AutoSeoProductPayload[],
+): Map<string, GeminiReviewOutcome> {
+  const outcomes = new Map<string, GeminiReviewOutcome>();
+  const productIds = new Set(products.map(product => product.id));
+  const assign = (productId: string, outcome: GeminiReviewOutcome): void => {
+    if (!productIds.has(productId)) throw new Error("AUTO_SEO_REVIEW_INTEGRITY: unknown product ID");
+    outcomes.set(productId, outcomes.has(productId) ? { error: "Duplicate product result" } : outcome);
+  };
+  if (result.productResults) {
+    for (const outcome of result.productResults) assign(outcome.productId, outcome);
+  } else {
+    // Older single-product adapters returned only the draft. Batches require explicit Shopify IDs.
+    for (const output of result.seoOutputs ?? []) {
+      const fields = typeof output === "object" && output !== null ? output as Record<string, unknown> : {};
+      const id = fields.productId ?? fields.id ?? (products.length === 1 ? products[0]?.id : undefined);
+      if (typeof id !== "string") throw new Error("AUTO_SEO_REVIEW_INTEGRITY: missing product ID");
+      assign(id, { output });
+    }
+  }
+  return outcomes;
 }
 
 function formatIsoDateTime(dateStr?: string): string | null {
@@ -408,6 +434,7 @@ export async function handleAutoSeoRun(
   let reviewPersistedCount = 0;
   let seoDispatch: AutoSeoRunResult["seoDispatch"];
   let confirmedProducts = acceptedProducts;
+  const failedReviews = new Map<string, string>();
   let activeDuplicateBackupIds: readonly string[] = [];
 
   if (acceptedProducts.length === 0) {
@@ -439,7 +466,7 @@ export async function handleAutoSeoRun(
     }, { providerSettings: selectedSettings, storeProfile });
 
     seoProvider = seoResult.provider;
-    if (seoResult && seoResult.success === true) {
+    if (seoResult && (seoResult.success === true || seoResult.productResults)) {
       const dispatchedProductIds = new Set(dispatchedProducts.map(product => product.id));
       const activeDuplicateProductIds = new Set(
         (seoResult.skippedProductIds ?? []).filter(productId => dispatchedProductIds.has(productId)),
@@ -465,37 +492,15 @@ export async function handleAutoSeoRun(
         seoProvider === "custom_gpt" || seoProvider === "codex_mcp";
       if (
         !isExternalQueueProvider &&
-        Array.isArray(seoResult.seoOutputs) &&
-        seoResult.seoOutputs.length > 0
+        (seoResult.productResults || seoResult.seoOutputs?.length || seoProvider === "gemini")
       ) {
-        for (let i = 0; i < seoResult.seoOutputs.length; i++) {
-          const output = seoResult.seoOutputs[i];
-          if (!output) continue;
-          const outRecord =
-            typeof output === "object" && output !== null
-              ? (output as Record<string, unknown>)
-              : undefined;
-          const outHandle =
-            typeof outRecord?.productHandle === "string"
-              ? outRecord.productHandle
-              : typeof outRecord?.handle === "string"
-                ? outRecord.handle
-                : undefined;
-          const outId =
-            typeof outRecord?.productId === "string"
-              ? outRecord.productId
-              : typeof outRecord?.id === "string"
-                ? outRecord.id
-                : undefined;
-
-          let matchedProduct = acceptedProducts.find(
-            (p) => (outId && p.id === outId) || (outHandle && p.handle === outHandle),
-          );
-          if (!matchedProduct && i < acceptedProducts.length) {
-            matchedProduct = acceptedProducts[i];
-          }
-
-          if (matchedProduct) {
+        const outcomes = resolveGeminiResults(seoResult, confirmedProducts);
+        for (const matchedProduct of confirmedProducts) {
+          try {
+            const outcome = outcomes.get(matchedProduct.id);
+            if (!outcome) throw new Error("Missing product result");
+            if ("error" in outcome) throw new Error(outcome.error);
+            const output = outcome.output;
             if (options?.db) {
               await executeSeoReviewSaveLifecycle(
                 {
@@ -525,8 +530,11 @@ export async function handleAutoSeoRun(
               });
             }
             reviewPersistedCount++;
+          } catch (error: unknown) {
+            failedReviews.set(matchedProduct.id, error instanceof Error ? error.message : "SEO Review persistence failed");
           }
         }
+        confirmedProducts = confirmedProducts.filter(product => !failedReviews.has(product.id));
       }
       if (reviewPersistedCount > 0 && (seoProvider === "gemini" || !seoProvider)) {
         seoProvider = "gemini";
@@ -536,7 +544,10 @@ export async function handleAutoSeoRun(
           reviewPersistedCount,
         };
       }
-      downstreamStatus = "SENT";
+      downstreamStatus = failedReviews.size ? "FAILED" : "SENT";
+      if (failedReviews.size) {
+        downstreamError = Array.from(failedReviews, ([id, error]) => `${id}: ${error}`).join("; ");
+      }
     } else {
       downstreamStatus = "FAILED";
       downstreamError =
@@ -562,35 +573,23 @@ export async function handleAutoSeoRun(
 
   // Update backup rows with downstream status (failure does not roll back committed backups)
   try {
-    const activeDuplicateBackupIdSet = new Set(activeDuplicateBackupIds);
-    const confirmedBackupIds = backupIds.filter(backupId => !activeDuplicateBackupIdSet.has(backupId));
-    if (db) {
-      updateDownstreamStatus(db, request.workflowId, confirmedBackupIds, downstreamStatus, null, downstreamError);
-      updateDownstreamStatus(
-        db,
-        request.workflowId,
-        activeDuplicateBackupIds,
-        "FAILED",
-        null,
-        "ALREADY_IN_SEO_PIPELINE",
-      );
-    } else {
-      if (!repository) throw new Error("Auto SEO backup repository is unavailable");
-      await repository.updateDownstreamStatus(
-        request.workflowId,
-        confirmedBackupIds,
-        downstreamStatus,
-        null,
-        downstreamError,
-      );
-      await repository.updateDownstreamStatus(
-        request.workflowId,
-        activeDuplicateBackupIds,
-        "FAILED",
-        null,
-        "ALREADY_IN_SEO_PIPELINE",
-      );
+    const writeStatus = async (ids: readonly string[], status: "SENT" | "FAILED", error: string | null): Promise<void> => {
+      if (!ids.length) return;
+      if (db) updateDownstreamStatus(db, request.workflowId, ids, status, null, error);
+      else if (repository) await repository.updateDownstreamStatus(request.workflowId, ids, status, null, error);
+      else throw new Error("Auto SEO backup repository is unavailable");
+    };
+    const excludedBackupIds = new Set(activeDuplicateBackupIds);
+    for (const record of acceptedRecords) {
+      const error = failedReviews.get(record.productId);
+      if (error !== undefined) {
+        excludedBackupIds.add(record.backupId);
+        await writeStatus([record.backupId], "FAILED", error);
+      }
     }
+    await writeStatus(backupIds.filter(id => !excludedBackupIds.has(id)),
+      failedReviews.size ? "SENT" : downstreamStatus, failedReviews.size ? null : downstreamError);
+    await writeStatus(activeDuplicateBackupIds, "FAILED", "ALREADY_IN_SEO_PIPELINE");
   } catch (updateErr: unknown) {
     const message = updateErr instanceof Error ? updateErr.message : String(updateErr);
     throw new AutoSeoStatusUpdateError(
@@ -608,6 +607,7 @@ export async function handleAutoSeoRun(
     downstreamError,
     reviewPersistedCount,
     acceptedProductIds: confirmedProducts.map(product => product.id),
+    ...(failedReviews.size ? { failedProductIds: [...failedReviews.keys()] } : {}),
     acceptedCount: confirmedProducts.length,
     skippedProducts,
     skippedCount: skippedProducts.length,

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { checkClaimGrounding } from "../internal/content-generation/claim-guard";
-import { fitProductTitle, fitSeoDescription, fitSeoTitle } from "../internal/content-generation/content-fitters";
+import { fitProductTitle, fitSeoDescription } from "../internal/content-generation/content-fitters";
 import { canonicalizeBulletLabel, escapeHtml, formatProductDescriptionHtml } from "../internal/content-generation/html-description-formatter";
 import { cleanSlug, generateProductHandle } from "../internal/content-generation/slug-utils";
 import type { ContentFactSheet, GeneratedContentDraft } from "../internal/content-generation/content-generation-types";
@@ -49,7 +49,6 @@ test("B5 HTML formatter normalizes guidance punctuation and common grammar artif
 });
 
 test("B5 fitters respect SEO and product title bounds", () => {
-  assert.ok(fitSeoTitle("Vintage Black Cat Halloween T-Shirt | Spooky Retro Aesthetic Graphic Tee for Cat Lovers - Best Sale", "vintage black cat halloween t-shirt", 70).length <= 70);
   assert.ok(fitSeoDescription("Celebrate spooky season in effortless style with this vintage black cat Halloween t-shirt. Specially designed with vibrant retro artwork and durable materials, this shirt is sure to impress everyone at the party while providing day-long comfort. Explore our collection today!", 160).length <= 160);
   assert.ok(fitProductTitle("Vintage Retro Black Cat Graphic T-Shirt Spooky Halloween Costume Apparel for Cat Owners Men and Women", 80).length <= 80);
 });

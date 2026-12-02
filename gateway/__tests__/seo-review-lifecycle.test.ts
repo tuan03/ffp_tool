@@ -11,6 +11,7 @@ import {
 } from "../seo-review-lifecycle";
 import { handleAutoSeoRun, type AutoSeoProductPayload, type SeoContentRunner } from "../auto-seo-handler";
 import { initAutoSeoDbSchema } from "../auto-seo-db";
+import { runSeoContent } from "../seo-content";
 
 function createTestDb(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
@@ -29,6 +30,28 @@ function makeValidSeoOutput() {
     productHandle: "premium-organic-cotton-t-shirt",
   };
 }
+
+test("a failed first Gemini product stays retryable while only the successful SKU receives its output", async () => {
+  const db = createTestDb();
+  const products = ["first", "second"].map(id => ({
+    id, handle: id, title: id, images: [{ id, url: `https://example.test/${id}.jpg` }],
+  }));
+  const request = { workflowId: "partial", storeId: "jeminise", shopDomain: "b6-theme-test.myshopify.com", products };
+  const result = await handleAutoSeoRun(request, { db, seoContentRunner: input => runSeoContent(input, {
+    runner: async source => {
+      if (source.images[0]?.id === "first") throw new Error("unusable image");
+      return { ...makeValidSeoOutput(), productHandle: undefined, images: [] };
+    },
+  }) });
+  assert.equal(result.downstreamStatus, "FAILED");
+  assert.deepEqual(result.acceptedProductIds, ["second"]);
+  assert.deepEqual(result.failedProductIds, ["first"]);
+  assert.equal(getSeoReviewItem(db, "jeminise:first"), null);
+  assert.equal(getSeoReviewItem(db, "jeminise:second")?.title, makeValidSeoOutput().productTitle);
+  assert.deepEqual(db.prepare("SELECT product_id,downstream_status FROM auto_seo_product_backups ORDER BY product_id")
+    .all().map(row => [row.product_id, row.downstream_status]), [["first", "FAILED"], ["second", "SENT"]]);
+  db.close();
+});
 
 test("1. executes exact 6-step lifecycle in sequence when output is valid", async () => {
   const db = createTestDb();

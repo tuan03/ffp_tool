@@ -279,6 +279,7 @@ export function adaptSeoOutputToViewModel(
     reviewDecision: options.initialDecision || "pending",
     updatedAt,
     sourceOrigin: options.sourceOrigin,
+    keywordDecisions: output?.keywordDecisions,
     sourceCrawlProduct: options.sourceCrawlProduct,
     shopifySyncStatus: options.shopifySyncStatus || "idle",
     shopifyAdminUrl: options.shopifyAdminUrl,

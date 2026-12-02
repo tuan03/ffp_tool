@@ -16,6 +16,17 @@ interface DurableAutoSeoReview {
   readonly reviewArchivedAt?: number;
 }
 
+function readKeywordDecisions(value: unknown): SeoProductUiViewModel["keywordDecisions"] {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((entry: unknown): entry is NonNullable<SeoProductUiViewModel["keywordDecisions"]>[number] => {
+    if (typeof entry !== "object" || !entry) return false;
+    const row = entry as Record<string, unknown>;
+    return typeof row.keyword === "string" && typeof row.reason === "string" &&
+      (row.previous === "keep" || row.previous === "discard") && (row.current === "keep" || row.current === "discard") &&
+      [row.conflictingProductKey, row.conflictingTitle, row.conflictingKeyword].every(field => field === undefined || typeof field === "string");
+  });
+}
+
 function mapReview(review: DurableAutoSeoReview): SeoProductUiViewModel {
   if (review.sourceOrigin !== "auto_seo" || !review.backupId || !review.originalBackup?.productTitle) {
     throw new Error("Auto SEO review backup is unavailable");
@@ -30,6 +41,7 @@ function mapReview(review: DurableAutoSeoReview): SeoProductUiViewModel {
     return [{ sourceUrl: typeof image.sourceUrl === "string" ? image.sourceUrl : "", alt: typeof image.alt === "string" ? image.alt : "", webp: { filename: typeof webp.filename === "string" ? webp.filename : "", url: typeof webp.url === "string" ? webp.url : undefined } }];
   }) : [];
   const mapped = adaptSeoOutputToViewModel({
+    keywordDecisions: readKeywordDecisions(output.keywordDecisions),
     productTitle: typeof output.productTitle === "string" ? output.productTitle : typeof output.title === "string" ? output.title : undefined,
     productDescription: typeof output.productDescription === "string" ? output.productDescription : typeof output.description === "string" ? output.description : undefined,
     productSeoTitle: typeof output.productSeoTitle === "string" ? output.productSeoTitle : typeof output.seoTitle === "string" ? output.seoTitle : undefined,
