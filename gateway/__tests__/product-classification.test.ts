@@ -1,10 +1,56 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, requireProductClassification, validateLiveProductClassification, validateProductClassification } from "../seo-worker/product-classification";
+import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, getSearchIntentVariantContext, requireProductClassification, validateLiveProductClassification, validateProductClassification } from "../seo-worker/product-classification";
 import type { StoreConfig } from "../types";
 
 const catalog = { collections: [{ id: "gid://shopify/Collection/1", title: "Cats", description: "Cat designs" }], productTypes: ["Handbag"] };
+const taxonomyCategory = { id: "gid://shopify/TaxonomyCategory/aa-1-1", name: "Handbags", fullName: "Apparel & Accessories > Handbags", isLeaf: true };
+
+test("search-intent tags require valid image provenance and reject technical or unsupported custom tags", () => {
+  const searchIntent = { tag: "cat bedding", intent: "theme", imageIds: ["front"], reason: "Cat motif on bedding" };
+  const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Bedding", reason: "Cat design",
+    seoTagProfile: { product: "Bedding", theme: "Cat", audience: "", occasion: "", isPersonalized: false },
+    evidence: { imageIds: ["front"], visualTheme: "Cat", collectionTheme: "Cats", alternatives: [] },
+    searchIntents: [searchIntent] };
+  // Unsupported audience/occasion stay empty instead of forcing invented gift intent.
+  const valid = candidate;
+  for (const searchIntents of [undefined, [], [{ ...searchIntent, tag: "seo:theme:cat" }],
+    [{ ...searchIntent, imageIds: ["foreign"] }], [{ ...searchIntent, tag: "personalized cat bedding" }],
+    Array.from({ length: 51 }, () => searchIntent)]) {
+    assert.throws(() => requireProductClassification({ ...valid, searchIntents }, catalog,
+      { imageIds: ["front"], customizerAuditStatus: "verified_static" }), /CLASSIFICATION_SEO_TAGS_INVALID/);
+  }
+  const classification = requireProductClassification({ ...valid, searchIntents: [
+    searchIntent, { ...searchIntent, tag: "Cat Bedding" },
+  ] }, catalog, { imageIds: ["front"], customizerAuditStatus: "verified_static" });
+  assert.deepEqual(classification.derivedSeoTags, ["cat bedding"]);
+  const sync = buildClassificationSyncFields({ classification: { ...classification, collectionTags: ["Cats"] },
+    tags: ["seo:theme:old", "personalized", "asin:B0SOURCE", "operator-tag"], collectionIds: [] });
+  assert.deepEqual(sync.tags, ["operator-tag", "Cats", "cat bedding"]);
+});
+
+test("tag context exposes actual variant options without leaking old titles or source tags", () => {
+  assert.deepEqual(getSearchIntentVariantContext({ title: "UNTRUSTED", tags: ["Christmas"],
+    variants: ["Quilt", "Comforter", "Duvet Cover", "Quilt"].map(type => ({
+      title: "UNTRUSTED", price: 1, options: { "Bedding Type": type },
+    })), sourceVariants: [{ options: { "Bedding Type": "Unavailable source item" } }],
+  }), [{ name: "Bedding Type", values: ["Quilt", "Comforter", "Duvet Cover"] }]);
+  assert.deepEqual(getSearchIntentVariantContext(null), []);
+});
+
+test("more than twelve grounded intents are accepted and normalized", () => {
+  const searchIntents = ["cat", "pumpkin", "fall", "patchwork", "kitten"].flatMap(motif =>
+    ["quilt", "comforter", "duvet cover"].map(type => ({
+      tag: `${motif} ${type}`, intent: "theme", imageIds: ["front"], reason: "Visible motif and offered product type",
+    })));
+  const classification = requireProductClassification({
+    status: "ready", collectionId: catalog.collections[0].id, productType: "Bedding", reason: "Viewed bedding",
+    seoTagProfile: { product: "Bedding", theme: "", audience: "", occasion: "", isPersonalized: false },
+    evidence: { imageIds: ["front"], visualTheme: "Cats", collectionTheme: "Cats", alternatives: [] }, searchIntents,
+  }, catalog, { imageIds: ["front"], customizerAuditStatus: "verified_static" });
+  assert.equal(classification.derivedSeoTags?.length, 15);
+});
 
 test("classification accepts one store collection and canonicalizes existing product types", () => {
   const result = validateProductClassification({ status: "ready", collectionId: catalog.collections[0].id, productType: " handbag  ", reason: "Visible cat handbag" }, catalog);
@@ -57,8 +103,8 @@ test("catalog failures are not cached as an empty successful catalog", async () 
 test("live pre-write check rejects deleted or newly automated collections despite a cached selection", async () => {
   const id = catalog.collections[0].id;
   for (const collection of [null, { id, ruleSet: {} }, { id: "wrong-store", ruleSet: null }, { id, ruleSet: null }]) {
-    const result = await validateLiveProductClassification({ catalog,
-      candidate: { status: "ready", collectionId: id, productType: "Handbag", reason: "Viewed image" },
+    const result = await validateLiveProductClassification({ catalog, taxonomyCategory,
+      candidate: { status: "ready", collectionId: id, productType: "Handbag", taxonomyCategoryId: taxonomyCategory.id, reason: "Viewed image" },
       store: { storeId: "one", shopDomain: "one.myshopify.com" } as StoreConfig,
       client: { query: async <T>(store: StoreConfig, _document: string, variables?: Record<string, unknown>): Promise<T> => {
         assert.equal(store.storeId, "one"); assert.equal(variables?.id, id);
@@ -69,10 +115,26 @@ test("live pre-write check rejects deleted or newly automated collections despit
   }
 });
 
+test("sync blocks missing, deleted, changed or non-leaf categories before writing", async () => {
+  for (const [categoryId, resolved] of [
+    [undefined, taxonomyCategory], [taxonomyCategory.id, null],
+    ["invented", taxonomyCategory], [taxonomyCategory.id, { ...taxonomyCategory, isLeaf: false }],
+  ] as const) {
+    const result = await validateLiveProductClassification({ catalog, taxonomyCategory: resolved,
+      candidate: { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag",
+        taxonomyCategoryId: categoryId, reason: "Viewed handbag" },
+      store: { storeId: "jeminise", shopDomain: "jeminise.myshopify.com" } as StoreConfig,
+      client: { query: async <T>(): Promise<T> => { throw new Error("Must block before checking collection"); } },
+    });
+    assert.equal(result.status, "needs_review");
+    assert.match(result.reason, /Category/);
+  }
+});
+
 test("safe tag collection uses fresh Shopify rules and ignores stale model tag values", async () => {
   const id = catalog.collections[0].id;
-  const result = await validateLiveProductClassification({ catalog,
-    candidate: { status: "ready", collectionId: id, productType: "Rug", reason: "Viewed aquatic theme", collectionTags: ["stale"] },
+  const result = await validateLiveProductClassification({ catalog, taxonomyCategory,
+    candidate: { status: "ready", collectionId: id, productType: "Rug", taxonomyCategoryId: taxonomyCategory.id, reason: "Viewed aquatic theme", collectionTags: ["stale"] },
     store: { storeId: "two", shopDomain: "two.myshopify.com" } as StoreConfig,
     client: { query: async <T>(): Promise<T> => ({ collection: { id, ruleSet: { appliedDisjunctively: false,
       rules: [{ column: "TAG", relation: "EQUALS", condition: "aquatic-design" }, { column: "TAG", relation: "EQUALS", condition: "floor-coverings" }] } } }) as T },
@@ -87,8 +149,8 @@ test("complex rules are blocked instead of changing price or inventing membershi
     { appliedDisjunctively: true, rules: [{ column: "TAG", relation: "EQUALS", condition: "a" }, { column: "TAG", relation: "EQUALS", condition: "b" }] },
     { appliedDisjunctively: false, rules: [{ column: "TAG", relation: "NOT_EQUALS", condition: "a" }] },
   ]) {
-    const result = await validateLiveProductClassification({ catalog,
-      candidate: { status: "ready", collectionId: catalog.collections[0].id, productType: "Rug", reason: "Viewed image" },
+    const result = await validateLiveProductClassification({ catalog, taxonomyCategory,
+      candidate: { status: "ready", collectionId: catalog.collections[0].id, productType: "Rug", taxonomyCategoryId: taxonomyCategory.id, reason: "Viewed image" },
       store: { storeId: "two", shopDomain: "two.myshopify.com" } as StoreConfig,
       client: { query: async <T>(): Promise<T> => ({ collection: { id: catalog.collections[0].id, ruleSet } }) as T },
     });
@@ -100,6 +162,7 @@ test("complex rules are blocked instead of changing price or inventing membershi
 test("automatic classification requires image evidence and comparison, not just an available ID", () => {
   const twoCollections = { ...catalog, collections: [...catalog.collections, { id: "other", title: "Seasonal", description: "Seasonal theme" }] };
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Visible cat",
+    searchIntents: [{ tag: "cat handbag", intent: "theme", imageIds: ["image-1"], reason: "Cat motif on the handbag" }],
     seoTagProfile: { product: "Handbag", theme: "Cat", audience: "Cat Lovers", occasion: "Birthday", isPersonalized: false } };
   const options = { imageIds: ["image-1"] };
   assert.throws(() => requireProductClassification(candidate, twoCollections, options), /EVIDENCE_REQUIRED/);
@@ -120,10 +183,11 @@ test("sync projection preserves base tags and never directly joins a tag-based c
   assert.throws(() => buildClassificationSyncFields({ classification: { status: "needs_review", reason: "No match" }, collectionIds: [], tags: [] }), /CLASSIFICATION_UNRESOLVED/);
 });
 
-test("non-Jeminise classification requires a live leaf taxonomy category and derives four SEO layers", () => {
+test("non-Jeminise classification requires a live leaf taxonomy category and derives natural search tags", () => {
   const candidate = {
     status: "ready", collectionId: catalog.collections[0].id, productType: "Rug",
     taxonomyCategoryId: "gid://shopify/TaxonomyCategory/hg-3-2", reason: "Viewed cat rug",
+    searchIntents: [{ tag: "Cat Rug", intent: "theme", imageIds: ["front"], reason: "Cat portrait on the rug" }],
     seoTagProfile: { product: "Area Rug", theme: "Cat Portrait", audience: "Cat Lovers", occasion: "Housewarming", isPersonalized: true },
     evidence: { imageIds: ["front"], visualTheme: "Cat portrait", collectionTheme: "Cat designs", alternatives: [] },
   };
@@ -134,7 +198,7 @@ test("non-Jeminise classification requires a live leaf taxonomy category and der
   });
   assert.equal(resolved.taxonomyCategoryId, candidate.taxonomyCategoryId);
   assert.deepEqual(resolved.derivedSeoTags, [
-    "seo:product:area-rug", "seo:theme:cat-portrait", "seo:audience:cat-lovers", "seo:occasion:housewarming", "personalized",
+    "cat rug", "personalized",
   ]);
   assert.throws(() => requireProductClassification({ ...candidate, taxonomyCategoryId: "invented" }, catalog, {
     imageIds: ["front"], requireProductType: true, requireTaxonomyCategory: true,
@@ -150,6 +214,7 @@ test("non-Jeminise classification requires a live leaf taxonomy category and der
 
 test("personalized SEO tag must agree with the customizer audit", () => {
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Viewed handbag",
+    searchIntents: [{ tag: "floral handbag", intent: "theme", imageIds: ["front"], reason: "Floral motifs" }],
     seoTagProfile: { product: "Handbag", theme: "Floral", audience: "Women", occasion: "Birthday", isPersonalized: true } };
   assert.throws(() => requireProductClassification(candidate, catalog), /CLASSIFICATION_PERSONALIZATION_CONFLICT/);
   assert.throws(() => requireProductClassification(candidate, catalog, { customizerAuditStatus: "verified_static" }), /CLASSIFICATION_PERSONALIZATION_CONFLICT/);

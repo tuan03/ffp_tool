@@ -13,8 +13,10 @@ export interface SeoPublishTransport {
 }
 
 function comparableFields(fields: PublishFields): string {
-  return canonicalizeJson({ ...fields, descriptionHtml: normalizePublishedDescriptionHtml(fields.descriptionHtml), ...(fields.metafields ? { metafields: fields.metafields.map(field => {
-    if (field.type !== "json") return field;
+  const { categoryAssessment: _assessment, tagging: _tagging, ...content } = fields;
+  return canonicalizeJson({ ...content, ...(fields.tags ? { tags: [...new Set(fields.tags.map(tag => tag.toLowerCase()))].sort() } : {}),
+    descriptionHtml: normalizePublishedDescriptionHtml(fields.descriptionHtml), ...(fields.metafields ? { metafields: fields.metafields.map(field => {
+    if (field.type !== "json" && !field.type.startsWith("list.")) return field;
     try { return { ...field, value: JSON.parse(field.value) as unknown }; }
     catch { return field; }
   }) } : {}) });
@@ -39,11 +41,12 @@ export async function processSeoPublish(repository: SeoPublishRepository, transp
     if (op.basedOnVersionId != null) {
       if (!versioning || !current.snapshot) throw new SeoWorkerError("SEO_VERSION_SNAPSHOT_REQUIRED");
       const prepared = versioning.prepare(op, current.snapshot, current.seoVersion);
-      if (prepared.isNoChange) {
+      if (prepared.isNoChange && (matches || !(op.fields.categoryAssessment || op.fields.tagging))) {
         await repository.confirmNoChange(op, prepared.targetSnapshot);
         return;
       }
-      op = await repository.authorizeWrite(op, current.seoVersion, prepared.targetVersion, prepared.targetSnapshot.contentHash);
+      op = await repository.authorizeWrite(op, current.seoVersion,
+        prepared.isNoChange ? prepared.targetVersion - 1 : prepared.targetVersion, prepared.targetSnapshot.contentHash);
     } else {
       op = await repository.authorizeWrite(op, current.seoVersion);
     }
@@ -63,7 +66,9 @@ export async function processSeoPublish(repository: SeoPublishRepository, transp
       return;
     }
     if (["REVIEW_CHANGED", "PRODUCT_DELETED", "SOURCE_IMAGE_MISSING", "INVALID_SEO_VERSION", "CONTENT_CONFLICT",
-      "SEO_DRAFT_BASE_REQUIRED", "SEO_VERSION_SNAPSHOT_REQUIRED", "SEO_VERSION_COMMIT_MISMATCH"].includes(code)) await repository.block(op, code);
+      "SEO_DRAFT_BASE_REQUIRED", "SEO_VERSION_SNAPSHOT_REQUIRED", "SEO_VERSION_COMMIT_MISMATCH", "CATEGORY_METAFIELDS_STALE",
+      "CLASSIFICATION_TAXONOMY_INVALID", "REVIEW_CATEGORY_CHANGED", "REVIEW_TAGS_CHANGED", "AUTO_SEO_TAGS_STALE", "AUTO_SEO_TAGS_INVALID",
+      "AUTO_SEO_TAG_PERSONALIZATION_CONFLICT", "AUTO_SEO_TAG_COLLECTION_RULES_UNSUPPORTED"].includes(code)) await repository.block(op, code);
     else await repository.defer(op, hasWriteIntent);
   }
 }

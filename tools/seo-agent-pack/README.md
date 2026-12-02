@@ -79,11 +79,15 @@ checkpoint progress it stops heartbeats; network/auth failures also stop them.
 Retry a mutation with the exact same requestId and payload, not a new requestId.
 Transport retries are limited to three attempts for replayable requests. HTTP 401
 is not retried. Retry-After above 120 seconds stops safely for a later resume.
-Read `ffp://seo-worker/contracts` for current schemas/rules; `resources/` contains
-the matching build-time copies. V2 job context exposes only image IDs, niche and a
-versioned store profile. Fetch every image with `job_get_image`; source titles,
-descriptions, handles, variants, URLs, old alt text and performance facts are not
-generation inputs.
+At every Queue start/resume, read `ffp://seo-worker/contracts` from the connected
+server; refresh after reconnecting/schema errors. `resources/` contains build-time
+copies only. Read `job_get_context` for each job and fetch every image with
+`job_get_image`. Context also supplies narrowly scoped Category/attribute, tag,
+classification, Customizer or size tasks. Scoped options confirm offered formats/
+sizes; old tags, JSON and source text do not prove visual facts or personalization.
+Crawler submissions include classification with category/attributes/search intents;
+Auto SEO includes category and tagging. If the server lacks these capabilities,
+report a version mismatch instead of silently using the old workflow.
 
 Use `status` to check the token and `logout` to remove its local vault entry.
 Logout does not revoke other copies: use Agent Access → Revoke for that.

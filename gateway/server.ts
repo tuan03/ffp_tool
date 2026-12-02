@@ -19,6 +19,8 @@ import { handleWorkerMcp } from "./seo-worker/mcp-handler";
 import { createWorkerWorkflow } from "./seo-worker/workflow";
 import { createWorkerSourceGuard } from "./seo-worker/source-guard";
 import { createClassificationCatalogLoader, createTaxonomyCategoryService } from "./seo-worker/product-classification";
+import { createCategoryMetafieldService } from "./seo-worker/category-metafield-service";
+import { createAutoSeoTagService } from "./seo-worker/auto-seo-tag-service";
 import { serveStaticFile } from "./static-server";
 
 import { GatewayDispatcher } from "./dispatcher";
@@ -156,13 +158,17 @@ export function startGatewayServer(
   const graphqlClient = new ShopifyGraphqlClient({ tokenProvider, throttleManager });
   const classificationCatalog = createClassificationCatalogLoader(graphqlClient, storeId => storeRegistry.getStore(storeId));
   const taxonomyCategories = createTaxonomyCategoryService(graphqlClient, storeId => storeRegistry.getStore(storeId));
+  const categoryMetafields = createCategoryMetafieldService(graphqlClient, storeId => storeRegistry.getStore(storeId));
+  const autoSeoTags = createAutoSeoTagService(graphqlClient, storeId => storeRegistry.getStore(storeId));
   configureAdsGateway({ storeRegistry, graphqlClient });
   const idempotencyStore = new InMemoryIdempotencyStore();
   const dispatcher = new GatewayDispatcher({ storeRegistry, graphqlClient, idempotencyStore });
   const isBackendPublishEnabled = (process.env.SEO_WORKER_PUBLISH_ENABLED ?? env.SEO_WORKER_PUBLISH_ENABLED) === "true" && Boolean(operatorUsername) && Boolean(getAutoSeoDatabaseUrl());
   if (isBackendPublishEnabled) {
     const snapshotReader = createShopifySeoSnapshotReader(dispatcher, createDispatcherMediaPageSource(dispatcher));
-    getCustomGptRuntime().configurePublisher(createSeoPublishTransport(dispatcher, snapshotReader));
+    getCustomGptRuntime().configurePublisher(createSeoPublishTransport(dispatcher, snapshotReader, () => new Date(), {
+      load: categoryMetafields.load, resolve: taxonomyCategories.resolve, tags: autoSeoTags.load,
+    }));
   }
   configurePerformanceRuntime(dispatcher, () => getCustomGptRuntime().queue);
   if (getAutoSeoDatabaseUrl()) {
@@ -253,6 +259,8 @@ export function startGatewayServer(
           classificationCatalog,
           taxonomyCategorySearch: taxonomyCategories.search,
           taxonomyCategoryResolve: taxonomyCategories.resolve,
+          categoryMetafields: categoryMetafields.load,
+          tagContext: autoSeoTags.load,
           performanceEvidence: async job => getPerformanceService()?.workerProductEvidence(
             job.execution.storeId,
             job.execution.productId ?? job.execution.sourceIdentity,

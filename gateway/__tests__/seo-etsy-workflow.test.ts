@@ -158,6 +158,7 @@ test("SEO worker exposes etsySource and catalog-driven classification ONLY for E
 
   const etsyWorkflow = createWorkerWorkflow(etsyRepo, {
     checkSource: async () => undefined,
+    categoryMetafields: async (storeId, categoryId) => ({ version: 1, storeId, categoryId, sourceHash: "a".repeat(64), fields: [] }),
     classificationCatalog: async () => ({
       collections: [{ id: "gid://shopify/Collection/77", title: "Keepsake Gifts", description: "Engraved wooden boxes" }],
       productTypes: ["Keepsake Box", "Quilt Bedding Set"],
@@ -195,7 +196,9 @@ test("SEO worker exposes etsySource and catalog-driven classification ONLY for E
       collectionId: "gid://shopify/Collection/77",
       productType: "Keepsake Box",
       taxonomyCategoryId: "gid://shopify/TaxonomyCategory/hg-1",
+      categoryMetafields: { version: 1, categoryId: "gid://shopify/TaxonomyCategory/hg-1", sourceHash: "a".repeat(64), fields: [] },
       reason: "Solid walnut engraved keepsake box matches Keepsake Gifts collection",
+      searchIntents: [{ tag: "engraved keepsake box", intent: "product", imageIds: ["image-1"], reason: "Engraved box visible in image" }],
       seoTagProfile: {
         product: "Keepsake Box",
         theme: "Engraved Wood",

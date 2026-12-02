@@ -15,6 +15,11 @@ class RecoveryValidationTests(unittest.TestCase):
         self.assertTrue(module.has_active_claim('worker', now - timedelta(seconds=1), now))
         self.assertTrue(module.has_active_claim(None, now + timedelta(seconds=1), now))
 
+    def test_recovery_requires_explicit_visual_customization_evidence(self):
+        self.assertFalse(module.has_visual_customization_evidence({}))
+        self.assertFalse(module.has_visual_customization_evidence({'hasVisibleCustomizationEvidence': False}))
+        self.assertTrue(module.has_visual_customization_evidence({'hasVisibleCustomizationEvidence': True}))
+
     def fixture(self):
         return {'schemaVersion': 1, 'textInputs': [{'id':'name','type':'TextInputComponent','label':'Name','required':False}],
                 'imageInputs':[], 'optionGroups':[], 'fontGroups':[], 'colorGroups':[], 'placements':[],

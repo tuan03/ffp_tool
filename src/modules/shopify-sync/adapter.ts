@@ -262,7 +262,6 @@ export function fromCustomizationNormalizerProduct(
     : undefined;
 
   const tags = new Set<string>();
-  if (!isEtsy && product.parentAsin) tags.add(`asin:${product.parentAsin}`);
 
   let customizerInput: ShopifyProductCustomizerInput | null = null;
   const rawCustomization = product.customization;

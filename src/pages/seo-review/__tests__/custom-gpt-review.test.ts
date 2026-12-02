@@ -26,6 +26,16 @@ test("reload repairs saved legacy image IDs without replacing approval, ALT or r
   assert.equal(restored.images[0]?.alt.value, "Edited ALT");
   assert.equal(restored.reviewDecision, "approved");
   assert.equal(restored.updatedAt, 42);
+  const category = { taxonomyCategoryId: "gid://shopify/TaxonomyCategory/aa-1", reason: "Viewed bag",
+    categoryMetafields: { version: 1, storeId: "demo", categoryId: "gid://shopify/TaxonomyCategory/aa-1", sourceHash: "a".repeat(64), fields: [] } };
+  const categorized = adaptCustomGptReview({ ...job, checkpoints: { submission: { category } } }, saved);
+  assert.deepEqual(categorized.category, category);
+  assert.equal(categorized.reviewDecision, "approved");
+  const tagging = { version: 1, storeId: "demo", productId: "123", sourceHash: "a".repeat(64), originalTags: ["old"], protectedTags: [],
+    variantOptions: [], collectionRules: [], tags: ["cat bag"],
+    personalization: { hasVisibleCustomizationEvidence: false, imageIds: ["gid://shopify/MediaImage/12"], reason: "Fixed artwork" },
+    searchIntents: [{ tag: "cat bag", intent: "theme", imageIds: ["gid://shopify/MediaImage/12"], reason: "Visible cat motif" }] };
+  assert.deepEqual(adaptCustomGptReview({ ...job, checkpoints: { submission: { category, tagging } } }, saved).tagging, tagging);
 });
 
 test("loads every custom GPT review page instead of stopping at 50 records", async () => {

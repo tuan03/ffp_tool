@@ -1,5 +1,7 @@
 import type { GptSeoJob } from "../../modules/custom-gpt-seo";
 import type { AutoSeoSourceProduct, SeoContentDetailedOutput } from "../../modules/seo-content";
+import { shopifyCategoryReviewSchema } from "../../shared/shopify-category-review";
+import { autoSeoTagReviewSchema } from "../../shared/product-search-tags";
 
 import { adaptAutoSeoItemToViewModel } from "./seo-content-ui-adapter";
 import { restoreShopifyReviewImageIds } from "./shopify-review-images";
@@ -46,5 +48,10 @@ export function adaptCustomGptReview(job: GptSeoJob, saved: Record<string, unkno
   }, job.storeId);
   const review = { ...product, ...saved, id: `gpt-${job.id}`, gptJobId: job.id, storeId: job.storeId, sourceOrigin: "auto_seo" } as SeoProductUiViewModel;
   // Previously saved reviews contain presentation IDs. Preserve their edits while repairing identity.
-  return { ...review, images: restoreShopifyReviewImageIds(review.images, sourceProduct.images) };
+  const submission = job.checkpoints.submission;
+  const category = submission && typeof submission === "object" && "category" in submission
+    ? shopifyCategoryReviewSchema.parse(submission.category) : undefined;
+  const tagging = submission && typeof submission === "object" && "tagging" in submission
+    ? autoSeoTagReviewSchema.parse(submission.tagging) : undefined;
+  return { ...review, ...(category ? { category } : {}), ...(tagging ? { tagging } : {}), images: restoreShopifyReviewImageIds(review.images, sourceProduct.images) };
 }

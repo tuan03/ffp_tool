@@ -59,6 +59,8 @@ def assess(session, item, store_id):
     audit = (payload.get('checkpoints') or {}).get('submission', {}).get('customizerAudit', {})
     if audit.get('action') != 'mark_error' or audit.get('reason') != FAULTY_REASON:
         return None, 'AUDIT_NOT_GENERATED_BY_FAULTY_BRANCH'
+    if not validation.has_visual_customization_evidence(audit):
+        return None, 'VISUAL_CUSTOMIZATION_EVIDENCE_REQUIRED'
     if (result.get('seo') or {}).get('status') != 'completed':
         return None, 'SEO_NOT_COMPLETE'
     original = (payload.get('execution') or {}).get('originalSnapshot') or {}

@@ -25,6 +25,10 @@ def has_active_claim(claimed_by, expires_at, now):
     return expiry > now
 
 
+def has_visual_customization_evidence(audit):
+    return isinstance(audit, dict) and audit.get('hasVisibleCustomizationEvidence') is True
+
+
 def validate_preserved_customizer(current, source):
     if not isinstance(current, dict) or not isinstance(source, dict):
         return None, 'SOURCE_SNAPSHOT_REQUIRED'

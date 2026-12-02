@@ -1,3 +1,5 @@
+import { removeTechnicalProductTags } from "../../shared/product-tags";
+
 import { buildAeoMetafields, validateAeoInput } from "./aeo-metafields";
 import { projectShopifyVariantOptions } from "./variant-options";
 import { projectEtsyPersonalizationVariants } from "./etsy-personalization-variants";
@@ -399,10 +401,8 @@ export async function syncSingleProduct(
       vendor: product.vendor,
       productType: product.productType,
       category: product.category,
-      tags: [
-        ...(product.tags ?? []),
-        ...(product.sourceKey ? [`ffp-source:${product.sourceKey}`] : []),
-      ],
+      metafields: product.metafields,
+      tags: removeTechnicalProductTags(product.tags ?? []),
       collectionsToJoin: product.collectionsToJoin,
       media: product.media,
       variants: product.variants,

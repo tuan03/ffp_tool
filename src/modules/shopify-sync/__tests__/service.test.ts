@@ -156,7 +156,7 @@ test("fromCustomizationNormalizerProduct adapts normalized crawl product into Sh
     jsonLd: SAMPLE_AEO_JSON_LD,
   });
   assertStrict.equal(adapted.tags?.includes("has-customizer"), false);
-  assertStrict.ok(adapted.tags?.includes("asin:B0GQ33XWW7"));
+  assertStrict.ok(!adapted.tags?.some(tag => /^(asin|ffp-source):/i.test(tag)));
   assertStrict.equal(adapted.tags?.includes("Handbags"), false);
   assertStrict.equal(adapted.media?.length, 1);
   assertStrict.equal(adapted.media?.[0].originalSource, "https://m.media-amazon.com/images/I/71xyz.jpg");
@@ -429,12 +429,14 @@ test("syncSingleProduct coordinates required operations through an injected Shop
   const metafields = new Map<string, { type: string; value: string }>();
   let createdStatus: string | undefined;
   let createdCategory: string | undefined;
+  let createdMetafields: unknown;
 
   const fakeHiepGateway = {
-    async createProduct(input: { title: string; status?: string; category?: string }) {
+    async createProduct(input: { title: string; status?: string; category?: string; metafields?: readonly unknown[] }) {
       operationsCalled.push(`createProduct:${input.title}`);
       createdStatus = input.status;
       createdCategory = input.category;
+      createdMetafields = input.metafields;
       return { productId: "gid://shopify/Product/hiep-123", productHandle: "hiep-handle" };
     },
     async createVariants(productId: string, variants: readonly unknown[]) {
@@ -461,6 +463,7 @@ test("syncSingleProduct coordinates required operations through an injected Shop
   const customProd: ShopifySyncProductInput = {
     ...shopifySyncMockData.products[0],
     category: "gid://shopify/TaxonomyCategory/hg-3-2",
+    metafields: [{ namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", value: '["gid://shopify/Metaobject/1"]' }],
     aeo: {
       quickSummary: "A grounded handbag summary.",
       faq: [{ question: "What is shown?", answer: "A personalized handbag." }],
@@ -475,6 +478,7 @@ test("syncSingleProduct coordinates required operations through an injected Shop
   assertStrict.equal(result.assetsUploadedCount, 2);
   assertStrict.equal(createdStatus, "ACTIVE");
   assertStrict.equal(createdCategory, "gid://shopify/TaxonomyCategory/hg-3-2");
+  assertStrict.deepEqual(createdMetafields, customProd.metafields);
 
   assertStrict.ok(operationsCalled.some((op) => op.startsWith("createProduct")));
   assertStrict.ok(

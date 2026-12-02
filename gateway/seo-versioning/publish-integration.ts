@@ -15,8 +15,11 @@ export interface SeoPublishPreparation {
 function applyFields(snapshot: SeoContentSnapshot, fields: PublishFields): SeoContentSnapshot {
   const imageAlts = new Map(fields.images?.map(image => [image.id, image.altText]) ?? []);
   const metafields = new Map(snapshot.aeoMetafields.map(field => [`${field.namespace}.${field.key}`, field]));
+  const categoryFields = new Set(fields.categoryAssessment?.categoryMetafields.fields.map(field => `${field.namespace}.${field.key}`));
   for (const field of fields.metafields ?? []) {
     if (field.namespace === "custom" && field.key === "seo_version") continue;
+    // Category attributes are reconciled separately and are outside the existing SEO ledger field set.
+    if (categoryFields.has(`${field.namespace}.${field.key}`)) continue;
     metafields.set(`${field.namespace}.${field.key}`, {
       namespace: field.namespace,
       key: field.key,
@@ -31,6 +34,7 @@ function applyFields(snapshot: SeoContentSnapshot, fields: PublishFields): SeoCo
     descriptionHtml: fields.descriptionHtml,
     seoTitle: fields.seo.title,
     seoDescription: fields.seo.description,
+    tags: fields.tags ?? snapshot.tags,
     images: snapshot.images.map(image => ({ ...image, alt: imageAlts.get(image.mediaGid) ?? image.alt })),
     aeoMetafields: [...metafields.values()],
   });

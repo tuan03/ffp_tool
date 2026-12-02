@@ -4,6 +4,54 @@ import test from "node:test";
 import { createSeoPublishTransport } from "../seo-worker/publish-transport";
 import { GatewayDispatcher, GatewayError, InMemoryStoreRegistry, InMemoryThrottleManager, ShopifyGraphqlClient, StaticAccessTokenProvider } from "../index";
 import type { PublishOperation } from "../seo-worker/publish-repository";
+import { categoryMetafieldContextHash } from "../seo-worker/category-metafields";
+import { createTestAutoSeoTagReview } from "./auto-seo-tag-fixtures";
+
+test("Auto SEO revalidates category before writing and reads back the actual category", async () => {
+  const categoryId = "gid://shopify/TaxonomyCategory/aa-1";
+  const base = { version: 1 as const, storeId: "demo", categoryId, fields: [] };
+  const context = { ...base, sourceHash: categoryMetafieldContextHash(base) };
+  const assessment = { taxonomyCategoryId: categoryId, reason: "Viewed clothing", categoryMetafields: context };
+  const tagging = createTestAutoSeoTagReview();
+  let liveTags = tagging.originalTags;
+  let liveCategory = "old";
+  let applied: unknown;
+  const dispatcher = { dispatch: async (request: { operation: string; payload?: unknown }) => {
+    if (request.operation === "products.get") return { success: true, data: { product: {
+      title: "Shirt", descriptionHtml: "Description", updatedAt: "v1", category: { id: liveCategory }, tags: liveTags, seo: { title: "Shirt", description: "Meta" },
+    } } };
+    if (request.operation === "metafields.get") return { success: true, data: { value: null } };
+    applied = request.payload;
+    liveCategory = categoryId;
+    liveTags = tagging.tags;
+    return { success: true, data: {} };
+  } } as unknown as Pick<GatewayDispatcher, "dispatch">;
+  let stale = false;
+  let staleTags = false;
+  const transport = createSeoPublishTransport(dispatcher, undefined, () => new Date(), {
+    resolve: async () => ({ id: categoryId, name: "Clothing", fullName: "Apparel > Clothing", isLeaf: true }),
+    load: async () => stale ? { ...context, storeId: "other-store" } : context,
+    tags: async () => staleTags ? { ...tagging, originalTags: ["changed"] } : tagging,
+  });
+  const op: PublishOperation = { id: "receipt", jobId: "job", storeId: "demo", productId: "123", sourceVersion: "v1", state: "CHECKING",
+    leaseId: "lease", seoVersion: null, errorCode: null, fields: { title: "Shirt", descriptionHtml: "Description",
+      seo: { title: "Shirt", description: "Meta" }, category: categoryId, categoryAssessment: assessment, tags: tagging.tags, tagging } };
+  staleTags = true;
+  await assert.rejects(transport.read(op, "BEFORE"), /AUTO_SEO_TAGS_STALE/);
+  assert.equal(applied, undefined);
+  staleTags = false;
+  stale = true;
+  await assert.rejects(transport.read(op, "BEFORE"), /CATEGORY_METAFIELDS_STALE/);
+  assert.equal(applied, undefined);
+  stale = false;
+  assert.equal((await transport.read(op, "BEFORE")).fields.category, "old");
+  await transport.write(op);
+  function readApplied(): unknown { return applied; }
+  assert.equal((readApplied() as { product: { categoryId: string } }).product.categoryId, categoryId);
+  assert.deepEqual((readApplied() as { product: { tags: string[] } }).product.tags, tagging.tags);
+  assert.equal((await transport.read(op, "AFTER")).fields.category, categoryId);
+  assert.deepEqual((await transport.read(op, "AFTER")).fields.tags, tagging.tags);
+});
 
 test("publish uses apply mode through the real Gateway dispatcher and preserves idempotency", async () => {
   let writes = 0;

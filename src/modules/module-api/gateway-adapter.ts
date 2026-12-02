@@ -6,6 +6,8 @@
  * Scheduled for migration to orchestrator / consumer module internal adapters.
  */
 
+import { removeTechnicalProductTags } from "../../shared/product-tags";
+
 import { runModuleApi } from "./service";
 import type {
   ModuleApiRunner,
@@ -485,7 +487,7 @@ export function createShopifyGatewayAdapter(
 
       const previousManagedTags = new Set(input.previousManagedResources?.tags ?? []);
       const preservedTags = current.data.product.tags.filter((tag) => !previousManagedTags.has(tag));
-      const nextTags = [...new Set([...preservedTags, ...(input.tags ?? [])])];
+      const nextTags = removeTechnicalProductTags([...new Set([...preservedTags, ...(input.tags ?? [])])]);
       const previousManagedMediaIds = input.previousManagedResources?.mediaIds ?? [];
       const unmanagedMediaIds = new Set(
         (current.data.product.images ?? []).flatMap((image) =>
@@ -517,6 +519,7 @@ export function createShopifyGatewayAdapter(
             vendor: input.vendor,
             productType: input.productType,
             ...(input.category ? { categoryId: input.category } : {}),
+            ...(input.metafields?.length ? { metafields: input.metafields } : {}),
             tags: nextTags,
             collectionsToJoin: input.collectionsToJoin,
             media: input.media?.map((media) => ({

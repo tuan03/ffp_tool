@@ -19,7 +19,7 @@ test('Agent Pack is deterministic, readable and contains only public files and c
   assert.equal(readFileSync(`${archive}.sha256`, 'utf8').split(' ')[0], createHash('sha256').update(first).digest('hex'));
   // Independent ZIP reader validates all CRCs, entry names and UTF-8 JSON.
   const inspection = JSON.parse(execFileSync('python', ['-c',
-    'import zipfile,json; z=zipfile.ZipFile("' + archive + '"); assert z.testzip() is None; print(json.dumps({"files":z.namelist(),"schema":json.loads(z.read("resources/submission.schema.json"))}))',
+    'import zipfile,json; z=zipfile.ZipFile("' + archive + '"); assert z.testzip() is None; print(json.dumps({"files":z.namelist(),"schema":json.loads(z.read("resources/submission.schema.json")),"analysis":json.loads(z.read("resources/analysis.schema.json")),"rules":json.loads(z.read("resources/rules.json")),"skill":z.read("skill/SKILL.md").decode("utf-8")}))',
   ], { encoding: 'utf8' }));
   assert.deepEqual(inspection.files, [
     'cai-dat.bat',
@@ -37,4 +37,7 @@ test('Agent Pack is deterministic, readable and contains only public files and c
   ]);
   const contracts = JSON.parse(execFileSync(process.execPath, ['--import', 'tsx', 'scripts/export-seo-worker-contracts.ts'], { encoding: 'utf8' }));
   assert.deepEqual(inspection.schema, contracts.submission);
+  assert.deepEqual(inspection.analysis, contracts.analysis);
+  assert.deepEqual(inspection.rules, { version: contracts.version, instructions: contracts.rules });
+  assert.equal(inspection.skill, readFileSync('tools/seo-agent-pack/skill/SKILL.md', 'utf8'));
 });

@@ -1,5 +1,9 @@
 import { z } from "zod";
+import { removeTechnicalProductTags } from "../../src/shared/product-tags";
+import { productSearchIntentsSchema } from "../../src/shared/product-search-tags";
 import { SeoWorkerError } from "./protocol";
+import { categoryMetafieldReviewSchema } from "./category-metafields";
+import type { CategoryMetafieldReview } from "./category-metafields";
 
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import type { ShopifyGraphqlClient } from "../shopify-graphql-client";
@@ -46,9 +50,16 @@ export interface ProductClassification {
   readonly collectionId?: string;
   readonly productType?: string;
   readonly taxonomyCategoryId?: string;
+  readonly categoryMetafields?: CategoryMetafieldReview;
   readonly reason: string;
   readonly seoTagProfile?: SeoTagProfile;
-  /** Server-derived from the structured four-layer profile; never accepted from the model. */
+  readonly searchIntents?: readonly {
+    readonly tag: string;
+    readonly intent: "product" | "theme" | "style" | "season" | "use" | "recipient";
+    readonly imageIds: readonly string[];
+    readonly reason: string;
+  }[];
+  /** Server-normalized from image-grounded search intents. */
   readonly derivedSeoTags?: readonly string[];
   /** Server-derived from current Shopify rules; never accepted from the model. */
   readonly collectionTags?: readonly string[];
@@ -61,24 +72,37 @@ export interface ProductClassification {
 }
 
 const seoTagProfile = z.object({
-  product: z.string().trim().min(1).max(80), theme: z.string().trim().min(1).max(80),
-  audience: z.string().trim().min(1).max(80), occasion: z.string().trim().min(1).max(80),
+  product: z.string().trim().min(1).max(80), theme: z.string().trim().max(80),
+  audience: z.string().trim().max(80), occasion: z.string().trim().max(80),
   isPersonalized: z.boolean(),
 }).strict();
 
-function seoTagSlug(value: string): string {
-  return value.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
-    .replace(/&/g, " and ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64).replace(/-+$/g, "");
+const searchIntentsSchema = productSearchIntentsSchema;
+
+export function getSearchIntentVariantContext(snapshot: unknown): readonly {
+  readonly name: string;
+  readonly values: readonly string[];
+}[] {
+  const parsed = z.object({ variants: z.array(z.unknown()).optional() }).passthrough().safeParse(snapshot);
+  if (!parsed.success) return [];
+  const options = new Map<string, Set<string>>();
+  for (const variant of parsed.data.variants ?? []) {
+    const candidate = z.object({ options: z.record(z.string(), z.unknown()) }).passthrough().safeParse(variant);
+    if (!candidate.success) continue;
+    for (const [name, value] of Object.entries(candidate.data.options)) {
+      if (!name.trim() || name.length > 80 || typeof value !== "string"
+        || !value.trim() || value.length > 120 || /[\u0000-\u001f]/.test(name + value)) continue;
+      const values = options.get(name) ?? new Set<string>();
+      if (values.size < 100) values.add(value.trim());
+      if (options.size < 30 || options.has(name)) options.set(name, values);
+    }
+  }
+  return [...options].map(([name, values]) => ({ name, values: [...values] }));
 }
 
-function deriveSeoTags(profile: SeoTagProfile): readonly string[] {
-  const layers = [["product", profile.product], ["theme", profile.theme], ["audience", profile.audience], ["occasion", profile.occasion]] as const;
-  const tags = layers.map(([layer, value]) => {
-    const slug = seoTagSlug(value);
-    if (!slug) throw new SeoWorkerError("CLASSIFICATION_SEO_TAGS_INVALID");
-    return `seo:${layer}:${slug}`;
-  });
-  return profile.isPersonalized ? [...tags, "personalized"] : tags;
+function deriveSeoTags(classification: ProductClassification): readonly string[] {
+  const tags = [...new Set((classification.searchIntents ?? []).map(entry => entry.tag.toLowerCase()))];
+  return classification.seoTagProfile?.isPersonalized ? [...new Set([...tags, "personalized"])] : tags;
 }
 
 const classificationEvidence = z.object({
@@ -93,9 +117,16 @@ export function buildClassificationSyncFields(input: {
   readonly tags: readonly string[];
 }): { readonly collectionsToJoin: string[]; readonly tags: string[]; readonly category?: string } {
   if (input.classification && input.classification.status !== "ready") throw new SeoWorkerError("CLASSIFICATION_UNRESOLVED");
+  // Only new intent-based classifications replace the old FFP-generated tags.
+  // Collection rules are added separately and retain their exact spelling.
+  const baseTags = input.classification?.searchIntents
+    ? input.tags.filter(tag => !/^seo:(product|theme|audience|occasion):/i.test(tag)
+      && tag.toLowerCase() !== "personalized") : input.tags;
+  const discoveryTags = input.classification?.searchIntents
+    ? deriveSeoTags(input.classification) : input.classification?.derivedSeoTags ?? [];
   return {
     collectionsToJoin: input.classification?.collectionTags ? [] : [...input.collectionIds],
-    tags: [...new Set([...input.tags, ...(input.classification?.collectionTags ?? []), ...(input.classification?.derivedSeoTags ?? [])])],
+    tags: removeTechnicalProductTags([...new Set([...baseTags, ...(input.classification?.collectionTags ?? []), ...discoveryTags])]),
     category: input.classification?.taxonomyCategoryId,
   };
 }
@@ -113,8 +144,15 @@ export function requireProductClassification(value: unknown, catalog: Classifica
   if (value == null) throw new SeoWorkerError("CLASSIFICATION_REQUIRED");
   const parsed = z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
     productType: z.string().trim().min(1).max(255).optional(), taxonomyCategoryId: z.string().trim().min(1).max(255).optional(),
-    reason: z.string().trim().min(1).max(1000), seoTagProfile, evidence: classificationEvidence.optional() }).strict().safeParse(value);
+    reason: z.string().trim().min(1).max(1000), seoTagProfile, searchIntents: z.unknown().optional(), evidence: classificationEvidence.optional() }).strict().safeParse(value);
   if (!parsed.success) throw new SeoWorkerError("CLASSIFICATION_INVALID");
+  const intents = searchIntentsSchema.safeParse(parsed.data.searchIntents);
+  if (!intents.success || intents.data.some(entry =>
+    (options.imageIds && entry.imageIds.some(id => !options.imageIds?.includes(id)))
+    || (/\b(personalized|personalised|custom|customized|customised|customizable)\b/i.test(entry.tag)
+      && options.customizerAuditStatus !== "verified_custom"))) {
+    throw new SeoWorkerError("CLASSIFICATION_SEO_TAGS_INVALID");
+  }
   if (!catalog.collections.length) throw new SeoWorkerError("CLASSIFICATION_CATALOG_UNAVAILABLE");
   if (parsed.data.status !== "ready") throw new SeoWorkerError("CLASSIFICATION_UNRESOLVED");
   if (options.fixedProductType && parsed.data.productType && parsed.data.productType.toLowerCase() !== options.fixedProductType.toLowerCase()) {
@@ -147,9 +185,9 @@ export function requireProductClassification(value: unknown, catalog: Classifica
       throw new SeoWorkerError("CLASSIFICATION_EVIDENCE_REQUIRED");
     }
   }
-  const validated = validateProductClassification({ ...parsed.data,
+  const validated = validateProductClassification({ ...parsed.data, searchIntents: intents.data,
     ...(options.fixedProductType ? { productType: options.fixedProductType } : {}) }, catalog);
-  return { ...validated, derivedSeoTags: deriveSeoTags(parsed.data.seoTagProfile) };
+  return { ...validated, derivedSeoTags: deriveSeoTags(validated) };
 }
 
 export function requiresProductClassification(job: GptSeoJob): boolean {
@@ -162,7 +200,8 @@ export function validateProductClassification(value: unknown, catalog: Classific
   const parsed = z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
     productType: z.string().trim().min(1).max(255).optional(), taxonomyCategoryId: z.string().trim().min(1).max(255).optional(),
     reason: z.string().trim().min(1).max(1000), seoTagProfile: seoTagProfile.optional(),
-    derivedSeoTags: z.array(z.string()).optional(), evidence: classificationEvidence.optional() }).safeParse(value);
+    searchIntents: searchIntentsSchema.optional(), derivedSeoTags: z.array(z.string()).optional(), evidence: classificationEvidence.optional(),
+    categoryMetafields: categoryMetafieldReviewSchema.optional() }).safeParse(value);
   if (!parsed.success) return { status: "needs_review", reason: "Cần chọn collection và loại sản phẩm." };
   const candidate = parsed.data;
   const name = candidate.productType?.normalize("NFKC").replace(/\s+/g, " ").trim();
@@ -215,10 +254,10 @@ export async function validateLiveProductClassification({ client, store, candida
 }): Promise<ProductClassification> {
   const classification = validateProductClassification(candidate, catalog);
   if (classification.status !== "ready") return classification;
-  if (classification.taxonomyCategoryId && (!taxonomyCategory || !taxonomyCategory.isLeaf
-      || taxonomyCategory.id !== classification.taxonomyCategoryId)) {
+  if (!classification.taxonomyCategoryId || !taxonomyCategory || !taxonomyCategory.isLeaf
+      || taxonomyCategory.id !== classification.taxonomyCategoryId) {
     return { status: "needs_review", productType: classification.productType,
-      reason: "Shopify Taxonomy Category đã đổi hoặc không còn là category lá. Chọn lại trước khi sync." };
+      reason: "Bắt buộc có Shopify Category hợp lệ. Chọn category lá và xác minh lại trước khi sync." };
   }
   const live = await client.query<{ collection: { id: string; ruleSet: unknown } | null }>(store,
     "query ClassificationBeforeSync($id:ID!){ collection(id:$id){ id ruleSet { appliedDisjunctively rules { column relation condition } } } }", { id: classification.collectionId });

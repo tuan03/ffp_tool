@@ -8,6 +8,23 @@ from engine.tests.test_distributed import client_hello
 
 
 class AutoSyncTests(unittest.TestCase):
+    def test_review_preserves_category_attributes_when_operator_edits_classification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store, claim, product = self.prepare(directory, False, "automatic")
+            attributes = {"categoryId": "gid://shopify/TaxonomyCategory/aa-1", "fields": [
+                {"id": "shopify.fabric", "decision": "missing", "reason": "Unverified", "currentValue": "Cotton"}]}
+            store.mark_product_image_processing(claim["id"], worker_id="worker", normalized_payload=product, image_summary={"status": "completed"})
+            store.mark_product_review_ready(claim["id"], worker_id="worker", normalized_payload=product,
+                seo_summary={"status": "completed", "engine": "codex_mcp"}, image_summary={"status": "completed"},
+                review_summary={"storeId": "sample", "classification": {"status": "ready", "collectionId": "gid://shopify/Collection/9",
+                    "productType": "Handbag", "reason": "Visual identity", "taxonomyCategoryId": attributes["categoryId"], "categoryMetafields": attributes}})
+            review = store.get_product_review(claim["id"], "sample")
+            self.assertEqual(review["target"]["categoryMetafields"], attributes)
+            updated = store.update_product_review(claim["id"], expected_version=review["version"], patch={
+                "classification": {"collectionId": "gid://shopify/Collection/10", "productType": "Handbag"}})
+            self.assertEqual(updated["target"]["categoryMetafields"], attributes)
+            self.assertEqual(updated["target"]["taxonomyCategoryId"], attributes["categoryId"])
+
     def test_etsy_codex_completion_automatically_queues_sync_once_when_enabled(self):
         for enabled in (True, False):
             with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as directory:

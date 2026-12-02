@@ -82,7 +82,8 @@ class HelperTests(unittest.TestCase):
             parsed = tomllib.loads(config.read_text(encoding="utf-8"))
             self.assertEqual(parsed["mcp_servers"]["other"]["command"], "existing")
             self.assertNotIn("token", config.read_text(encoding="utf-8"))
-            self.assertTrue((root / ".agents" / "skills" / "ffp-seo" / "SKILL.md").exists())
+            installed_skill = root / ".agents" / "skills" / "ffp-seo" / "SKILL.md"
+            self.assertEqual(installed_skill.read_bytes(), (pathlib.Path(__file__).parent / "skill" / "SKILL.md").read_bytes())
             with self.assertRaises(RuntimeError):
                 worker.setup(root, "https://example.com/mcp/seo-worker", "test")
             self.assertEqual(config.with_name("config.toml.ffp-backup").read_text(encoding="utf-8"), original)

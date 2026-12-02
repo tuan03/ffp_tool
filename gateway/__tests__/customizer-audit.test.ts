@@ -52,6 +52,7 @@ test("customizer audit restores only the exact source snapshot and verifies cust
   assert.ok(context);
   const validated = validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,
     outcome: "mismatched", action: "restore_source", confidence: 0.96, reason: "Source control matches the editable name evidence",
+    hasVisibleCustomizationEvidence: true,
     imageEvidence: [{ imageId: "first", observation: "The primary design shows a dedicated editable-name area" }],
     sourceEvidence: ["source.textInputs[name]"] });
   assert.deepEqual(validated?.normalizedCustomization, source);
@@ -68,6 +69,7 @@ test("customizer audit removes false-positive JSON and verifies a static design"
   assert.ok(context);
   const validated = validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,
     outcome: "static", action: "remove_customizer", confidence: 0.97,
+    hasVisibleCustomizationEvidence: false,
     reason: "The complete gallery shows fixed artwork without editable slots",
     imageEvidence: [{ imageId: "first", observation: "The design is a complete static composition" }],
     sourceEvidence: ["current control is unrelated generic input"] });
@@ -96,6 +98,7 @@ test("customizer audit verifies static artwork when crawler correctly returned n
     outcome: "static",
     action: "remove_customizer",
     confidence: 0.98,
+    hasVisibleCustomizationEvidence: false,
     reason: "All product images show a complete fixed design without editable targets",
     imageEvidence: [{ imageId: "first", observation: "No name, text, number, upload, or selectable item slot is present" }],
     sourceEvidence: ["current and source customizer JSON are both absent"],
@@ -110,6 +113,7 @@ test("customizer audit accepts a complete Codex-built name and number customizer
   assert.ok(context);
   const validated = validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,
     outcome: "mismatched", action: "rebuild_customizer", confidence: 0.96,
+    hasVisibleCustomizationEvidence: true,
     reason: "The design contains separate editable name and player-number slots",
     imageEvidence: [{ imageId: "first", observation: "A sample name and number occupy two distinct variable slots" }],
     sourceEvidence: ["current contains only an unrelated generic notes field"],
@@ -158,6 +162,7 @@ test("customizer audit rejects broken references and foreign product assets in a
   const proposal = {
     version: 2, sourceHash: context.sourceHash, outcome: "mismatched", action: "rebuild_customizer",
     confidence: 0.96, reason: "The current control does not match the editable name slot",
+    hasVisibleCustomizationEvidence: true,
     imageEvidence: [{ imageId: "first", observation: "The design contains one editable name slot" }],
     sourceEvidence: ["current contains a different generic input"],
   };
@@ -183,6 +188,7 @@ test("customizer audit records error when required item choices cannot be recons
   assert.ok(context);
   const validated = validateCustomizerAuditSubmission(target, { version: 2, sourceHash: context.sourceHash,
     outcome: "error", action: "mark_error", confidence: 0.95,
+    hasVisibleCustomizationEvidence: true,
     reason: "The image requires an item choice but no authoritative choice list exists",
     imageEvidence: [{ imageId: "first", observation: "The design shows a selectable character slot" }],
     sourceEvidence: ["current and source do not contain the available character choices"] });
@@ -203,6 +209,32 @@ test("customizer audit rejects uncertainty and unsafe destructive decisions", ()
       reason: "Unsafe proposal", imageEvidence: [{ imageId: "first", observation: "Insufficient evidence" }], ...proposal }),
     (error: unknown) => error instanceof SeoWorkerError && ["CUSTOMIZER_AUDIT_INVALID", "CUSTOMIZER_AUDIT_UNSAFE"].includes(error.code));
   }
+});
+
+test("customizer audit makes the visual conclusion override preserved JSON", () => {
+  const target = job();
+  const context = getCustomizerAuditContext(target);
+  assert.ok(context);
+  const common = {
+    version: 2 as const,
+    sourceHash: context.sourceHash,
+    confidence: 0.99,
+    reason: "The complete gallery has no visible editable target",
+    imageEvidence: [{ imageId: "first", observation: "Fixed artwork with no editable slot" }],
+    sourceEvidence: ["preserved source JSON contains a generic text control"],
+  };
+  assert.throws(() => validateCustomizerAuditSubmission(target, {
+    ...common,
+    outcome: "mismatched",
+    action: "restore_source",
+    hasVisibleCustomizationEvidence: false,
+  }), (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_UNSAFE");
+  assert.throws(() => validateCustomizerAuditSubmission(target, {
+    ...common,
+    outcome: "static",
+    action: "remove_customizer",
+    hasVisibleCustomizationEvidence: true,
+  }), (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_UNSAFE");
 });
 
 test("legacy and auto SEO jobs do not receive crawler customizer audit", () => {
@@ -232,6 +264,7 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
     (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_REQUIRED");
   const customizerAudit = { version: 2 as const, sourceHash: context.customizerAudit.sourceHash,
     outcome: "valid" as const, action: "keep_current" as const, confidence: 0.95,
+    hasVisibleCustomizationEvidence: true,
     reason: "The current name control matches the editable design slot",
     imageEvidence: [{ imageId: "first", observation: "The design has a dedicated editable-name slot" }],
     sourceEvidence: ["current text input matches the design"] };

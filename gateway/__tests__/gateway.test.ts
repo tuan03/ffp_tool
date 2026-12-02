@@ -886,6 +886,7 @@ describe("Gateway: Operations & Dispatcher", () => {
       const query = String(capturedBody.query);
 
       if (query.includes("productCreate")) {
+        assert.deepEqual((capturedBody.variables as { product: { tags: string[] } }).product.tags, ["winter", "hoodie"]);
         return createMockResponse({
           data: {
             productCreate: {
@@ -908,6 +909,7 @@ describe("Gateway: Operations & Dispatcher", () => {
       }
 
       if (query.includes("productUpdate")) {
+        assert.deepEqual((capturedBody.variables as { product: { tags: string[] } }).product.tags, ["winter"]);
         return createMockResponse({
           data: {
             productUpdate: {
@@ -952,7 +954,7 @@ describe("Gateway: Operations & Dispatcher", () => {
           title: "Created Hoodie",
           vendor: "PrintShop",
           productType: "Apparel",
-          tags: ["winter", "hoodie"],
+          tags: ["winter", "hoodie", "asin:B0OLD", "ffp-source:amazon:B0OLD"],
         },
       },
       requestId: "req-create-1",
@@ -969,7 +971,7 @@ describe("Gateway: Operations & Dispatcher", () => {
       mode: "apply",
       payload: {
         id: "gid://shopify/Product/100",
-        product: { title: "Updated Hoodie" },
+        product: { title: "Updated Hoodie", tags: ["winter", "ASIN:B0OLD", "ffp-source:amazon:B0OLD"] },
       },
       requestId: "req-update-1",
     });
@@ -984,7 +986,7 @@ describe("Gateway: Operations & Dispatcher", () => {
       mode: "apply",
       payload: {
         products: [
-          { id: "gid://shopify/Product/100", product: { title: "Bulk Hoodie" } },
+          { id: "gid://shopify/Product/100", product: { title: "Bulk Hoodie", tags: ["winter", "asin:B0OLD"] } },
         ],
       },
       requestId: "req-bulk-1",

@@ -133,6 +133,7 @@ export interface ShopifySyncProductInput {
   readonly productType?: string;
   readonly tags?: readonly string[];
   readonly category?: string;
+  readonly metafields?: readonly ShopifyMetafieldInput[];
   readonly collectionsToJoin?: readonly string[];
   readonly media?: readonly ShopifyMediaInput[];
   readonly options?: readonly string[];

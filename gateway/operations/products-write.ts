@@ -1,3 +1,5 @@
+import { removeTechnicalProductTags } from "../../src/shared/product-tags";
+
 import { executeChunkedWrite } from "../chunked-write";
 import { readAllProductVariants, type ProductVariantState } from "./product-variant-pages";
 import { matchEtsySyncVariants } from "./etsy-variant-matching";
@@ -534,7 +536,7 @@ export async function executeProductsCreate(
           ? productInput.vendor.trim()
           : (store.storeId.split("--")[0]?.trim() || "").toUpperCase() || undefined,
       productType: typeof productInput.productType === "string" ? productInput.productType : undefined,
-      tags: Array.isArray(productInput.tags) ? (productInput.tags as string[]) : [],
+      tags: removeTechnicalProductTags(Array.isArray(productInput.tags) ? (productInput.tags as string[]) : []),
       onlineStoreUrl:
         typeof productInput.onlineStoreUrl === "string"
           ? productInput.onlineStoreUrl
@@ -635,7 +637,7 @@ export async function executeProductsCreate(
     input.category = productInput.categoryId.trim();
   }
   if (Array.isArray(productInput.tags)) {
-    input.tags = productInput.tags;
+    input.tags = removeTechnicalProductTags(productInput.tags.filter((tag): tag is string => typeof tag === "string"));
   }
   const rawCollections = productInput.collectionsToJoin ?? productInput.collectionIds;
   if (Array.isArray(rawCollections)) {
@@ -1080,7 +1082,7 @@ export async function executeProductsUpdate(
           : "ACTIVE",
       vendor: typeof productPatch.vendor === "string" ? productPatch.vendor : undefined,
       productType: typeof productPatch.productType === "string" ? productPatch.productType : undefined,
-      tags: Array.isArray(productPatch.tags) ? (productPatch.tags as string[]) : [],
+      tags: removeTechnicalProductTags(Array.isArray(productPatch.tags) ? (productPatch.tags as string[]) : []),
       onlineStoreUrl:
         typeof productPatch.onlineStoreUrl === "string"
           ? productPatch.onlineStoreUrl
@@ -1261,7 +1263,7 @@ export async function executeProductsUpdate(
     input.category = productPatch.categoryId.trim();
   }
   if (Array.isArray(productPatch.tags)) {
-    input.tags = productPatch.tags;
+    input.tags = removeTechnicalProductTags(productPatch.tags.filter((tag): tag is string => typeof tag === "string"));
   }
   if (productPatch.seo && typeof productPatch.seo === "object") {
     const seoObj = productPatch.seo as Record<string, unknown>;

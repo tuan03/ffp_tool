@@ -1,6 +1,10 @@
 import { z } from "zod";
 
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
+import { shopifyCategoryReviewSchema } from "../../src/shared/shopify-category-review";
+import type { ShopifyCategoryReview } from "../../src/shared/shopify-category-review";
+import { autoSeoTagReviewSchema } from "../../src/shared/product-search-tags";
+import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
 
 import { SeoWorkerError } from "./protocol";
 
@@ -51,6 +55,8 @@ function sourceImages(originalSnapshot: unknown): ReadonlyMap<string, ReadonlySe
 }
 
 export interface AutomaticSeoReview {
+  readonly tagging?: AutoSeoTagReview;
+  readonly category?: ShopifyCategoryReview;
   readonly reviewDecision: "approved";
   readonly approvalSource: "automatic_policy";
   readonly updatedAt: number;
@@ -69,6 +75,11 @@ export function buildAutomaticSeoReview(job: GptSeoJob, rawResult: unknown, upda
   const parsed = outputSchema.safeParse(rawResult);
   if (!parsed.success) throw new SeoWorkerError("AUTO_PUBLISH_REVIEW_INVALID");
   const output = parsed.data.output;
+  const submission = job.checkpoints.submission;
+  const category = submission && typeof submission === "object" && "category" in submission
+    ? shopifyCategoryReviewSchema.parse(submission.category) : undefined;
+  const tagging = submission && typeof submission === "object" && "tagging" in submission
+    ? autoSeoTagReviewSchema.parse(submission.tagging) : undefined;
   const idsByUrl = sourceImages(job.execution.originalSnapshot);
   const images = output.images.map(image => {
     const ids = idsByUrl.get(imageUrlKey(image.sourceUrl));
@@ -84,6 +95,8 @@ export function buildAutomaticSeoReview(job: GptSeoJob, rawResult: unknown, upda
   return {
     reviewDecision: "approved",
     approvalSource: "automatic_policy",
+    ...(category ? { category } : {}),
+    ...(tagging ? { tagging } : {}),
     updatedAt,
     productTitle: { value: output.productTitle },
     productDescription: { value: output.productDescription },

@@ -96,6 +96,7 @@ const PRODUCTS_GET_QUERY = `
       status
       vendor
       productType
+      category { id name fullName }
       tags
       onlineStoreUrl
       collections(first: 50) {
@@ -198,6 +199,7 @@ export interface RawMediaNode {
 }
 
 export interface RawProductNode {
+  readonly category?: { readonly id: string; readonly name: string; readonly fullName: string } | null;
   readonly id: string;
   readonly title: string;
   readonly handle: string;
@@ -327,6 +329,7 @@ export function mapProductNode(node: RawProductNode): ProductSummary {
     status: node.status,
     vendor: node.vendor ?? undefined,
     productType: node.productType ?? undefined,
+    category: node.category ?? undefined,
     tags: node.tags ?? [],
     collections: node.collections?.nodes
       ? node.collections.nodes

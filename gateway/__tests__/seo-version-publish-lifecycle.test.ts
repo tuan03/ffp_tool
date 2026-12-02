@@ -17,6 +17,7 @@ import type { PublishFields, PublishOperation } from "../seo-worker/publish-repo
 import { processSeoPublish } from "../seo-worker/publish-worker";
 
 import { createTestEnqueue } from "./seo-v2-fixtures";
+import { createTestAutoSeoTagReview } from "./auto-seo-tag-fixtures";
 
 function snapshot(overrides: Partial<SeoContentSnapshot> = {}): SeoContentSnapshot {
   return createCanonicalSeoSnapshot({
@@ -83,7 +84,7 @@ const newAeoReview = {
   aeoJsonLd: { value: JSON.stringify({ "@context": "https://schema.org", "@graph": [{ "@type": "Product", name: "New" }, { "@type": "FAQPage" }] }) },
 };
 
-async function fixture(noChange = false, withAeo = false) {
+async function fixture(noChange = false, withAeo = false, category?: unknown, tagging?: unknown) {
   const pg = await PGlite.create();
   await pg.exec(getQueueSchemaSql("public"));
   const database: WorkerDatabase = { transaction: operation => pg.transaction(tx => operation({
@@ -106,10 +107,13 @@ async function fixture(noChange = false, withAeo = false) {
     productTitle: { value: noChange ? "Old" : "New" }, productDescription: { value: "Description" },
     seoTitle: { value: "Title" }, seoDescription: { value: "Meta" },
     ...(withAeo ? newAeoReview : {}),
+    ...(category ? { category } : {}),
+    ...(tagging ? { tagging } : {}),
   };
   const enqueue = createTestEnqueue({ storeId: "demo", productId: "123", sourceRevision: "v1", original: { updatedAt: "v1", seoVersion: 0 } });
   await pg.query("INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ('job','demo','d','REVIEW_READY',$1,1,'codex_mcp')",
-    [JSON.stringify({ input: enqueue.input, execution: enqueue.execution, original: enqueue.execution.originalSnapshot })]);
+    [JSON.stringify({ input: enqueue.input, execution: enqueue.execution, original: enqueue.execution.originalSnapshot,
+      ...(category || tagging ? { checkpoints: { submission: { ...(category ? { category } : {}), ...(tagging ? { tagging } : {}) } } } : {}) })]);
   await pg.query("INSERT INTO gpt_review_state(job_id,payload) VALUES ('job',$1)", [JSON.stringify(review)]);
   await pg.query("INSERT INTO seo_worker_stores(store_id,enabled) VALUES ('demo',true)");
   await versions.recordDraftBase({ jobId: "job", storeId: "demo", shopifyProductGid: original.shopifyProductGid,
@@ -150,6 +154,50 @@ test("authoritative no-change is terminal with zero Shopify writes and zero new 
     assert.equal(writes, 0);
     assert.equal((await f.pg.query<{ count: number }>("SELECT count(*)::int AS count FROM seo_versions")).rows[0].count, 1);
     assert.equal((await f.pg.query<{ count: number }>("SELECT count(*)::int AS count FROM seo_publish_versions")).rows[0].count, 0);
+  } finally { await f.pg.close(); }
+});
+
+test("category-only changes are written and verified without creating a false SEO version", async () => {
+  const category = { taxonomyCategoryId: "gid://shopify/TaxonomyCategory/aa-1", reason: "Viewed clothing",
+    categoryMetafields: { version: 1, storeId: "demo", categoryId: "gid://shopify/TaxonomyCategory/aa-1", sourceHash: "a".repeat(64), fields: [
+      { id: "shopify.color-pattern", name: "Color", namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", active: true,
+        currentValue: null, choices: [{ value: "gid://shopify/Metaobject/1", label: "Black" }], validations: [], decision: "set",
+        values: ["gid://shopify/Metaobject/1"], imageIds: ["front"], variantIds: [], reason: "Black garment", proposedValue: '["gid://shopify/Metaobject/1"]' },
+    ] } };
+  const f = await fixture(true, false, category);
+  let writes = 0;
+  let fields: PublishFields = { ...f.operation.fields, category: "gid://shopify/TaxonomyCategory/old" };
+  try {
+    await processSeoPublish(f.publisher, {
+      read: async () => ({ version: writes ? "v2" : "v1", seoVersion: 0, fields, snapshot: f.original }),
+      write: async operation => { writes += 1; fields = operation.fields; },
+    }, f.integration);
+    const done = await f.publisher.get("demo", f.operation.id);
+    assert.equal(writes, 1);
+    assert.equal(done.state, "SUCCEEDED");
+    assert.equal(done.seoVersion, 0);
+    assert.equal(fields.category, category.taxonomyCategoryId);
+    assert.ok(fields.metafields?.some(field => field.key === "color-pattern"));
+    assert.equal((await f.pg.query<{ count: number }>("SELECT count(*)::int AS count FROM seo_versions")).rows[0].count, 1);
+  } finally { await f.pg.close(); }
+});
+
+test("tag-only changes are applied without an SEO version increment or skipped write", async () => {
+  const tagging = createTestAutoSeoTagReview();
+  const f = await fixture(true, false, undefined, tagging);
+  let writes = 0;
+  let fields: PublishFields = { ...f.operation.fields, tags: tagging.originalTags };
+  try {
+    await processSeoPublish(f.publisher, {
+      read: async () => ({ version: writes ? "v2" : "v1", seoVersion: 0, fields, snapshot: f.original }),
+      write: async op => { writes += 1; fields = op.fields; },
+    }, f.integration);
+    const done = await f.publisher.get("demo", f.operation.id);
+    assert.equal(done.state, "SUCCEEDED");
+    assert.equal(done.seoVersion, 0);
+    assert.equal(writes, 1);
+    assert.deepEqual(fields.tags, tagging.tags);
+    assert.equal((await f.pg.query<{ count: number }>("SELECT count(*)::int AS count FROM seo_versions")).rows[0].count, 1);
   } finally { await f.pg.close(); }
 });
 

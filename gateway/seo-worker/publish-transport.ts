@@ -6,19 +6,42 @@ import type { ShopifySeoSnapshotReader } from "../seo-versioning/shopify-snapsho
 
 import { SeoWorkerError } from "./protocol";
 import type { SeoPublishTransport } from "./publish-worker";
+import { revalidateCategoryMetafields } from "./category-metafields";
+import type { CategoryMetafieldContext } from "./category-metafields";
+import type { TaxonomyCategoryCandidate } from "./product-classification";
+import { revalidateAutoSeoTags } from "./auto-seo-tags";
+import type { AutoSeoTagContext } from "./auto-seo-tags";
 
 export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "dispatch">,
-  snapshotReader?: ShopifySeoSnapshotReader, now: () => Date = () => new Date()): SeoPublishTransport {
+  snapshotReader?: ShopifySeoSnapshotReader, now: () => Date = () => new Date(), categoryServices?: {
+    readonly load: (storeId: string, categoryId: string, productId?: string) => Promise<CategoryMetafieldContext>;
+    readonly resolve: (storeId: string, categoryId: string) => Promise<TaxonomyCategoryCandidate | null>;
+    readonly tags?: (storeId: string, productId: string) => Promise<AutoSeoTagContext>;
+  }): SeoPublishTransport {
   return {
     async read(op, phase = "BEFORE") {
       const id = `gid://shopify/Product/${op.productId}`;
       const response = await dispatcher.dispatch({ storeId: op.storeId, operation: "products.get", payload: { id } });
       if (!response.success) throw new SeoWorkerError("SOURCE_UNAVAILABLE");
       const parsed = z.object({ product: z.object({ title: z.string(), descriptionHtml: z.string().optional(), updatedAt: z.string(),
+        category: z.object({ id: z.string() }).nullable().optional(),
+        tags: z.array(z.string()).optional(),
         seo: z.object({ title: z.string().optional(), description: z.string().optional() }).optional(),
         images: z.array(z.object({ id: z.string(), altText: z.string().optional() })).optional() }).nullable() }).parse(response.data);
       const product = parsed.product;
       if (!product) throw new SeoWorkerError("PRODUCT_DELETED");
+      if (phase === "BEFORE" && op.fields.tagging) {
+        if (JSON.stringify(op.fields.tags) !== JSON.stringify(op.fields.tagging.tags)) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+        if (!categoryServices?.tags) throw new SeoWorkerError("AUTO_SEO_TAGS_UNAVAILABLE");
+        revalidateAutoSeoTags(op.fields.tagging, await categoryServices.tags(op.storeId, op.productId));
+      }
+      if (phase === "BEFORE" && op.fields.categoryAssessment) {
+        if (!categoryServices) throw new SeoWorkerError("CATEGORY_METAFIELDS_UNAVAILABLE");
+        const category = await categoryServices.resolve(op.storeId, op.fields.category ?? "");
+        if (!category?.isLeaf || category.id !== op.fields.category) throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
+        const current = await categoryServices.load(op.storeId, category.id, id);
+        revalidateCategoryMetafields(op.fields.categoryAssessment.categoryMetafields, current);
+      }
       const versionResponse = await dispatcher.dispatch({ storeId: op.storeId, operation: "metafields.get", payload: { ownerId: id, namespace: "custom", key: "seo_version" } });
       if (!versionResponse.success) throw new SeoWorkerError("SOURCE_UNAVAILABLE");
       const remoteVersion = z.object({ value: z.string().nullable(), type: z.string().optional() }).parse(versionResponse.data);
@@ -37,6 +60,8 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
         source: phase === "AFTER" ? "POST_PUBLISH" : "PRE_PUBLISH",
       });
       return { version: product.updatedAt, seoVersion, ...(snapshot ? { snapshot } : {}), fields: { title: product.title, descriptionHtml: product.descriptionHtml ?? "",
+        ...(op.fields.category ? { category: product.category?.id ?? "" } : {}),
+        ...(op.fields.tags ? { tags: product.tags ?? [] } : {}),
         seo: { title: product.seo?.title ?? (op.fields.seo.title === product.title ? product.title : ""), description: product.seo?.description ?? "" },
         ...(op.fields.images ? { images: op.fields.images.map(expected => {
           const image = product.images?.find(image => image.id === expected.id);
@@ -50,6 +75,8 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
         const response = await dispatcher.dispatch({ storeId: op.storeId, operation: "products.update", mode: "apply", requestId: `seo-publish-${op.id}`,
           payload: { id: `gid://shopify/Product/${op.productId}`, expectedUpdatedAt: op.sourceVersion,
             product: { title: op.fields.title, descriptionHtml: op.fields.descriptionHtml, seo: op.fields.seo,
+              ...(op.fields.category ? { categoryId: op.fields.category } : {}),
+              ...(op.fields.tags ? { tags: op.fields.tags } : {}),
               ...(op.fields.images ? { images: op.fields.images } : {}), ...(op.fields.metafields ? { metafields: op.fields.metafields } : {}) } } });
         if (!response.success) throw new SeoWorkerError("PUBLISH_WRITE_UNCONFIRMED");
       } catch (error) {

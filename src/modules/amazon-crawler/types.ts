@@ -801,6 +801,17 @@ export type AmazonCrawlerReviewDecision = "pending" | "approved" | "rejected";
 export type AmazonCrawlerReviewSyncStatus = "idle" | "queued" | "syncing" | "synced" | "failed";
 
 export interface AmazonCrawlerReviewTarget {
+  readonly taxonomyCategoryId?: string;
+  readonly categoryMetafields?: {
+    readonly categoryId: string;
+    readonly fields: readonly {
+      readonly id: string; readonly name: string; readonly active: boolean;
+      readonly currentValue: string | null; readonly proposedValue: string | null;
+      readonly decision: "set" | "keep" | "missing"; readonly reason: string;
+      readonly choices: readonly { readonly value: string; readonly label: string }[];
+      readonly imageIds: readonly string[]; readonly variantIds: readonly string[];
+    }[];
+  };
   readonly classificationMode?: "automatic" | "manual";
   readonly classificationStatus?: "ready" | "needs_review";
   readonly classificationReason?: string;

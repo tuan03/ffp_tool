@@ -10,26 +10,76 @@ import { processSeoPublish } from "../seo-worker/publish-worker";
 import { SeoWorkerError } from "../seo-worker/protocol";
 
 import { createTestEnqueue } from "./seo-v2-fixtures";
+import { createTestAutoSeoTagReview } from "./auto-seo-tag-fixtures";
 
-async function fixture(descriptionHtml = "Description", reviewFields: Record<string, unknown> = {}) {
+async function fixture(descriptionHtml = "Description", reviewFields: Record<string, unknown> = {}, category?: unknown, tagging?: unknown) {
   const pg = await PGlite.create();
   await pg.exec(getQueueSchemaSql("public"));
   let now = 1000;
   const repository = new SeoPublishRepository({ transaction: operation => pg.transaction(tx => operation({ query: async (sql, values) => ({ rows: (await tx.query<Record<string, unknown>>(sql, values)).rows }) })) }, () => now);
   const review = { reviewDecision: "approved", updatedAt: 7, productTitle: { value: "New" }, productDescription: { value: descriptionHtml }, seoTitle: { value: "Title" }, seoDescription: { value: "Meta" }, ...reviewFields };
   const enqueue = createTestEnqueue({ storeId: "demo", productId: "123", sourceRevision: "v1", original: { updatedAt: "v1" } });
-  await pg.query("INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ('job','demo','d','REVIEW_READY',$1,1,'codex_mcp')", [JSON.stringify({ input: enqueue.input, execution: enqueue.execution, original: enqueue.execution.originalSnapshot })]);
+  await pg.query("INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ('job','demo','d','REVIEW_READY',$1,1,'codex_mcp')", [JSON.stringify({ input: enqueue.input, execution: enqueue.execution, original: enqueue.execution.originalSnapshot,
+    ...(category || tagging ? { checkpoints: { submission: { ...(category ? { category } : {}), ...(tagging ? { tagging } : {}) } } } : {}) })]);
   await pg.query("INSERT INTO gpt_review_state(job_id,payload) VALUES ('job',$1)", [JSON.stringify(review)]);
   await pg.query("INSERT INTO seo_worker_stores(store_id,enabled) VALUES ('demo',true)");
-  const operation = await repository.enqueue({ storeId: "demo", jobId: "job", reviewUpdatedAt: 7, requestId: "sync", operator: "operator" });
+  let operation: PublishOperation;
+  try { operation = await repository.enqueue({ storeId: "demo", jobId: "job", reviewUpdatedAt: 7, requestId: "sync", operator: "operator" }); }
+  catch (error) { await pg.close(); throw error; }
   return { pg, repository, operation, review, advance: () => { now += 120_001; } };
 }
+
+const approvedCategory = { taxonomyCategoryId: "gid://shopify/TaxonomyCategory/aa-1", reason: "Viewed clothing",
+  categoryMetafields: { version: 1, storeId: "demo", categoryId: "gid://shopify/TaxonomyCategory/aa-1", sourceHash: "a".repeat(64), fields: [
+    { id: "shopify.color-pattern", name: "Color", namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", active: true,
+      currentValue: null, choices: [{ value: "gid://shopify/Metaobject/1", label: "Black" }], validations: [], decision: "set",
+      values: ["gid://shopify/Metaobject/1"], imageIds: ["front"], variantIds: [], reason: "Black garment", proposedValue: '["gid://shopify/Metaobject/1"]' },
+  ] } };
+
+test("publisher binds approved category attributes to the server checkpoint and merges AEO writes", async () => {
+  const f = await fixture("Description", { ...approvedAeo, category: approvedCategory }, approvedCategory);
+  try {
+    assert.equal(f.operation.fields.category, approvedCategory.taxonomyCategoryId);
+    assert.deepEqual(f.operation.fields.metafields?.find(field => field.namespace === "shopify"), {
+      namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", value: '["gid://shopify/Metaobject/1"]',
+    });
+    assert.ok(f.operation.fields.metafields?.some(field => field.key === "aeo_json_ld"));
+    await processSeoPublish(f.repository, {
+      read: async () => ({ version: "v1", fields: { ...f.operation.fields,
+        metafields: f.operation.fields.metafields?.map(field => field.type.startsWith("list.")
+          ? { ...field, value: JSON.stringify(JSON.parse(field.value) as unknown, null, 2) } : field),
+      } }),
+      write: async () => undefined,
+    });
+    assert.equal((await f.repository.get("demo", f.operation.id)).state, "SUCCEEDED");
+  } finally { await f.pg.close(); }
+  await assert.rejects(fixture("Description", { category: { ...approvedCategory, reason: "Altered" } }, approvedCategory), /REVIEW_CATEGORY_CHANGED/);
+  await assert.rejects(fixture("Description", {}, approvedCategory), /REVIEW_CATEGORY_CHANGED/);
+});
 
 const approvedAeo = {
   aeoQuickSummary: { value: "Red bag & floral artwork" },
   aeoFaq: { value: [{ question: "What <design> is shown?", answer: "A floral motif & portrait." }] },
   aeoJsonLd: { value: JSON.stringify({ "@context": "https://schema.org", "@graph": [{ "@type": "Product", name: "Red bag" }, { "@type": "FAQPage" }] }) },
 };
+
+test("Auto SEO freezes only checkpoint-approved tags and reconciles tag order/case", async () => {
+  const tagging = createTestAutoSeoTagReview();
+  const f = await fixture("Description", { tagging }, undefined, tagging);
+  let writes = 0;
+  let live: PublishFields = { ...f.operation.fields, tags: tagging.originalTags };
+  try {
+    assert.deepEqual(f.operation.fields.tags, ["app:managed", "cat shirt"]);
+    await processSeoPublish(f.repository, {
+      read: async () => ({ version: writes ? "v2" : "v1", fields: live }),
+      write: async op => { writes += 1; live = { ...op.fields, tags: [...(op.fields.tags ?? [])].reverse().map(tag => tag.toUpperCase()) }; },
+    });
+    assert.equal(writes, 1);
+    assert.equal((await f.repository.get("demo", f.operation.id)).state, "SUCCEEDED");
+  } finally { await f.pg.close(); }
+  await assert.rejects(fixture("Description", { tagging: { ...tagging, tags: ["invented"] } }, undefined, tagging), /REVIEW_TAGS_CHANGED/);
+  await assert.rejects(fixture("Description", {}, undefined, tagging), /REVIEW_TAGS_CHANGED/);
+});
 
 test("publisher rejects an archived review before creating a write operation and preserves its SEO", async () => {
   const f = await fixture("Description", approvedAeo);

@@ -3748,6 +3748,8 @@ class CoordinatorStore(CoordinatorObservability):
                 **({
                     "collectionIds": [review["classification"]["collectionId"]] if review["classification"].get("collectionId") else [],
                     "productType": review["classification"].get("productType"),
+                    "taxonomyCategoryId": review["classification"].get("taxonomyCategoryId"),
+                    "categoryMetafields": review["classification"].get("categoryMetafields"),
                 } if isinstance(review.get("classification"), dict) else {}),
             },
             "product": product,
@@ -3979,7 +3981,7 @@ class CoordinatorStore(CoordinatorObservability):
                 if (collection_id and not re.fullmatch(r"gid://shopify/Collection/\d+", collection_id)) or len(product_type) > 255:
                     return {"invalidClassification": True}
                 classification_ready = bool(collection_id and product_type)
-                review["classification"] = {"status": "ready" if classification_ready else "needs_review", "collectionId": collection_id,
+                review["classification"] = {**dict(review.get("classification") or {}), "status": "ready" if classification_ready else "needs_review", "collectionId": collection_id,
                                             "productType": product_type, "reason": "Operator selection" if classification_ready else "Cần chọn collection và loại sản phẩm."}
             field_map = {
                 "productTitle": "title",

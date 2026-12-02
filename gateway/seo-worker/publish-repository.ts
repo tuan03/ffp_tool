@@ -5,6 +5,11 @@ import { z } from "zod";
 import { buildAeoMetafieldValues } from "../../src/modules/shopify-sync";
 
 import { canonicalizeJson } from "../canonical-json";
+import { shopifyCategoryReviewSchema } from "../../src/shared/shopify-category-review";
+import type { ShopifyCategoryReview } from "../../src/shared/shopify-category-review";
+import { buildCategoryMetafieldWrites } from "./category-metafields";
+import { autoSeoTagReviewSchema } from "../../src/shared/product-search-tags";
+import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
 import type { SeoContentSnapshot } from "../seo-versioning/snapshot-types";
 
 import type { WorkerDatabase, WorkerSql } from "./database";
@@ -19,6 +24,8 @@ const jsonField = z.object({ value: z.string().refine(value => {
   catch { return false; }
 }) });
 const reviewSchema = z.object({ reviewDecision: z.literal("approved"), updatedAt: z.number().int(),
+  category: shopifyCategoryReviewSchema.optional(),
+  tagging: autoSeoTagReviewSchema.optional(),
   productTitle: field, productDescription: field, seoTitle: field, seoDescription: field,
   images: z.array(z.object({ id: z.string().regex(/^gid:\/\/shopify\/MediaImage\/\d+$/), alt: field })).optional(),
   aeoQuickSummary: field.optional(), aeoFaq: z.object({ value: z.array(z.object({ question: z.string(), answer: z.string() })) }).optional(), aeoJsonLd: jsonField.optional() });
@@ -39,6 +46,10 @@ function buildApprovedAeoMetafields(review: z.infer<typeof reviewSchema>): Publi
   }
 }
 export interface PublishFields {
+  readonly tags?: readonly string[];
+  readonly tagging?: AutoSeoTagReview;
+  readonly category?: string;
+  readonly categoryAssessment?: ShopifyCategoryReview;
   readonly title: string;
   readonly descriptionHtml: string;
   readonly seo: { readonly title: string; readonly description: string };
@@ -148,9 +159,18 @@ export class SeoPublishRepository {
         throw new SeoWorkerError("APPROVED_REVIEW_REQUIRED");
       }
       if (review.data.updatedAt !== input.reviewUpdatedAt) throw new SeoWorkerError("VERSION_CONFLICT");
-      const job = z.object({ execution: z.object({ productId: z.string().regex(/^(gid:\/\/shopify\/Product\/)?\d+$/),
+      const job = z.object({ checkpoints: z.object({ submission: z.object({ category: shopifyCategoryReviewSchema.optional(),
+        tagging: autoSeoTagReviewSchema.optional() }).passthrough().optional() }).optional(),
+        execution: z.object({ productId: z.string().regex(/^(gid:\/\/shopify\/Product\/)?\d+$/),
         originalSnapshot: z.object({ updatedAt: z.string().min(1), seoVersion: z.number().int().nonnegative().optional() }) }) }).safeParse(JSON.parse(String(row.payload)));
       if (!job.success) throw new SeoWorkerError("SOURCE_VERSION_REQUIRED");
+      const submittedCategory = job.data.checkpoints?.submission?.category;
+      const submittedTags = job.data.checkpoints?.submission?.tagging;
+      if (canonicalizeJson(submittedTags ?? null) !== canonicalizeJson(review.data.tagging ?? null)
+        || (submittedTags && (submittedTags.storeId !== input.storeId
+          || submittedTags.productId !== job.data.execution.productId.replace(/^gid:\/\/shopify\/Product\//, "")))) throw new SeoWorkerError("REVIEW_TAGS_CHANGED");
+      if (canonicalizeJson(submittedCategory ?? null) !== canonicalizeJson(review.data.category ?? null)
+        || (submittedCategory && submittedCategory.categoryMetafields.storeId !== input.storeId)) throw new SeoWorkerError("REVIEW_CATEGORY_CHANGED");
       if ((await sql.query("SELECT job_id FROM gpt_sync WHERE job_id=$1", [input.jobId])).rows.length) throw new SeoWorkerError("SYNC_ALREADY_STARTED");
       const productId = job.data.execution.productId.replace(/^gid:\/\/shopify\/Product\//, "");
       const draftBase = this.versioning ? await this.versioning.resolveDraftBase(sql, input.storeId, input.jobId,
@@ -158,10 +178,15 @@ export class SeoPublishRepository {
       const active = (await sql.query("SELECT id FROM seo_publish_operations WHERE store_id=$1 AND product_id=$2 AND state!='SUCCEEDED' AND superseded_by IS NULL", [input.storeId, productId])).rows[0];
       if (active) throw new SeoWorkerError("PRODUCT_PUBLISH_ACTIVE");
       const aeoMetafields = buildApprovedAeoMetafields(review.data);
+      const categoryMetafields = submittedCategory ? buildCategoryMetafieldWrites(submittedCategory.categoryMetafields) : [];
+      const metafields = [...(aeoMetafields ?? []), ...categoryMetafields];
+      if (new Set(metafields.map(field => `${field.namespace}.${field.key}`)).size !== metafields.length) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
       const fields: PublishFields = { title: review.data.productTitle.value, descriptionHtml: review.data.productDescription.value,
+        ...(submittedTags ? { tags: submittedTags.tags, tagging: submittedTags } : {}),
+        ...(submittedCategory ? { category: submittedCategory.taxonomyCategoryId, categoryAssessment: submittedCategory } : {}),
         seo: { title: review.data.seoTitle.value, description: review.data.seoDescription.value },
         ...(review.data.images ? { images: review.data.images.map(image => ({ id: image.id, altText: image.alt.value })) } : {}),
-        ...(aeoMetafields ? { metafields: aeoMetafields } : {}) };
+        ...(metafields.length ? { metafields } : {}) };
       const id = randomUUID();
       const created = (await sql.query(`INSERT INTO seo_publish_operations(id,job_id,store_id,product_id,request_id,review_revision,operator,fields,source_version,baseline_version,state,created_at,updated_at,review_fingerprint,
         based_on_version_id,based_on_snapshot_id,based_on_content_hash,based_on_version_number,version_source,restored_from_version_id)
@@ -208,7 +233,8 @@ export class SeoPublishRepository {
       let fields = op.fields;
       let targetVersion: number | null = null;
       if (authoritativeTargetVersion !== undefined) {
-        if (!Number.isSafeInteger(authoritativeTargetVersion) || authoritativeTargetVersion < 1) throw new SeoWorkerError("INVALID_SEO_VERSION");
+        if (!Number.isSafeInteger(authoritativeTargetVersion) || authoritativeTargetVersion < 0
+          || (authoritativeTargetVersion === 0 && (!(op.fields.categoryAssessment || op.fields.tagging) || targetContentHash !== op.basedOnContentHash))) throw new SeoWorkerError("INVALID_SEO_VERSION");
         targetVersion = authoritativeTargetVersion;
         fields = { ...fields, metafields: [...(fields.metafields ?? []).filter(field => !(field.namespace === "custom" && field.key === "seo_version")),
           { namespace: "custom", key: "seo_version", type: "number_integer", value: String(targetVersion) }] };
@@ -258,10 +284,13 @@ export class SeoPublishRepository {
       const confirmedAt = this.now();
       let seoVersionId: string | null = null;
       let version: number;
+      let isSupplementalOnlyChange = false;
       if (row.based_on_version_id !== null) {
         if (!this.versioning || !snapshot) throw new SeoWorkerError("SEO_VERSION_SNAPSHOT_REQUIRED");
         const committed = await this.versioning.commit(sql, operation(row), snapshot, confirmedAt);
-        if (committed.outcome !== "COMMITTED") throw new SeoWorkerError("SEO_VERSION_COMMIT_MISMATCH");
+        if (committed.outcome !== "COMMITTED" && !((op.fields.categoryAssessment || op.fields.tagging) && committed.outcome === "NO_CHANGE"
+          && Number(row.target_version) === committed.versionNumber)) throw new SeoWorkerError("SEO_VERSION_COMMIT_MISMATCH");
+        isSupplementalOnlyChange = committed.outcome === "NO_CHANGE";
         version = committed.versionNumber;
         seoVersionId = committed.versionId;
       } else {
@@ -269,7 +298,7 @@ export class SeoPublishRepository {
         version = row.target_version === null ? Math.max(Number(row.baseline_version), highest) + 1 : Number(row.target_version);
       }
       if (row.target_version !== null && Number(row.target_version) !== version) throw new SeoWorkerError("SEO_VERSION_COMMIT_MISMATCH");
-      await sql.query("INSERT INTO seo_publish_versions(operation_id,store_id,product_id,version,confirmed_at,seo_version_id) VALUES ($1,$2,$3,$4,$5,$6)",
+      if (!isSupplementalOnlyChange) await sql.query("INSERT INTO seo_publish_versions(operation_id,store_id,product_id,version,confirmed_at,seo_version_id) VALUES ($1,$2,$3,$4,$5,$6)",
         [op.id, op.storeId, op.productId, version, confirmedAt, seoVersionId]);
       await sql.query("UPDATE seo_publish_operations SET state='SUCCEEDED',seo_version=$2,error_code=NULL,lease_id=NULL,lease_until=NULL,updated_at=$3 WHERE id=$1", [op.id, version, this.now()]);
       await sql.query("UPDATE gpt_sync SET status='SYNCED' WHERE job_id=$1 AND token=$2", [op.jobId, op.id]);

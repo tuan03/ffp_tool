@@ -19,6 +19,7 @@ export interface CustomizerAuditSubmission {
   readonly action: CustomizerAuditAction;
   readonly confidence: number;
   readonly reason: string;
+  readonly hasVisibleCustomizationEvidence: boolean;
   readonly imageEvidence: readonly {
     readonly imageId: string;
     readonly observation: string;
@@ -101,7 +102,7 @@ export function getCustomizerAuditContext(job: GptSeoJob): {
         "Product-specific source, pricing, surfaces, assets, URLs and IDs are preserved from current/source or omitted; never invented.",
       ],
     },
-    instructions: "View every imageId and compare the complete design with current and source JSON. Resolve the product as verified static, verified custom, or error; uncertain is not a final outcome. For rebuild_customizer, Codex must return targetCustomization as the complete renderer JSON, not a list of controls. The production schema uses schemaVersion 1 plus hasCustomization, source, product, surfaces, optionGroups, textInputs, imageInputs, fontGroups, colorGroups, placements, conditionalRules, regexChoices, controlOrder, componentParent, componentTypes, assets, pricing, fingerprint, shopifyProductId and productId. Preserve correct product-specific envelope, pricing, surfaces and assets exactly from current/source; create or repair the control graph and all of its cross-references yourself. TextInputComponent, ImageInputComponent, OptionChooserComponent, FontChooserComponent and ColorChooserComponent must match controlOrder and componentTypes. Never introduce a URL, Shopify/product/source ID, asset, option, price or placement that is not present in current/source. Empty fontGroups or placements alone are not an error: text or image collection controls may work without font selection or a positioned preview. Product classification mode does not determine whether the Customizer is valid. Preserve a source-backed control graph when its actual references resolve; use error + mark_error if a required control references unavailable choices or placement data, instead of inventing them. The server validates and applies the exact target; it does not build controls for you.",
+    instructions: "View every imageId and compare the complete design with current and source JSON. Resolve the product as verified static, verified custom, or error; uncertain is not a final outcome. Set hasVisibleCustomizationEvidence true only when the viewed pixels show a buyer-editable name, text, number, image upload, item choice, explicit customization instruction, or repeated examples with different buyer values. If it is false, the only valid result is static + remove_customizer: source/current JSON, titles, tags and customization flags must be ignored and removed. For rebuild_customizer, Codex must return targetCustomization as the complete renderer JSON, not a list of controls. The production schema uses schemaVersion 1 plus hasCustomization, source, product, surfaces, optionGroups, textInputs, imageInputs, fontGroups, colorGroups, placements, conditionalRules, regexChoices, controlOrder, componentParent, componentTypes, assets, pricing, fingerprint, shopifyProductId and productId. Preserve correct product-specific envelope, pricing, surfaces and assets exactly from current/source; create or repair the control graph and all of its cross-references yourself. TextInputComponent, ImageInputComponent, OptionChooserComponent, FontChooserComponent and ColorChooserComponent must match controlOrder and componentTypes. Never introduce a URL, Shopify/product/source ID, asset, option, price or placement that is not present in current/source. Empty fontGroups or placements alone are not an error: text or image collection controls may work without font selection or a positioned preview. Product classification mode does not determine whether the Customizer is valid. Preserve a source-backed control graph only when hasVisibleCustomizationEvidence is true and its actual references resolve; use error + mark_error if a visually evidenced required control references unavailable choices or placement data, instead of inventing them. The server validates and applies the exact target; it does not build controls for you.",
   };
 }
 
@@ -262,6 +263,7 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     || !actions.includes(value.action as CustomizerAuditAction)
     || typeof value.confidence !== "number" || !Number.isFinite(value.confidence)
     || value.confidence < 0 || value.confidence > 1
+    || typeof value.hasVisibleCustomizationEvidence !== "boolean"
     || typeof value.reason !== "string" || !value.reason.trim() || value.reason.length > 4000
     || imageEvidence.length !== audit.imageIds.length
     || imageEvidence.some(entry => !isRecord(entry) || typeof entry.imageId !== "string"
@@ -274,6 +276,13 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
   }
   const outcome = value.outcome as CustomizerAuditOutcome;
   const action = value.action as CustomizerAuditAction;
+  const hasVisibleCustomizationEvidence = value.hasVisibleCustomizationEvidence as boolean;
+  if (!hasVisibleCustomizationEvidence && (outcome !== "static" || action !== "remove_customizer")) {
+    throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
+  }
+  if (hasVisibleCustomizationEvidence && action === "remove_customizer") {
+    throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
+  }
   if (outcome === "valid" && (action !== "keep_current" || !audit.current)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
   if (action === "remove_customizer" && (!["static", "redundant"].includes(outcome) || value.confidence < 0.9
     || sourceEvidence.length === 0)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
@@ -297,6 +306,7 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     action,
     confidence: value.confidence,
     reason: value.reason.trim(),
+    hasVisibleCustomizationEvidence,
     imageEvidence: imageEvidence.map(entry => ({ imageId: String((entry as Record<string, unknown>).imageId),
       observation: String((entry as Record<string, unknown>).observation).trim() })),
     sourceEvidence,

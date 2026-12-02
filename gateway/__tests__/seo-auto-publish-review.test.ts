@@ -5,6 +5,7 @@ import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import { buildAutomaticSeoReview } from "../seo-worker/auto-publish-review";
 
 import { createTestEnqueue } from "./seo-v2-fixtures";
+import { createTestAutoSeoTagReview } from "./auto-seo-tag-fixtures";
 
 function job(original: unknown): GptSeoJob {
   const enqueue = createTestEnqueue({ storeId: "demo", productId: "123", original, autoPublishAfterSeo: true });
@@ -51,6 +52,16 @@ test("automatic Review maps finalized SEO, AEO and Shopify media identity", () =
   assert.equal(review.updatedAt, 1234);
   assert.deepEqual(review.images, [{ id: "gid://shopify/MediaImage/456", alt: { value: "Automatic alt" } }]);
   assert.equal(review.aeoQuickSummary?.value, "Automatic summary");
+});
+
+test("automatic Review includes the same assessed category as manual Review", () => {
+  const current = job({ updatedAt: "v1", images: [{ id: "gid://shopify/MediaImage/456", url: "https://cdn.shopify.com/image.jpg" }] });
+  const category = { taxonomyCategoryId: "gid://shopify/TaxonomyCategory/aa-1", reason: "Viewed product",
+    categoryMetafields: { version: 1, storeId: "demo", categoryId: "gid://shopify/TaxonomyCategory/aa-1", sourceHash: "a".repeat(64), fields: [] } };
+  const tagging = createTestAutoSeoTagReview();
+  const review = buildAutomaticSeoReview({ ...current, checkpoints: { submission: { category, tagging } } }, output, 1234);
+  assert.deepEqual(review.category, category);
+  assert.deepEqual(review.tagging, tagging);
 });
 
 test("automatic Review fails closed when an SEO image cannot be matched to Shopify media", () => {

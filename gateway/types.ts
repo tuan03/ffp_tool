@@ -158,6 +158,7 @@ export interface ProductCollectionSummary {
 }
 
 export interface ProductSummary {
+  readonly category?: { readonly id: string; readonly name: string; readonly fullName: string };
   readonly id: string;
   readonly title: string;
   readonly handle: string;

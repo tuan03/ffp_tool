@@ -4,6 +4,8 @@ import { hostname } from "node:os";
 
 import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, validateLiveProductClassification, validateProductClassification } from "../gateway/seo-worker/product-classification";
 import type { ProductClassification } from "../gateway/seo-worker/product-classification";
+import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
+import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
 import { applySizeOptionNormalization } from "../gateway/seo-worker/size-option-normalization";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
@@ -225,6 +227,7 @@ const duplicateCheckClient = new ShopifyGraphqlClient({
 });
 const loadClassificationCatalog = createClassificationCatalogLoader(duplicateCheckClient, id => getPipelineStoreProfile(id).storeConfig);
 const taxonomyCategories = createTaxonomyCategoryService(duplicateCheckClient, id => getPipelineStoreProfile(id).storeConfig);
+const categoryMetafields = createCategoryMetafieldService(duplicateCheckClient, id => getPipelineStoreProfile(id).storeConfig);
 
 function getPipelineStoreProfile(targetStoreId: string): ReturnType<typeof resolvePipelineStoreProfile> {
   const resolved = resolvePipelineStoreProfile({
@@ -1130,6 +1133,16 @@ async function processClaim(
       const limits = await runner({ storeId: effectiveProxyStoreId, operation: "products.variantLimits" });
       validateEtsyVariantLimits(preflightInput, limits.data);
     }
+    if (classification?.categoryMetafields) {
+      try {
+        const context = await categoryMetafields.load(claimStoreId, classification.taxonomyCategoryId ?? "", existingProductId);
+        classification = { ...classification, categoryMetafields: revalidateCategoryMetafields(classification.categoryMetafields, context) };
+      } catch {
+        await failClaim(claim, workerId, new Error("Category metafields đã thay đổi hoặc không thể xác minh. Kiểm tra lại bản Review trước khi sync."),
+          { retryable: false, phase: "classification", timings });
+        return;
+      }
+    }
     finalChecksum = checksum({
       product: shopifyProduct,
       imageProfileRevision: imageProcessingSummary.profileRevision,
@@ -1138,6 +1151,7 @@ async function processClaim(
       classificationTags: [...(classification?.collectionTags ?? [])].sort(),
       classificationSeoTags: [...(classification?.derivedSeoTags ?? [])].sort(),
       taxonomyCategoryId: classification?.taxonomyCategoryId ?? null,
+      categoryMetafields: classification?.categoryMetafields ?? null,
       priceAddition,
       discountPercent,
       storeVendor,
@@ -1250,6 +1264,7 @@ async function processClaim(
         ...baseInput,
         vendor: storeVendor,
         ...buildClassificationSyncFields({ classification, collectionIds, tags: baseInput.tags ?? [] }),
+        ...(classification?.categoryMetafields ? { metafields: buildCategoryMetafieldWrites(classification.categoryMetafields) } : {}),
         ...(customProductType ? { productType: customProductType } : {}),
       };
 

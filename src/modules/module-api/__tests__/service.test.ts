@@ -2830,7 +2830,8 @@ test("Shopify gateway adapter preserves manual tags and tracks only crawler-mana
             title: "Managed product",
             handle: "managed-product",
             status: "ACTIVE",
-            tags: isAfterUpdate ? ["manual-tag", "new-crawler-tag"] : ["manual-tag", "old-crawler-tag"],
+            tags: isAfterUpdate ? ["manual-tag", "new-crawler-tag"]
+              : ["manual-tag", "old-crawler-tag", "asin:B0OLD", "ffp-source:etsy:123456"],
             images: isAfterUpdate
               ? [
                   { id: "gid://shopify/MediaImage/manual", url: "https://cdn/manual.jpg" },
@@ -2888,6 +2889,7 @@ test("Shopify gateway adapter preserves manual tags and tracks only crawler-mana
     handle: "managed-product-seo",
     seo: { title: "Managed SEO title", description: "Managed SEO description" },
     descriptionHtml: "<p>Managed</p>",
+    metafields: [{ namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", value: '["gid://shopify/Metaobject/1"]' }],
     tags: ["new-crawler-tag"],
     media: [{ originalSource: "https://amazon/new.jpg", mediaContentType: "IMAGE" }],
     variants: [{ price: "29.95", optionValues: [{ optionName: "Size", name: "Twin" }] }],
@@ -2903,6 +2905,8 @@ test("Shopify gateway adapter preserves manual tags and tracks only crawler-mana
   assert.ok(updateInput && updateInput.operation === "products.update");
   assert.deepEqual(updateInput.payload.product.tags, ["manual-tag", "new-crawler-tag"]);
   assert.equal(updateInput.payload.product.handle, "managed-product-seo");
+  assert.deepEqual(updateInput.payload.product.metafields, [{ namespace: "shopify", key: "color-pattern",
+    type: "list.metaobject_reference", value: '["gid://shopify/Metaobject/1"]' }]);
   assert.deepEqual(updateInput.payload.product.seo, {
     title: "Managed SEO title",
     description: "Managed SEO description",

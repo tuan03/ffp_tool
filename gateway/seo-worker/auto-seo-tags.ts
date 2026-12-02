@@ -1,0 +1,52 @@
+import { createHash } from "node:crypto";
+
+import { autoSeoTagProposalSchema } from "../../src/shared/product-search-tags";
+import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
+import { removeTechnicalProductTags } from "../../src/shared/product-tags";
+
+import { canonicalizeJson } from "../canonical-json";
+import { SeoWorkerError } from "./protocol";
+
+export type AutoSeoTagContext = Pick<AutoSeoTagReview,
+  "version" | "storeId" | "productId" | "sourceHash" | "originalTags" | "protectedTags" | "variantOptions" | "collectionRules">;
+
+const CUSTOM_WORDS = /\b(personalized|personalised|custom|customized|customised|customizable)\b/i;
+
+export function autoSeoTagContextHash(context: Omit<AutoSeoTagContext, "sourceHash">): string {
+  return createHash("sha256").update(canonicalizeJson({ version: context.version, storeId: context.storeId, productId: context.productId,
+    originalTags: context.originalTags, protectedTags: context.protectedTags, variantOptions: context.variantOptions, collectionRules: context.collectionRules })).digest("hex");
+}
+
+export function validateAutoSeoTags(value: unknown, context: AutoSeoTagContext, imageIds: readonly string[]): AutoSeoTagReview {
+  if (value == null) throw new SeoWorkerError("AUTO_SEO_TAGS_REQUIRED");
+  const parsed = autoSeoTagProposalSchema.safeParse(value);
+  if (!parsed.success) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+  const proposal = parsed.data;
+  if (proposal.sourceHash !== context.sourceHash) throw new SeoWorkerError("AUTO_SEO_TAGS_STALE");
+  const viewed = new Set(proposal.personalization.imageIds);
+  if (viewed.size !== imageIds.length || imageIds.some(id => !viewed.has(id))
+    || proposal.searchIntents.some(intent => intent.imageIds.some(id => !imageIds.includes(id))
+      || (!proposal.personalization.hasVisibleCustomizationEvidence && CUSTOM_WORDS.test(intent.tag)))) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+  if (!proposal.personalization.hasVisibleCustomizationEvidence && context.protectedTags.some(tag => !tag.includes(":") && CUSTOM_WORDS.test(tag))) {
+    throw new SeoWorkerError("AUTO_SEO_TAG_PERSONALIZATION_CONFLICT");
+  }
+  const candidates = [...context.protectedTags, ...proposal.searchIntents.map(intent => intent.tag.toLowerCase()),
+    ...(proposal.personalization.hasVisibleCustomizationEvidence ? ["personalized"] : [])];
+  const tags: string[] = [];
+  const seen = new Set<string>();
+  for (const tag of removeTechnicalProductTags(candidates)) {
+    if (/^seo:/i.test(tag)) continue;
+    if (!seen.has(tag.toLowerCase())) { seen.add(tag.toLowerCase()); tags.push(tag); }
+  }
+  if (!tags.length || tags.length > 250 || tags.some(tag => tag.length > 255)) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+  return { ...context, ...proposal, tags };
+}
+
+export function revalidateAutoSeoTags(review: AutoSeoTagReview, current: AutoSeoTagContext): AutoSeoTagReview {
+  if (review.storeId !== current.storeId || review.productId !== current.productId
+    || autoSeoTagContextHash(current) !== review.sourceHash) throw new SeoWorkerError("AUTO_SEO_TAGS_STALE");
+  const validated = validateAutoSeoTags({ version: 1, sourceHash: review.sourceHash,
+    personalization: review.personalization, searchIntents: review.searchIntents }, current, review.personalization.imageIds);
+  if (canonicalizeJson(validated.tags) !== canonicalizeJson(review.tags)) throw new SeoWorkerError("AUTO_SEO_TAGS_INVALID");
+  return validated;
+}

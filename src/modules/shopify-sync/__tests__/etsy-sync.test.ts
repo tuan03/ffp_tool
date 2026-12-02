@@ -168,8 +168,8 @@ test("Etsy sync writes Etsy product + variant metafields and customizer upload f
   assert.equal(result.success, true);
   assert.equal(result.variantsCount, 2);
 
-  // Must carry ffp-source:etsy:{listingId} and zero asin:* tags
-  assert.ok(createdTags.includes(`ffp-source:etsy:${listingId}`));
+  // Source identity is persisted in metafields instead of product tags.
+  assert.ok(!createdTags.some(tag => tag.startsWith("ffp-source:")));
   assert.ok(!createdTags.some((tag) => tag.startsWith("asin:")));
 
   const keys = metafieldCalls.map((call) => ({

@@ -10,6 +10,8 @@ import type { AmazonCrawlerReviewTarget } from "../../modules/amazon-crawler";
 import type { PodDeliverableItem } from "../../modules/pinterest-pod";
 import type { GeneratedFaqItem } from "../../modules/seo-content";
 import type { SeoPublishReceipt } from "../../modules/custom-gpt-seo";
+import type { ShopifyCategoryReview } from "../../shared/shopify-category-review";
+import type { AutoSeoTagReview } from "../../shared/product-search-tags";
 import type { SeoReviewActions, SeoReviewListItem, SeoReviewStage } from "../../shared/seo-review-list";
 
 export type ProductSourceOrigin = "all" | "distributed_crawler" | "pinterest_pod" | "auto_seo";
@@ -62,6 +64,8 @@ export interface SeoProductUiViewModel {
   readonly id: string;
   readonly gptJobId?: string;
   readonly backendPublishRequired?: boolean;
+  readonly category?: ShopifyCategoryReview;
+  readonly tagging?: AutoSeoTagReview;
   readonly backendPublish?: SeoPublishReceipt;
   readonly storeId?: string;
   readonly productId?: string;
