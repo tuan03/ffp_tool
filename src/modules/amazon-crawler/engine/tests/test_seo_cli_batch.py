@@ -60,6 +60,26 @@ class DurableBatchTests(unittest.TestCase):
             return {}
         self.fail(name)
 
+    def test_managed_batch_pins_the_device_default_and_reports_a_pause_before_dispatch(self):
+        from engine.distributed.coordinator_models import ClientRecord, CrawlJob, CrawlTask
+        from engine.distributed.global_admission_gate import GlobalAdmissionGate
+        from engine.distributed.discovery_models import DiscoveryRun
+        with self.service.sessions.begin() as db:
+            for model in (ClientRecord, CrawlJob, CrawlTask, GlobalAdmissionGate, DiscoveryRun):
+                model.__table__.create(db.connection())
+            db.add(ClientRecord(id="machine", display_name="Test", status="online"))
+            db.add(GlobalAdmissionGate(id="crawler", state="OPEN"))
+        self.service.fleet.report("machine", "Test", {"version": 1, "seoDefault": "agy", "runners": {
+            "agy": {"model": "configured", "effort": "high", "discovery": "", "seo": ""}}}, 1, True)
+        self.body.runner = self.body.model = self.body.effort = None
+        batch = self.service.start("store-a", self.body)
+        self.assertEqual(self.service.start("store-a", self.body), batch)
+        state = self.service.activity(batch)
+        self.assertEqual((state["runner"], state["model"]), ("agy", "configured"))
+        self.service.online["machine"]["key"] = "replacement"
+        self.assertEqual(self.service.claim_and_report("machine"), (None, batch))
+        self.assertEqual(self.service.activity(batch)["reason"], "AGENT_IDENTITY_CHANGED")
+
     def test_snapshot_survives_disconnect_and_only_counts_review_receipts(self):
         s = self.service
         batch = s.start("store-a", self.body)

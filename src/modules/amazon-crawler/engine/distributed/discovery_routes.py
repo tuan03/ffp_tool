@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -16,9 +17,9 @@ class DiscoveryRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
     keyword: str | None = Field(default=None, min_length=1, max_length=160)
     niche: str | None = Field(default=None, min_length=1, max_length=200)
-    agent: str = Field(min_length=1, max_length=64)
+    agent: str | None = Field(default=None, min_length=1, max_length=64)
     runner: Literal["codex", "agy"]
-    model: str = Field(min_length=1, max_length=128)
+    model: str | None = Field(default=None, min_length=1, max_length=128)
     effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
     request: str = Field(default="", max_length=2000)
     target: int | None = Field(default=None, ge=1)
@@ -35,6 +36,12 @@ class ReviewAction(BaseModel):
 
 def install_discovery(app, discovery, send_to_client, require_actor):
     router = APIRouter(dependencies=[Depends(require_actor)])
+
+    async def report_progress(agent, run_id):
+        frame = await asyncio.to_thread(discovery.activity, run_id)
+        if frame and frame["agent"] == agent:
+            await send_to_client(agent, frame)
+
     @router.get("/api/v1/asin-discovery/{store}")
     def read(store: str, runId: str = ""):
         return discovery.snapshot(store, runId)
@@ -42,7 +49,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
     @router.post("/api/v1/asin-discovery/{store}")
     def start(store: str, body: DiscoveryRequest, background: BackgroundTasks):
         run_id = discovery.start(store, body)
-        background.add_task(send_to_client, body.agent, {"type": "work_available"})
+        background.add_task(send_to_client, discovery.assigned_agent(run_id), {"type": "work_available"})
         return {"id": run_id}
 
     @router.post("/api/v1/asin-discovery/{store}/profile")
@@ -53,7 +60,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
 
     @router.post("/api/v1/asin-discovery/{store}/{run_id}")
     def update(store: str, run_id: str, body: ReviewAction, background: BackgroundTasks):
-        with discovery.sessions.begin() as session:
+        with discovery.fleet.lock, discovery.sessions.begin() as session:
             run = locked(session, run_id)
             if run.store != store:
                 raise HTTPException(404, "Sai store của lượt tìm.")
@@ -67,7 +74,10 @@ def install_discovery(app, discovery, send_to_client, require_actor):
             elif body.action in ("resume", "retry"):
                 if run.status != "paused":
                     raise HTTPException(409, "Trạng thái lượt tìm đã thay đổi.")
-                if body.agent and body.runner and body.model:
+                if run.agent in discovery.fleet.machines or run.state.get("managedCli"):
+                    run.agent, execution = discovery.fleet.choose(session, "discovery", runner=run.state["runner"])
+                    run.state = {**run.state, **execution}
+                elif body.agent and body.runner and body.model:
                     same_model = (run.agent, run.state["runner"], run.state["model"]) == (body.agent, body.runner, body.model)
                     effort = run.state.get("effort") if same_model and "effort" not in body.model_fields_set else body.effort
                     if not discovery.supports(body.agent, body.runner, body.model, effort):
@@ -95,6 +105,8 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                             history = sorted(set(row.details.get("reviewHistory", [])) | {body.action})
                             row.details = {**row.details, "reviewHistory": history}
                         row.decision = {"select": "selected", "clear": ""}.get(body.action, body.action)
+        if run.agent in discovery.fleet.machines and body.action in ("stop", "delete_run", "resume", "retry"):
+            background.add_task(report_progress, run.agent, run_id)
         return {"id": run_id}
 
     app.include_router(router)

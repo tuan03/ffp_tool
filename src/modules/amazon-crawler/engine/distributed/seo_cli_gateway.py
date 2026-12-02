@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet
 from .client_credentials import _NoRedirect
 
 JOB_TOOLS = frozenset(("job_get_context", "job_get_image", "job_search_taxonomy_categories",
+                       "job_get_tag_context", "job_get_category_metafields",
                        "job_save_analysis", "job_research_keywords", "job_choose_keywords", "job_submit_draft", "job_status"))
 
 

@@ -102,11 +102,12 @@ class DashboardStateTests(unittest.TestCase):
         row = self.dashboard.snapshot()["tasks"][0]
         self.assertEqual(row["state"], "completed")
         self.assertEqual(row["delivery"], "pending")
-        self.dashboard.delivery("task-a", "lease-a", "sent")
+        self.dashboard.delivery("task-a", "lease-a", "sent", "2/3 link đã xử lý")
         self.dashboard.delivery("task-a", "lease-a", "sent")
         self.dashboard.receive(task)
         rows = self.dashboard.snapshot()["history"]
         self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["progressText"], "2/3 link đã xử lý")
         events = self.dashboard.snapshot()["events"]
         self.assertEqual(sum(event["event"] == "sent" for event in events), 1)
 

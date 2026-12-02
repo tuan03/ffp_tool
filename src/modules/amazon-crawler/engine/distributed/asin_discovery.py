@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, select
 from fastapi import HTTPException
 from .discovery_models import DiscoveryCandidate as Candidate, DiscoveryProfile, DiscoveryRun as Run
 from .discovery_shopify import collections, exact_index
+from .cli_fleet import CliFleet
 
 ASIN = re.compile(r"[A-Z0-9]{10}")
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
@@ -59,7 +60,8 @@ def locked(session, run_id):
 
 
 class Discovery:
-    def __init__(self, sessions, store):
+    def __init__(self, sessions, store, fleet=None):
+        self.fleet = fleet or CliFleet()
         self.sessions = sessions
         self.store = store
         self.agents = {}
@@ -77,31 +79,58 @@ class Discovery:
         agent, runner, model = body.agent, body.runner, body.model
         if not body.keyword and not body.niche:
             raise HTTPException(422, "Hãy nhập từ khóa muốn tìm.")
-        if not self.supports(agent, runner, model, body.effort):
+        legacy = bool(agent and model and agent not in self.fleet.machines)
+        if legacy and not self.supports(agent, runner, model, body.effort):
             raise HTTPException(409, "Agent, model hoặc mức suy luận đã chọn chưa khả dụng.")
+        if not legacy:
+            # Report unavailable machines before contacting Shopify. Recheck under lock when reserving.
+            with self.sessions() as db:
+                self.fleet.choose(db, "discovery", runner=runner)
         try:
             titles = collections(store)
         except (ValueError, KeyError, TypeError) as error:
             raise HTTPException(502, "Chưa tải được collection của store. Hãy thử lại.") from error
-        with self.sessions.begin() as session:
+        with self.fleet.lock, self.sessions.begin() as session:
+            execution = {"runner": runner, "model": model, "effort": body.effort}
+            if not legacy:
+                agent, execution = self.fleet.choose(session, "discovery", runner=runner)
+                execution["managedCli"] = True
             run = Run(id=uuid.uuid4().hex, created=int(time.time()), store=store, agent=agent, status="queued",
-                      state={"screening": True, "seed": body.keyword, "runner": runner, "model": model, "effort": body.effort, "niche": body.niche or "", "request": body.keyword or body.request,
+                      state={"screening": True, "seed": body.keyword, **execution, "niche": body.niche or "", "request": body.keyword or body.request,
                              "target": body.target, "collections": titles, "queries": [], "index": 0,
                              "page": 1, "pages": 0, "dry": 0, "reason": ""})
             session.add(run)
             return run.id
 
+    def assigned_agent(self, run_id):
+        with self.sessions() as db:
+            return db.scalar(select(Run.agent).where(Run.id == run_id))
+
+    def activity(self, run_id):
+        with self.sessions() as db:
+            run = db.get(Run, run_id)
+            if run is None:
+                return None
+            s = run.state
+            return {"type": "cli_activity", "kind": "discovery", "id": run.id, "store": run.store, "agent": run.agent,
+                    "status": run.status, "reason": s.get("reason", ""), "runner": s["runner"],
+                    "model": s["model"], "matched": s.get("matched", 0), "target": s.get("target"),
+                    "keyword": s.get("lastKeyword") or s.get("seed"), "displayPage": s.get("lastPage", s["page"])}
+
     def claim(self, agent):
+        return self.claim_and_report(agent)[0]
+
+    def claim_and_report(self, agent):
         with self.sessions.begin() as session:
             run = session.scalar(select(Run).where(Run.agent == agent, Run.status == "queued")
                                  .order_by(Run.created, Run.id).limit(1).with_for_update(skip_locked=True))
             if not run:
-                return None
+                return None, None
             state = run.state
             if not self.supports(agent, state["runner"], state["model"], state.get("effort")):
                 run.status = "paused"
                 run.state = {**state, "reason": "Model đã ngắt kết nối. Kiểm tra CLI trên máy Windows."}
-                return None
+                return None, run.id
             if state.get("pending") and "assessmentLimit" not in state:
                 # Queued pages saved by older servers still need their Shopify precheck.
                 run.status, run.lease = "checking", uuid.uuid4().hex
@@ -116,11 +145,12 @@ class Discovery:
                     keyword = state["lastKeyword"]
                 elif state["queries"]:
                     keyword = state["queries"][state["index"]]
-                return {"type": "discovery_assignment", "id": run.id, "lease": run.lease, "products": products,
+                return {"type": "discovery_assignment", "id": run.id, "lease": run.lease, "store": run.store, "matched": state.get("matched", 0),
+                        "displayPage": state.get("lastPage", state["page"]) if products else state["page"], "products": products,
                         **{k: state[k] for k in ("niche", "request", "target", "collections", "runner", "model", "page")},
-                        "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort")}
+                        "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort")}, run.id
         self.verify(run_id, lease=lease)
-        return None
+        return None, run_id
 
     def disconnected(self, agent):
         with self.sessions.begin() as session:
@@ -192,6 +222,7 @@ class Discovery:
                             session.add(Candidate(run_id=run.id, store=run.store, asin=asin, details=details))
                             added += 1
                     state["pending"] = [a for a in candidates if a not in stored]
+                    state["lastPage"] = state["page"]
                     state["lastKeyword"] = state["queries"][state["index"]]
                     state["pages"] += 1
                     state["dry"] = 0 if added else state["dry"] + 1
@@ -251,6 +282,7 @@ class Discovery:
         if state.get("screening"):
             matched = matched.where(Candidate.details["fit"].as_string() == "match")
         count = session.scalar(matched)
+        state["matched"] = count
         pending = state.get("pending", [])
         eligible = set(session.scalars(select(Candidate.asin).where(*missing, Candidate.asin.in_(pending))))
         state["pending"] = [asin for asin in pending if asin in eligible]

@@ -44,6 +44,7 @@ from .coordinator_models import (
     UploadReceipt,
     CrawlTelemetryEvent,
 )
+from .cli_fleet import has_cli_assignment
 from .etsy_auth_store import EtsyAuthStore
 from .operator_authorization import OperatorAudit
 from .protocol import payload_checksum, settings_fingerprint, utc_iso, utc_now
@@ -2346,12 +2347,19 @@ class CoordinatorStore(CoordinatorObservability):
             return "existing_pipeline", None
         return None
 
-    def lease_tasks(self, client_id: str, available_slots: int) -> list[dict[str, Any]]:
+    @staticmethod
+    def _link_progress(session, job):
+        completed = session.scalar(select(func.count(CrawlTask.id)).where(
+            CrawlTask.job_id == job.id, CrawlTask.status.in_(TERMINAL_TASK_STATUSES))) or 0
+        return f"{completed}/{job.accepted_inputs} link đã xử lý"
+
+    def lease_tasks(self, client_id: str, available_slots: int, reserve_cli_slot: bool = False) -> list[dict[str, Any]]:
         count = max(0, min(32, int(available_slots)))
         if count == 0:
             return []
         now = utc_now()
         leases: list[dict[str, Any]] = []
+        link_progress_by_job: dict[str, str] = {}
         with self.sessions.begin() as session:
             if session.get_bind().dialect.name == "sqlite":
                 # SQLite has no row/advisory locks. Serialize scheduler writes across
@@ -2377,7 +2385,7 @@ class CoordinatorStore(CoordinatorObservability):
                 .with_for_update(read=True))
             if admission_gate is None or admission_gate.state != "OPEN":
                 return []
-            client = session.get(ClientRecord, client_id)
+            client = session.get(ClientRecord, client_id, with_for_update=True)
             if (client is None or client.status == "paused"
                     or client.global_admission_gate_revision != admission_gate.revision
                     or client.global_admission_gate_state != admission_gate.state):
@@ -2388,7 +2396,8 @@ class CoordinatorStore(CoordinatorObservability):
                     CrawlTask.status.in_(["leased", "running", "cancelling"]),
                 )
             ) or 0
-            count = min(count, max(0, client.max_concurrent_inputs - int(active_count)))
+            reserved = int(reserve_cli_slot and has_cli_assignment(session, client_id))
+            count = min(count, max(0, client.max_concurrent_inputs - int(active_count) - reserved))
             if count == 0:
                 return []
             breaker = fleet_breaker_snapshot(session)
@@ -2586,6 +2595,8 @@ class CoordinatorStore(CoordinatorObservability):
                 session.add(attempt)
                 self.record_task_trace(session, task, attempt, "task_retry" if ordinal > 1 else "task_leased", ordinal=ordinal)
                 self._refresh_job(session, task.job_id)
+                if task.job_id not in link_progress_by_job:
+                    link_progress_by_job[task.job_id] = self._link_progress(session, job)
                 leases.append({
                     "type": "assignment",
                     "taskId": task.id,
@@ -2597,6 +2608,7 @@ class CoordinatorStore(CoordinatorObservability):
                     "listingId": task.source_product_id if task.source_platform == "etsy" else None,
                     "asin": task.asin or "",
                     "requestId": task.id,
+                    "linkProgress": link_progress_by_job[task.job_id],
                     "taskAttempt": ordinal,
                     "url": task.canonical_url,
                     "channel": channel,
@@ -2946,7 +2958,10 @@ class CoordinatorStore(CoordinatorObservability):
                 )
             self._event(session, task.job_id, "task_completed", completion_event)
             self._refresh_job(session, task.job_id)
-            return self._save_receipt(session, receipt_id, task_id, payload, {"status": "accepted", "taskId": task.id})
+            response = {"status": "accepted", "taskId": task.id}
+            if job:
+                response["linkProgress"] = self._link_progress(session, job)
+            return self._save_receipt(session, receipt_id, task_id, payload, response)
 
     @staticmethod
     def _upsert_product_item(

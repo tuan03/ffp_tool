@@ -1,0 +1,111 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from engine.distributed import AGENT_VERSION
+from engine.distributed.machine_cli import load_preferences, save_preferences, resolve_binary, probe_transport
+from engine.distributed.seo_cli_runner import progress_request
+
+
+class MachineCliTests(unittest.TestCase):
+    def test_packaged_workflow_can_request_current_job_scoped_metadata(self):
+        from engine.distributed.seo_cli_gateway import JOB_TOOLS
+        from engine.distributed.seo_cli_runner import source_skill
+        for name in ("job_get_tag_context", "job_get_category_metafields"):
+            self.assertIn(name, source_skill())
+            self.assertIn(name, JOB_TOOLS)
+
+    def test_blank_paths_disable_ai_and_custom_paths_survive_reopen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            prefs = Path(folder) / "preferences.json"
+            self.assertEqual(load_preferences(prefs)["codex"]["path"], "")
+            binary = Path(folder) / "another install" / "codex.exe"
+            binary.parent.mkdir()
+            binary.touch()
+            selected = load_preferences(prefs)
+            selected["codex"].update(path=str(binary), model="test", effort="low")
+            save_preferences(prefs, selected)
+            self.assertEqual(load_preferences(prefs), selected)
+            self.assertEqual(resolve_binary("codex", str(binary.parent)), str(binary))
+            self.assertIsNone(resolve_binary("agy", ""))
+
+    def test_distinguishes_mcp_access_from_cli_login_errors(self):
+        from engine.distributed.cli_process import classify
+        self.assertEqual(classify("MCP initialize: HTTP 403 Forbidden"), "CLI_MCP_DENIED")
+        self.assertEqual(classify("HTTP 403 Cloudflare error 1010"), "CLI_EDGE_BLOCKED")
+        self.assertEqual(classify("sign in required"), "CLI_AUTH")
+
+    def test_progress_identifies_agent_and_probe_uses_no_job_or_ticket(self):
+        req = progress_request("https://test.invalid", "unit-ticket")
+        self.assertEqual(req.get_header("User-agent"), "FFP-Amazon-Crawler-Agent/" + AGENT_VERSION)
+        self.assertEqual(req.get_header("Authorization"), "Bearer unit-ticket")
+        requests = []
+        def respond(request):
+            requests.append(request)
+            from io import BytesIO
+            if request.full_url.endswith("/progress"):
+                return BytesIO(b'{"protocol":"ffp-cli-probe-v1"}')
+            return BytesIO(b'{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"ffp-cli-probe"}}}')
+        with patch("engine.distributed.machine_cli.credential_request", respond):
+            probe_transport("https://test.invalid")
+        self.assertEqual([r.full_url.rsplit("/", 1)[1] for r in requests], ["progress", "mcp"])
+        self.assertEqual(requests[0].get_header("User-agent"), req.get_header("User-agent"))
+        self.assertIsNone(requests[0].get_header("Authorization"))
+
+    def test_discovery_reserves_only_matching_available_machine(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from fastapi import HTTPException
+        from engine.distributed.asin_discovery import Discovery, Run
+        from engine.distributed.discovery_routes import DiscoveryRequest
+        from engine.distributed.cli_fleet import CliFleet
+        from engine.distributed.coordinator_models import ClientRecord, CrawlJob, CrawlTask
+        from engine.distributed.global_admission_gate import GlobalAdmissionGate
+        from engine.distributed.seo_cli_models import SeoCliBatch
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        for model in (ClientRecord, CrawlJob, CrawlTask, GlobalAdmissionGate, Run, SeoCliBatch):
+            model.__table__.create(engine)
+        sessions = sessionmaker(engine)
+        with sessions.begin() as db:
+            db.add(GlobalAdmissionGate(id="crawler", state="OPEN"))
+        fleet = CliFleet()
+        discovery = Discovery(sessions, None, fleet)
+        for name, runner in (("one", "codex"), ("two", "agy")):
+            with sessions.begin() as db:
+                db.add(ClientRecord(id=name, display_name=name, status="online"))
+            fleet.report(name, name, {"version": 1, "seoDefault": runner, "runners": {
+                runner: {"model": "fixture", "effort": "low", "discovery": "", "seo": ""}}}, 1, True)
+        request = DiscoveryRequest(keyword="winter rugs", target=10, runner="agy")
+        with patch("engine.distributed.asin_discovery.collections", return_value=[]):
+            with sessions.begin() as db:
+                db.add(CrawlTask(id="leased", job_id="fixture", ordinal=1, source="ASIN", canonical_url="fixture",
+                                 status="leased", assigned_client_id="two"))
+            with self.assertRaises(HTTPException):
+                discovery.start("store", request)
+            with sessions.begin() as db:
+                db.get(CrawlTask, "leased").status = "completed"
+            first = discovery.start("store", request)
+            with self.assertRaises(HTTPException):
+                discovery.start("store", request)
+        with sessions() as db:
+            self.assertEqual(db.get(Run, first).agent, "two")
+            self.assertEqual(db.get(Run, first).state["effort"], "low")
+
+    def test_dashboard_shows_confirmed_discovery_total_and_ends_same_row(self):
+        from engine.distributed.client_store import ClientStore
+        from engine.distributed.client_dashboard_state import DashboardState
+        with tempfile.TemporaryDirectory() as folder:
+            dashboard = DashboardState(ClientStore(Path(folder) / "agent.sqlite3"))
+            work = {"kind": "discovery", "id": "fixture", "store": "toy-store", "runner": "agy",
+                    "model": "fixture-model", "keyword": "winter rug", "page": 2, "matched": 3, "target": 10}
+            dashboard.cli_activity({**work, "status": "running"})
+            row = dashboard.snapshot()["tasks"][0]
+            self.assertEqual(row["store"], "toy-store")
+            self.assertIn("3/10", row["progressText"])
+            self.assertIn("trang 2", row["label"])
+            dashboard.cli_activity({**work, "status": "done", "matched": 10})
+            self.assertEqual(dashboard.snapshot()["tasks"], [])
+            self.assertEqual(len(dashboard.snapshot()["history"]), 1)
+            self.assertIn("10/10", dashboard.snapshot()["history"][0]["progressText"])

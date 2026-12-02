@@ -200,7 +200,7 @@ export class SeoWorkerRepository {
     });
   }
 
-  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; error?: string }> {
+  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; error?: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
       const row = (await sql.query(`SELECT j.status,j.payload FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
@@ -213,6 +213,7 @@ export class SeoWorkerRepository {
       return {
         jobId,
         status: String(row.status),
+        sourceIdentity: job.sourceIdentity,
         ...(job.error
           ? {
               error: validationError

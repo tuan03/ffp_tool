@@ -13,6 +13,9 @@ import tempfile
 import threading
 import time
 
+from .cli_process import agy_turn, classify, stop_process
+from .machine_cli import CliError, REASONS
+
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 _cached = (0, ({}, {}))
 EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,23}")
@@ -32,20 +35,29 @@ def executable(cli):
     return next((str(p) for p in candidates if p and Path(p).is_file()), None)
 
 
-def local_catalog():
+def local_catalog(binaries=None):
     global _cached
-    if time.monotonic() < _cached[0]:
+    if binaries is None and time.monotonic() < _cached[0]:
         return _cached[1]
     result = {}
     efforts = {}
     for cli in ("codex", "agy"):
-        binary = executable(cli)
+        binary = binaries.get(cli) if binaries is not None else executable(cli)
         if not binary:
             continue
         try:
             if cli == "codex":
                 cache = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
-                visible = [m for m in json.loads(cache.read_text("utf-8"))["models"]
+                try:
+                    entries = json.loads(cache.read_text("utf-8"))["models"]
+                except (OSError, ValueError, KeyError):
+                    from .machine_cli import command
+                    listing = command(binary, "debug", "models")
+                    if listing.returncode:
+                        continue
+                    response = json.loads(listing.stdout)
+                    entries = response.get("models", []) if isinstance(response, dict) else response
+                visible = [m for m in entries if isinstance(m, dict)
                            if m.get("visibility") == "list" and MODEL.fullmatch(m.get("slug", ""))]
                 values = [m["slug"] for m in visible]
                 efforts[cli] = {}
@@ -73,7 +85,8 @@ def local_catalog():
             result[cli] = list(dict.fromkeys(v for v in values if MODEL.fullmatch(v)))[:128]
         except (ValueError, OSError, KeyError, subprocess.SubprocessError):
             continue
-    _cached = (time.monotonic() + 90, (result, efforts))
+    if binaries is None:
+        _cached = (time.monotonic() + 90, (result, efforts))
     return result, efforts
 
 
@@ -146,12 +159,6 @@ def context_server(context):
 
 async def ask(work, rows=None, image_sheet=None):
     runner, model = work["runner"], work["model"]
-    models, capabilities = await asyncio.to_thread(local_catalog)
-    effort = work.get("effort")
-    if effort and effort not in capabilities.get(runner, {}).get(model, {}).get("levels", []):
-        raise ValueError("Mức suy luận đã chọn không còn khả dụng cho model này.")
-    if model not in models.get(runner, []):
-        raise ValueError("CLI hoặc model chưa sẵn sàng trên Windows Agent.")
     context = {k: work[k] for k in ("niche", "request", "collections", "keyword", "target")}
     context["searchIntent"] = work.get("seed") or " ".join(filter(None, (work["niche"], work["request"])))
     if rows is not None:
@@ -182,58 +189,39 @@ async def ask(work, rows=None, image_sheet=None):
               "Use no other tools. Return only valid JSON. " + instruction)
     with tempfile.TemporaryDirectory(prefix="ffp-discovery-") as directory, context_server(context) as (url, used):
         output = Path(directory) / "answer.json"
-        attachments = []
-        if image_sheet:
-            photo = Path(directory) / "products.jpg"
-            photo.write_bytes(image_sheet)
-            attachments = ["--image", str(photo)]
-        if runner == "codex":
-            args = ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", model,
-                    *attachments, *effort_arguments(runner, model, effort), "-c", "mcp_servers.ffp_discovery.url=" + json.dumps(url), "-o", str(output), prompt]
+        binary = work["_binary"]
+        if runner == "agy":
+            try:
+                response = await asyncio.wait_for(agy_turn(work, directory, Path(directory) / "thread", url,
+                    prompt, server_name="ffp_discovery", image=image_sheet), 240)
+            except CliError as error:
+                raise ValueError(REASONS.get(str(error), "AGY chưa hoàn tất phân tích.")) from error
+            except TimeoutError as error:
+                raise ValueError("AGY hết thời gian phân tích.") from error
         else:
-            # AGY keeps native MCP registrations in global settings. Use the same
-            # per-job MCP helper invocation as the Ads Spy runner instead.
-            if not shutil.which("node"):
-                raise ValueError("AGY cần Node.js trên máy Windows để gọi MCP.")
-            helper = Path(directory) / "ffp-tools.mjs"
-            helper.write_text("const url = " + json.dumps(url) + ";\n" + """
-const rpc = async (id, method, params) => {
-  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({jsonrpc:'2.0',id,method,params})});
-  if (!res.ok) throw Error('MCP connection failed');
-  return (await res.json()).result;
-};
-await rpc(1,'initialize',{protocolVersion:'2025-03-26',capabilities:{},clientInfo:{name:'ffp-agy',version:'1'}});
-const data = await rpc(2,'tools/call',{name:'discovery_context',arguments:{}});
-console.log(data.content[0].text);
-""", "utf-8")
-            settings = json.dumps({"permissions": {"allow": ["command(node ffp-tools.mjs)"]}})
-            prompt = prompt.replace("Call the discovery_context MCP tool once.",
-                                    "Run exactly the command node ffp-tools.mjs once to call discovery_context via MCP.")
+            attachments = []
             if image_sheet:
-                prompt = prompt.replace("Use no other tools.", "Use the local image viewer to inspect @products.jpg before deciding.")
-            args = ["--settings", settings, "--model", model, *effort_arguments(runner, model, effort), "--print", prompt]
-        proc = await asyncio.create_subprocess_exec(executable(runner), *args, cwd=directory,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), 240)
-        except asyncio.TimeoutError as error:
-            raise ValueError("CLI chưa hoàn tất trong 4 phút. Có thể đổi model rồi tiếp tục.") from error
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-        if proc.returncode:
-            # Never send raw CLI diagnostics (which may contain account data) to the UI.
-            diagnostic = (stderr + stdout).lower()
-            if any(marker in diagnostic for marker in (b"quota", b"resource_exhausted", b"rate limit")):
-                raise ValueError("CLI đã hết hạn mức. Hãy chọn CLI/model khác hoặc chờ hạn mức được cấp lại.")
-            if any(marker in diagnostic for marker in (b"unauthenticated", b"login required", b"not logged in")):
-                raise ValueError("CLI chưa đăng nhập trên Windows Agent.")
-        if proc.returncode or not used.is_set():
-            raise ValueError("CLI chưa đọc được MCP. Kiểm tra đăng nhập, model và quyền gọi discovery_context.")
-        response = output.read_text("utf-8") if runner == "codex" else stdout.decode("utf-8", "replace")
+                photo = Path(directory) / "products.jpg"
+                photo.write_bytes(image_sheet)
+                attachments = ["--image", str(photo)]
+            args = ["exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
+                    "-s", "read-only", "-m", model, *attachments, *effort_arguments(runner, model, work.get("effort")),
+                    "-c", "features.shell_tool=false", "-c", "mcp_servers.ffp_discovery.url=" + json.dumps(url),
+                    "-c", 'mcp_servers.ffp_discovery.default_tools_approval_mode="approve"', "-o", str(output), prompt]
+            proc = await asyncio.create_subprocess_exec(binary, *args, cwd=directory,
+                        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            try:
+                stdout, stderr = await asyncio.wait_for(proc.communicate(), 240)
+            except TimeoutError as error:
+                raise ValueError("Codex hết thời gian phân tích.") from error
+            finally:
+                await stop_process(proc)
+            if proc.returncode:
+                raise ValueError(REASONS[classify(stderr + stdout)])
+            response = output.read_text("utf-8")
+        if not used.is_set():
+            raise ValueError("CLI chưa đọc được dữ liệu qua MCP discovery_context.")
         response = response.strip().removeprefix("\x60\x60\x60json").removesuffix("\x60\x60\x60").strip()
         try:
             value = json.loads(response)

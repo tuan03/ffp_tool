@@ -59,12 +59,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
     return () => { controller.abort(); clearTimeout(timer); };
   }, [store, revision]);
   const machine = data?.machines.find(m => m.id === saved[0]) ?? data?.machines[0];
-  const runners = Object.keys(machine?.models ?? {}).filter(r => machine?.models[r]?.length);
-  const runner = runners.includes(saved[1]) ? saved[1] : runners[0] ?? "";
-  const models = machine?.models[runner] ?? [];
-  const model = models.includes(saved[2]) ? saved[2] : models[0] ?? "";
-  const spec = machine?.efforts[runner]?.[model];
-  const level = spec?.levels.includes(saved[3]) ? saved[3] : spec?.default ?? "";
+  const profile = machine?.profile;
   function save(values: string[]): void {
     setSaved(values);
     try { localStorage.setItem(key, JSON.stringify(values)); } catch { /* Preferences are optional. */ }
@@ -91,12 +86,13 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
     : !data ? "Đang tải danh sách máy…"
     : !machine ? "Chưa có máy CLI kết nối."
     : !machine.enabled ? "Bật quyền SEO cho máy để bắt đầu."
-    : !model ? "Máy chưa có model sẵn sàng."
+    : !profile ? "Cập nhật Windows Agent để cấu hình CLI trên máy."
+    : profile.reason ? describeCliReason(profile.reason)
     : occupiedStore ? `Máy ${machine.name} đang có lô SEO${occupiedStore === store ? "" : " tại store " + occupiedStore}. Bạn có thể chọn trước sản phẩm cho lô tiếp theo.`
     : "";
   function start(targets?: readonly CliTarget[]): void {
     if (blockedReason || (targets ? !targets.length : !mode)) return;
-    const args = { agent: machine?.id, runner, model, effort: level || null,
+    const args = { agent: machine?.id,
       ...(targets ? { mode: "selected", jobs: targets } : { mode, query: query.trim() }) };
     const signature = JSON.stringify(args);
     if (previousRequest.current.signature !== signature) previousRequest.current = { signature, id: crypto.randomUUID() };
@@ -109,12 +105,8 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
       <label>Máy xử lý<select className={field + " block"} value={machine?.id ?? ""} onChange={e => save([e.target.value])}>
         {!machine && <option value="">{data ? "Chưa có máy CLI kết nối" : "Đang tải máy…"}</option>}
         {data?.machines.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
-      {machine && <><label>CLI<select className={field + " block"} value={runner} onChange={e => save([machine.id, e.target.value])}>
-        {runners.map(r => <option key={r}>{r}</option>)}</select></label>
-        <label>Model<select className={field + " block"} value={model} onChange={e => save([machine.id, runner, e.target.value])}>
-          {models.map(m => <option key={m}>{m}</option>)}</select></label>
-        {spec && <label>Mức suy luận<select className={field + " block"} value={level} onChange={e => save([machine.id, runner, model, e.target.value])}>
-          {!spec.default && <option value="">Mặc định</option>}{spec.levels.map(l => <option key={l}>{l}</option>)}</select></label>}
+      {machine && <>{profile?.model && <span className="py-2 text-sm">{profile.runner.toUpperCase()} · {profile.model}
+        {profile.effort && " · " + profile.effort}</span>}
         <button type="button" className={secondary} disabled={busy || Boolean(occupiedStore)} onClick={() => void action(machine.granted ? "/revoke" : "/enable", {agent: machine.id})}>
           {machine.granted ? "Thu hồi quyền SEO" : "Bật SEO cho máy"}</button></>}
       <button type="button" className={selectionCount ? primary : secondary} disabled={Boolean(blockedReason) || !selectionCount || selected.length !== selectionCount}
@@ -125,11 +117,12 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
     </div>
     {selectionCount > selected.length && <p className="text-sm">Để chạy CLI, chỉ chọn các dòng dùng Codex MCP.</p>}
     {blockedReason && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">{blockedReason}</p>}
-    {!machine && data && <p className="text-sm">Mở Windows Agent 5.3.16 trở lên trên máy đã đăng nhập Codex hoặc AGY.</p>}
+    {!machine && data && <p className="text-sm">Mở Windows Agent 5.3.18 trở lên trên máy đã đăng nhập Codex hoặc AGY.</p>}
     {!selectionCount && query.trim() && mode && <p className="text-sm">Lô sẽ lấy sản phẩm khớp “{query.trim()}” trên mọi trang của store.</p>}
     {(error || loadError) && <p role="alert" className="text-sm text-red-700">{error || loadError}</p>}
     {visible.map(batch => <div key={batch.id} className="flex flex-wrap items-center gap-3 border-t pt-3 text-sm">
       <strong>{batch.pausing ? "Sẽ dừng sau sản phẩm này" : statuses[batch.status] ?? batch.status}</strong>
+      <span>{batch.agentName || data?.machines.find(m => m.id === batch.agent)?.name || batch.agent} · {batch.runner?.toUpperCase()} · {batch.model}{batch.effort && " · " + batch.effort}</span>
       <span>{batch.outcomes.filter(o => o.status === "delivered").length}/{batch.total} đã bàn giao</span>
       <span>{batch.outcomes.filter(o => o.status === "failed").length} lỗi · {batch.outcomes.filter(o => o.status === "skipped").length} bỏ qua</span>
       {batch.current && !["stopped","done"].includes(batch.status) && <span>Job {batch.current}</span>}

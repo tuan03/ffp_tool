@@ -328,10 +328,17 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     command_ledger = AgentCommandLedger(sessions)
     manager = ConnectionManager()
     discovery = Discovery(sessions, store)
-    seo_cli = SeoCli(sessions)
+    seo_cli = SeoCli(sessions, discovery.fleet)
     discovery_checks: set[asyncio.Task] = set()
+    async def notify_cli_activity(client_id, activity, run_id):
+        if client_id in discovery.fleet.machines:
+            frame = await asyncio.to_thread(activity, run_id)
+            if frame and frame["agent"] == client_id:
+                await manager.send_to_client(client_id, frame)
+
     async def check_discovery(run_id, client_id, lease):
         await asyncio.to_thread(discovery.verify, run_id, lease=lease)
+        await notify_cli_activity(client_id, discovery.activity, run_id)
         await manager.send_to_client(client_id, {"type": "work_available"})
 
     cache_maintenance_lock = asyncio.Lock()
@@ -2465,23 +2472,33 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     if not await asyncio.to_thread(command_ledger.admission_open, client_id,
                             reported_command_sequence, reported_applied_state):
                         return
-                if slots and (client_id in seo_cli.online or client_id in discovery.agents) and not discovery_lease:
+                can_discover = client_id in discovery.agents or client_id in discovery.fleet.machines
+                if slots and (client_id in seo_cli.online or can_discover) and not discovery_lease:
                     gate = await asyncio.to_thread(store.get_global_admission_gate)
                     if gate['state'] != 'STOPPED':
                         if client_id in seo_cli.online:
-                            seo_work = await asyncio.to_thread(seo_cli.claim, client_id)
+                            seo_work, changed_batch = await asyncio.to_thread(seo_cli.claim_and_report, client_id)
                             if seo_work:
                                 seo_assignment = seo_work["id"]
                                 await websocket.send_json(seo_work)
                                 return
-                        work = await asyncio.to_thread(discovery.claim, client_id) if client_id in discovery.agents else None
+                            if changed_batch:
+                                await notify_cli_activity(client_id, seo_cli.activity, changed_batch)
+                                await manager.send_to_client(client_id, {"type": "work_available"})
+                                return
+                        work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id)
+                                             if can_discover else (None, None))
                         if work:
                             discovery_lease = work['lease']
                             await websocket.send_json(work)
                             return
+                        if changed_run:
+                            await notify_cli_activity(client_id, discovery.activity, changed_run)
+                            await manager.send_to_client(client_id, {"type": "work_available"})
+                            return
                 if discovery_lease:
                     return
-                leases = await asyncio.to_thread(store.lease_tasks, client_id, slots)
+                leases = await asyncio.to_thread(store.lease_tasks, client_id, slots, client_id in discovery.fleet.machines)
                 await manager.reserve_tasks(client_id, len(leases))
                 for lease in leases:
                     await websocket.send_json(lease)
@@ -2503,6 +2520,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 if message_type == "seo_cli_result":
                     if seo_assignment and message.get("id") == seo_assignment:
                         await asyncio.to_thread(seo_cli.receive, client_id, message)
+                        await notify_cli_activity(client_id, seo_cli.activity, seo_assignment)
                         seo_assignment = None
                         await manager.send_to_client(client_id, {"type": "work_available"})
                     continue
@@ -2510,6 +2528,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     if discovery_lease and message.get("lease") == discovery_lease:
                         discovery_lease = None
                         lease = await asyncio.to_thread(discovery.receive, client_id, message)
+                        await notify_cli_activity(client_id, discovery.activity, message["id"])
                         if lease:
                             check = asyncio.create_task(check_discovery(message["id"], client_id, lease))
                             discovery_checks.add(check)
@@ -2518,6 +2537,17 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                             await manager.send_to_client(client_id, {"type": "work_available"})
                     continue
                 if message_type == "heartbeat":
+                    available = max(0, int(message.get("availableSlots") or 0))
+                    accepting = (is_cache_ready and message.get("status") in ("busy", "online") and
+                                 message.get("appliedExecutionState") == "RUNNING" and not message.get("cliOccupied"))
+                    report = message.get("machineCli")
+                    if isinstance(report, dict) and not (message.get("capabilities") or {}).get("amazon"):
+                        runners = report.get("runners")
+                        if isinstance(runners, dict):
+                            report = {**report, "runners": {k: {**v, "discovery": "CLI_DISCOVERY_DISABLED"}
+                                for k, v in runners.items() if isinstance(v, dict)}}
+                    discovery.fleet.report(client_id, str(hello.get("displayName") or client_id)[:200],
+                        report, available, accepting)
                     if (message.get("capabilities") or {}).get("amazon") and message.get("discoveryModels") and message.get("discoveryRelevance") is True:
                         discovery.register_models(client_id, message["discoveryModels"], message.get("discoveryEfforts"))
                         discovery.agent_names[client_id] = str(hello.get("displayName") or client_id)[:200]
@@ -2681,6 +2711,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         finally:
             if client_id:
                 if await manager.remove(client_id, websocket):
+                    discovery.fleet.machines.pop(client_id, None)
                     discovery.agents.pop(client_id, None)
                     discovery.agent_names.pop(client_id, None)
                     discovery.efforts.pop(client_id, None)
