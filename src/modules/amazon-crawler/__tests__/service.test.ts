@@ -737,6 +737,7 @@ test("job controller lists, cancels, replaces, archives and deletes coordinator 
       if (url.endsWith("/replace")) {
         return jsonResponse({ replacementJob: snapshot("job-2") }, 202);
       }
+      if (url.includes("/crawl-tasks/")) return jsonResponse({ taskId: "task/1", jobId: "job-1", status: "completed", state: "finished" });
       if (url.endsWith("/cancel")) return jsonResponse(snapshot("job-1", "cancelling"), 202);
       if (url.includes("?limit=")) return jsonResponse([snapshot("job-1")]);
       return jsonResponse(snapshot("job-1"));
@@ -748,7 +749,7 @@ test("job controller lists, cancels, replaces, archives and deletes coordinator 
   assert.equal((await jobs.list())[0]?.seoQueueHandoff?.totalDetected, 20);
   assert.equal((await jobs.list())[0]?.seoQueueHandoff?.workerStatus, "unavailable");
   assert.equal((await jobs.cancel("job-1")).status, "cancelling");
-  await jobs.cancelTask("task/1");
+  assert.equal((await jobs.cancelTask("task/1")).state, "finished");
   assert.equal(requests.at(-1)?.url, "http://coordinator.test/api/v1/crawl-tasks/task%2F1/cancel");
   assert.equal(requests.at(-1)?.method, "POST");
   assert.equal((await jobs.replace("job-1", input)).jobId, "job-2");

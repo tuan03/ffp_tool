@@ -6,6 +6,23 @@ export interface CrawlStatus {
   readonly tone: "working" | "success" | "warning" | "error" | "idle";
 }
 
+export function summarizeInputStops(progress?: AmazonCrawlerProgress | null): { stopped: number; title: string | null } {
+  const stops = progress?.taskControls?.filter(task => task.state !== "running") ?? [];
+  const stopped = stops.filter(task => task.state === "stopped").length;
+  let title = null;
+  if (progress && stops.length > 0) {
+    if (stops.length === progress.total) {
+      if (stops.some(task => task.state === "awaiting_agent")) title = "Chờ agent xác nhận dừng";
+      else if (stops.some(task => task.state === "requested")) title = "Đã gửi yêu cầu dừng";
+      else if (stops.some(task => task.state === "received")) title = "Agent đã nhận lệnh dừng";
+      else title = "Đã dừng cào";
+    } else if (progress.completed >= progress.total) {
+      title = stopped < stops.length ? "Lô đã kết thúc · Chờ agent xác nhận dừng" : `Lô đã kết thúc · Đã dừng ${stopped}/${progress.total} link`;
+    }
+  }
+  return { stopped, title };
+}
+
 export function resolveCrawlStatus(input: {
   readonly sourcePlatform?: "amazon" | "etsy";
   readonly isChecking: boolean;
@@ -23,7 +40,9 @@ export function resolveCrawlStatus(input: {
   const sourceIdLabel = input.sourcePlatform === "etsy" ? "listing Etsy" : "ASIN";
   const summary = input.summary;
   const batch = input.progress?.batch;
+  const stops = summarizeInputStops(input.progress);
   const counts = [batch && input.progress ? `Đã xử lý ${input.progress.completed}/${input.progress.total} link` : null,
+    stops.stopped ? `${stops.stopped} link đã dừng` : null,
     batch ? `${batch.skippedShopify} link đã có Shopify · ${batch.skippedPipeline} link đang trong Queue/Review · ${batch.covered} link lấy qua link khác` : null,
     batch?.attention ? `${batch.attention} link cần kiểm tra` : null,
     batch?.unavailable ? `${batch.unavailable} link có ASIN không khả dụng (đã bỏ qua)` : null,
@@ -40,6 +59,7 @@ export function resolveCrawlStatus(input: {
   if (input.isStale) return { title: "Chưa xác minh được trạng thái mới", detail: "Đang kết nối lại; số liệu hiện tại là lần xác nhận gần nhất. Không có nghĩa phiên đã thất bại.", tone: "warning" };
   if (input.cancelled) return { title: "Phiên đã hủy", detail: counts || "Dữ liệu server đã nhận được giữ nguyên.", tone: "warning" };
   if (input.cancelling) return { title: "Đang hủy phiên an toàn", detail: counts || "Đang chờ server xác nhận dừng; không đóng Agent lúc này.", tone: "warning" };
+  if (stops.title) return { title: stops.title, detail: counts, tone: "warning" };
   if (input.executionState === "paused" || input.executionState === "pausing") return { title: input.executionState === "paused" ? `Tạm dừng nhận ${sourceIdLabel} mới` : "Đang tạm dừng an toàn", detail: counts || "Task đang chạy được xử lý theo trạng thái server.", tone: "warning" };
   if (summary.pending > 0 && summary.workerStatus === "unavailable") return {
     title: "Tiến trình bàn giao SEO đang gián đoạn",

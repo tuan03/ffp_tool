@@ -1407,7 +1407,7 @@ class CoordinatorStore(CoordinatorObservability):
         if control is not None and control.state == "pausing":
             active_tasks = int(session.scalar(select(func.count(CrawlTask.id)).where(
                 CrawlTask.job_id == job_id,
-                CrawlTask.status.in_(("leased", "running")),
+                CrawlTask.status.in_(("leased", "running", "cancelling")),
             )) or 0)
             if active_tasks == 0:
                 control.state = "paused"
@@ -1504,9 +1504,9 @@ class CoordinatorStore(CoordinatorObservability):
                         product_statuses.get(status, 0)
                         for status in {"failed", "reconciliation_required", "cancelled", "rejected"}
                     )
-                    job.status = "partial" if statuses.get("failed", 0) or statuses.get("dead_letter", 0) or statuses.get("dead_letter_deleted", 0) or job.rejected_inputs or product_failed else "completed"
+                    job.status = "partial" if any(statuses[key] for key in ("failed", "dead_letter", "dead_letter_deleted", "cancelled")) or job.rejected_inputs or product_failed else "completed"
                     job.completed_at = utc_now()
-        elif statuses.get("leased", 0) or statuses.get("running", 0) or statuses.get("completed", 0):
+        elif any(statuses[key] for key in ("leased", "running", "cancelling", "completed")):
             job.status = "running"
             job.started_at = job.started_at or utc_now()
         else:
@@ -2067,9 +2067,10 @@ class CoordinatorStore(CoordinatorObservability):
         telemetry: Any = None,
         capabilities: Any = None,
         executing_task_ids: set[str] | None = None,
-    ) -> list[str]:
+    ) -> list[dict[str, str]]:
         now = utc_now()
         cancelled_job_ids: set[str] = set()
+        task_commands = []
         active_leases = {
             (str(active.get("taskId") or ""), str(active.get("leaseId") or ""))
             for active in running
@@ -2111,7 +2112,11 @@ class CoordinatorStore(CoordinatorObservability):
                     and task.lease_id == lease_id
                     and task.assigned_client_id == client_id
                 ):
-                    cancelled_job_ids.add(task.job_id)
+                    job = session.get(CrawlJob, task.job_id)
+                    if job and job.status in {"cancelling", "cancelled"}:
+                        cancelled_job_ids.add(task.job_id)
+                    else:
+                        task_commands.append({"type": "cancel_task", "taskId": task_id, "leaseId": lease_id})
             released_job_ids: set[str] = set()
             unconfirmed_attempts = session.execute(
                 select(TaskAttempt, CrawlTask.job_id)
@@ -2123,7 +2128,7 @@ class CoordinatorStore(CoordinatorObservability):
                 )
             ).all()
             for attempt, job_id in unconfirmed_attempts:
-                if (attempt.task_id, attempt.lease_id) in active_leases:
+                if (attempt.task_id, attempt.lease_id) in active_leases or (executing_task_ids and attempt.task_id in executing_task_ids):
                     continue
                 attempt.status = "cancelled"
                 attempt.finished_at = attempt.finished_at or now
@@ -2134,7 +2139,23 @@ class CoordinatorStore(CoordinatorObservability):
                 })
             for job_id in released_job_ids:
                 self._refresh_job(session, job_id)
-        return sorted(cancelled_job_ids)
+        return [{"type": "cancel", "jobId": job_id} for job_id in sorted(cancelled_job_ids)] + task_commands
+
+    @staticmethod
+    def _close_cancelled_lease(session, task: CrawlTask, now: datetime) -> None:
+        task.status = "cancelled"
+        task.completed_at = now
+        task.lease_expires_at = None
+        attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id)) if task.lease_id else None
+        if attempt is None:
+            return
+        job = session.get(CrawlJob, task.job_id)
+        if job and job.status not in {"cancelling", "cancelled"}:
+            # Losing the lease fences uploads but does not prove the browser stopped.
+            attempt.status = "cancelled_received_unconfirmed" if attempt.status == "cancelling_received" else "cancelled_unconfirmed"
+        else:
+            attempt.status = "cancelled"
+            attempt.finished_at = now
 
     def mark_client_disconnected(self, client_id: str) -> None:
         with self.sessions.begin() as session:
@@ -2158,15 +2179,8 @@ class CoordinatorStore(CoordinatorObservability):
                 CrawlTask.assigned_client_id == client_id,
                 CrawlTask.status == "cancelling",
             )):
-                task.status = "cancelled"
-                task.completed_at = now
-                task.lease_expires_at = None
                 job_ids.add(task.job_id)
-                if task.lease_id:
-                    attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id))
-                    if attempt is not None:
-                        attempt.status = "cancelled"
-                        attempt.finished_at = now
+                self._close_cancelled_lease(session, task, now)
             for job_id in job_ids:
                 self._refresh_job(session, job_id)
 
@@ -4883,15 +4897,8 @@ class CoordinatorStore(CoordinatorObservability):
             for task in tasks:
                 old_lease = task.lease_id
                 if task.status == "cancelling":
-                    task.status = "cancelled"
-                    task.completed_at = now
-                    task.lease_expires_at = None
                     job_ids.add(task.job_id)
-                    if old_lease:
-                        attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == old_lease))
-                        if attempt:
-                            attempt.status = "cancelled"
-                            attempt.finished_at = now
+                    self._close_cancelled_lease(session, task, now)
                     continue
                 # Repair tasks reopened by a delayed progress message from an
                 # older coordinator version. Never requeue work whose result is
@@ -5136,38 +5143,30 @@ class CoordinatorStore(CoordinatorObservability):
             job = session.get(CrawlJob, task.job_id)
             if job is None:
                 return None
-            if task.status in TERMINAL_TASK_STATUSES:
-                return {"taskId": task.id, "jobId": task.job_id, "status": task.status,
-                        "clientId": task.assigned_client_id, "leaseId": task.lease_id}
-            owner_is_connected = (
-                task.status in {"leased", "running", "cancelling"}
-                and bool(task.lease_id)
-                and task.assigned_client_id is not None
-                and (connected_client_ids is None or task.assigned_client_id in connected_client_ids)
-            )
-            if owner_is_connected:
-                task.status = "cancelling"
-                attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id))
-                if attempt is not None and attempt.status not in {"cancelled", "completed"}:
-                    attempt.status = "cancelling"
-                status = "cancelling"
-            else:
-                task.status = "cancelled"
-                task.completed_at = now
-                task.lease_expires_at = None
-                attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id)) if task.lease_id else None
-                if attempt is not None:
-                    attempt.status = "cancelled"
-                    attempt.finished_at = now
-                status = "cancelled"
-            self._event(session, task.job_id, "task_cancel_requested", {
-                "taskId": task.id,
-                "clientId": task.assigned_client_id,
-                "status": status,
-            })
-            self._refresh_job(session, task.job_id)
-            return {"taskId": task.id, "jobId": task.job_id, "status": status,
+            attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id)) if task.lease_id else None
+            if task.status not in TERMINAL_TASK_STATUSES and task.status != "cancelling":
+                if (task.status in {"leased", "running"} and task.lease_id and task.assigned_client_id
+                        and (connected_client_ids is None or task.assigned_client_id in connected_client_ids)):
+                    task.status = "cancelling"
+                    if attempt is not None:
+                        attempt.status = "cancelling"
+                else:
+                    self._close_cancelled_lease(session, task, now)
+                self._event(session, task.job_id, "task_cancel_requested", {
+                    "taskId": task.id, "clientId": task.assigned_client_id, "status": task.status,
+                })
+                self._refresh_job(session, task.job_id)
+            return {"taskId": task.id, "jobId": task.job_id, "status": task.status,
+                    "state": self._task_control_state(task.status, attempt.status if attempt else None),
                     "clientId": task.assigned_client_id, "leaseId": task.lease_id}
+
+    @staticmethod
+    def _task_control_state(task_status: str, attempt_status: str | None) -> str:
+        if task_status == "cancelled":
+            return "awaiting_agent" if attempt_status in CANCELLATION_UNCONFIRMED_ATTEMPT_STATUSES else "stopped"
+        if task_status == "cancelling":
+            return "received" if attempt_status == "cancelling_received" else "requested"
+        return "running" if task_status in {"running", "leased"} else "finished"
 
     def cancel_pending_tasks(self, client_id: str, task_ids: list[str],
                              executing_task_ids: set[str] | None = None) -> list[dict[str, Any]] | None:
@@ -5315,7 +5314,7 @@ class CoordinatorStore(CoordinatorObservability):
             if task is None:
                 return {"status": "discarded"}
             if (
-                task.status != "cancelling"
+                task.status not in {"cancelling", "cancelled"}
                 or task.assigned_client_id != client_id
                 or task.lease_id != lease_id
             ):
@@ -5323,8 +5322,8 @@ class CoordinatorStore(CoordinatorObservability):
             attempt = session.scalar(select(TaskAttempt).where(
                 TaskAttempt.task_id == task_id, TaskAttempt.client_id == client_id, TaskAttempt.lease_id == lease_id,
             ))
-            if attempt is not None and attempt.status == "cancelling":
-                attempt.status = "cancelling_received"
+            if attempt is not None and attempt.status in {"cancelling", "cancelled_unconfirmed"}:
+                attempt.status = "cancelling_received" if task.status == "cancelling" else "cancelled_received_unconfirmed"
                 self._event(session, task.job_id, "task_cancel_received", {
                     "taskId": task.id,
                     "clientId": client_id,
@@ -5368,6 +5367,12 @@ class CoordinatorStore(CoordinatorObservability):
                 if task is None or job is None:
                     discard.append(task_id)
                     continue
+                if (task.status == "cancelled" and job.status not in {"cancelling", "cancelled"}
+                        and task.assigned_client_id == client_id and task.lease_id == lease_id):
+                    attempt_status = session.scalar(select(TaskAttempt.status).where(TaskAttempt.lease_id == lease_id))
+                    if attempt_status in CANCELLATION_UNCONFIRMED_ATTEMPT_STATUSES:
+                        cancel_tasks.append(task_id)
+                        continue
                 if job.status in {"cancelling", "cancelled"} or task.status == "cancelled":
                     discard.append(task_id)
                     if job.status in {"cancelling", "cancelled"}:
@@ -5790,7 +5795,28 @@ class CoordinatorStore(CoordinatorObservability):
             return {"id": job.id, "settings": job.settings}
 
     @staticmethod
-    def _job_summary(session, job: CrawlJob, *, include_batch_inputs: bool = True) -> dict[str, Any]:
+    def _task_controls(session, job_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        controls: dict[str, list[dict[str, Any]]] = {}
+        if not job_ids:
+            return controls
+        rows = session.execute(select(
+            CrawlTask.job_id, CrawlTask.id, CrawlTask.asin, CrawlTask.source_product_id, CrawlTask.status,
+            ClientRecord.display_name, TaskAttempt.status.label("attempt_status"),
+        ).select_from(CrawlTask)
+            .outerjoin(ClientRecord, ClientRecord.id == CrawlTask.assigned_client_id)
+            .outerjoin(TaskAttempt, (TaskAttempt.task_id == CrawlTask.id) & (TaskAttempt.lease_id == CrawlTask.lease_id))
+            .where(CrawlTask.job_id.in_(job_ids), CrawlTask.status.in_(("leased", "running", "cancelling", "cancelled")))
+            .order_by(CrawlTask.job_id, CrawlTask.ordinal))
+        for row in rows:
+            controls.setdefault(row.job_id, []).append({
+                "taskId": row.id, "asin": row.asin or row.source_product_id or "",
+                "agentName": row.display_name, "state": CoordinatorStore._task_control_state(row.status, row.attempt_status),
+            })
+        return controls
+
+    @staticmethod
+    def _job_summary(session, job: CrawlJob, *, include_batch_inputs: bool = True,
+                     task_controls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         task_counts = dict(session.execute(
             select(CrawlTask.status, func.count(CrawlTask.id))
             .where(CrawlTask.job_id == job.id).group_by(CrawlTask.status)
@@ -5925,6 +5951,7 @@ class CoordinatorStore(CoordinatorObservability):
             "progress": {
                 "phase": phase, "completed": completed, "total": job.accepted_inputs,
                 "message": message[:240],
+                "taskControls": task_controls if task_controls is not None else CoordinatorStore._task_controls(session, [job.id]).get(job.id, []),
                 **batch_progress,
             },
             "taskCounts": task_counts, "productCounts": product_counts,
@@ -5940,13 +5967,14 @@ class CoordinatorStore(CoordinatorObservability):
                 CrawlJob.archived_at.is_(None),
             ).order_by(CrawlJob.created_at.desc()).limit(max(1, min(limit, 500)))).all()
             snapshots = []
+            controls = self._task_controls(session, [job.id for job in jobs if job.status not in {"cancelling", "cancelled"}])
             for job in jobs:
                 if job.status in {"running", "review_pending"}:
                     self._refresh_job(session, job.id)
                 if job.status == "cancelling":
                     snapshots.append(self._job_snapshot(session, job, include_task_details=False))
                     continue
-                snapshot = self._job_summary(session, job, include_batch_inputs=False)
+                snapshot = self._job_summary(session, job, include_batch_inputs=False, task_controls=controls.get(job.id, []))
                 snapshot["settings"] = job.settings
                 snapshot["inputs"] = session.scalars(
                     select(CrawlTask.source).where(CrawlTask.job_id == job.id).order_by(CrawlTask.ordinal)
@@ -6419,6 +6447,7 @@ class CoordinatorStore(CoordinatorObservability):
             "total": job.accepted_inputs,
             "message": progress_message,
             "items": progress_items,
+            "taskControls": CoordinatorStore._task_controls(session, [job.id]).get(job.id, []) if include_task_details else [],
             "productCounts": product_counts,
             "seoQueueHandoff": handoff,
         }

@@ -6,6 +6,20 @@ import { resolveCrawlStatus } from "../ui/crawl-status";
 import { CrawlStatusNotice } from "../ui/components/CrawlStatusNotice";
 
 const base = { isRunning: false, isChecking: false, isStale: false, blockers: [], errors: [], summary: { totalProducts: 18, handedOver: 10, pending: 8, notHandedOver: 0 } };
+test("a stopped input reports agent confirmation independently of SEO handoff and sibling progress", () => {
+  const task = { taskId: "task-1", asin: "B0FR4MSS2H", agentName: "Station A", state: "stopped" as const };
+  const progress = { completed: 1, total: 1, phase: "export" as const, message: "", taskControls: [task] };
+  const done = resolveCrawlStatus({ ...base, progress });
+  assert.match(done.title, /Đã dừng/);
+  assert.match(done.detail, /10\/18 sản phẩm/);
+  assert.equal(done.tone, "warning");
+  const waiting = resolveCrawlStatus({ ...base,
+    progress: { ...progress, taskControls: [{ ...task, state: "awaiting_agent" }] } });
+  assert.match(waiting.title, /Chờ agent xác nhận/);
+  const ongoing = resolveCrawlStatus({ ...base, isRunning: true, progress: { ...progress, total: 2 } });
+  assert.equal(ongoing.tone, "working");
+  assert.match(ongoing.detail, /1 link đã dừng/);
+});
 test("captcha skip ends the spinner without claiming that a product is missing", () => {
   const status = resolveCrawlStatus({ ...base,
     progress: { completed: 1, total: 1, phase: "export", message: "",

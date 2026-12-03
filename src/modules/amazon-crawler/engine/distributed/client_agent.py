@@ -436,6 +436,23 @@ class DistributedCrawlerAgent:
             threading.Thread(target=crawler.browser_pool.close, name=f"cancel-task-{task_id[:8]}", daemon=True).start()
         return True
 
+    async def _handle_task_stop(self, task_id: str, lease_id: str) -> None:
+        assignment = self.active.get(task_id) or self.store.assignment(task_id)
+        if not assignment or assignment.get("leaseId") != lease_id:
+            return
+        self._cancel_task(task_id, lease_id)
+        await self.outbound_queue.put({"type": "cancel_received", "taskId": task_id, "leaseId": lease_id})
+        if task_id in self.executing_task_ids:
+            # The worker sends the final acknowledgement after its browser exits.
+            return
+        self._approved_attempts.discard((task_id, lease_id))
+        self.store.discard_task(task_id)
+        self.active.pop(task_id, None)
+        self._dashboard_update("finish", assignment, "cancelled")
+        self._dashboard_update("delivery", task_id, lease_id, "cancelled")
+        await self.outbound_queue.put({"type": "cancel_ack", "taskId": task_id, "leaseId": lease_id})
+        self._publish_status()
+
     def set_paused(self, is_paused: bool) -> None:
         self._locally_paused = is_paused
         self.store.set_paused(is_paused)
@@ -665,15 +682,8 @@ class DistributedCrawlerAgent:
                 asyncio.create_task(self._complete_stop_cleanup(job_id, cleanup_generation))
         for task_id in cancel_task_ids:
             assignment = self.active.get(task_id) or self.store.assignment(task_id)
-            if assignment is None:
-                continue
-            lease_id = str(assignment["leaseId"])
-            self._cancel_task(task_id, lease_id)
-            await self.outbound_queue.put({"type": "cancel_received", "taskId": task_id, "leaseId": lease_id})
-            if task_id not in self.executing_task_ids:
-                self.store.discard_task(task_id)
-                self.active.pop(task_id, None)
-                await self.outbound_queue.put({"type": "cancel_ack", "taskId": task_id, "leaseId": lease_id})
+            if assignment:
+                await self._handle_task_stop(task_id, str(assignment["leaseId"]))
         for task_id in discard_ids:
             assignment = self.active.get(task_id) or self.store.assignment(task_id)
             if assignment is not None:
@@ -1326,17 +1336,7 @@ class DistributedCrawlerAgent:
                     self._pending_stop_cleanups[job_id] = generation
                     asyncio.create_task(self._complete_stop_cleanup(job_id, generation))
             elif message_type == "cancel_task":
-                task_id = str(payload.get("taskId") or "")
-                lease_id = str(payload.get("leaseId") or "")
-                assignment = self.active.get(task_id)
-                if assignment is None or str(assignment.get("leaseId") or "") != lease_id:
-                    continue
-                self._cancel_task(task_id, lease_id)
-                await self.outbound_queue.put({
-                    "type": "cancel_received",
-                    "taskId": task_id,
-                    "leaseId": lease_id,
-                })
+                await self._handle_task_stop(str(payload.get("taskId") or ""), str(payload.get("leaseId") or ""))
             elif message_type == "pause":
                 self.set_paused(bool(payload.get("paused", True)))
             elif message_type == "clear_cache":

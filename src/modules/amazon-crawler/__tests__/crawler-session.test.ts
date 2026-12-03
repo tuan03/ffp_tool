@@ -63,6 +63,23 @@ test("completion toast uses server handoff counts instead of the empty result ca
   } finally { unsubscribe(); clearCrawlerSession(); }
 });
 
+test("a stopped single input uses a stop notification and keeps acknowledged SEO counts", async () => {
+  clearCrawlerSession();
+  const notifications: AppNotification[] = [];
+  const unsubscribe = subscribeToNotifications(notification => notifications.push(notification));
+  try {
+    await startCrawlerJob({ urls: ["B0MOCK0001"], runAmazonCrawler: async options => {
+      options.onProgress?.({ completed: 1, total: 1, phase: "export", message: "",
+        taskControls: [{ taskId: "task", asin: "B0MOCK0001", agentName: "Agent", state: "stopped" }] });
+      return { ...amazonCrawlerMockOutput, status: "partial", products: [],
+        seoQueueHandoff: { totalProducts: 2, handedOver: 2, pending: 0, notHandedOver: 0 } };
+    } });
+    assert.equal(notifications.at(-1)?.title, "Đã dừng cào");
+    assert.equal(notifications.at(-1)?.type, "warning");
+    assert.match(notifications.at(-1)?.message ?? "", /2\/2/);
+  } finally { unsubscribe(); clearCrawlerSession(); }
+});
+
 test("partial handoff completion uses a warning rather than an all-success toast", async () => {
   clearCrawlerSession();
   const notifications: AppNotification[] = [];

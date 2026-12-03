@@ -1152,6 +1152,30 @@ class ClientAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(debug_events[-1]["event"], "stop_signal_applied")
             self.assertTrue(debug_events[-1]["hasRunningCrawler"])
 
+    async def test_task_stop_acknowledges_a_pending_lease_even_when_agent_is_paused(self) -> None:
+        async def stop_messages():
+            for lease_id in ("stale-lease", "lease-1"):
+                yield json.dumps({"type": "cancel_task", "taskId": "task-1", "leaseId": lease_id})
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = AgentConfig(server_url="http://127.0.0.1:9999", display_name="test-agent",
+                                 max_concurrent_inputs=2, limits=AgentLimits(), data_directory=Path(directory))
+            agent = DistributedCrawlerAgent(project_root=Path(directory), config=config)
+            agent.set_paused(True)
+            for task_id, lease_id in (("task-1", "lease-1"), ("task-2", "lease-2")):
+                assignment = {"taskId": task_id, "leaseId": lease_id, "jobId": "job-1", "settingsFingerprint": "sig"}
+                agent.store.save_assignment(assignment)
+                agent.active[task_id] = assignment
+                agent._approved_attempts.add((task_id, lease_id))
+            await agent._receiver(stop_messages())
+            commands = [agent.outbound_queue.get_nowait() for _ in range(agent.outbound_queue.qsize())]
+            self.assertEqual([msg for msg in commands if msg["type"].startswith("cancel")], [
+                {"type": "cancel_received", "taskId": "task-1", "leaseId": "lease-1"},
+                {"type": "cancel_ack", "taskId": "task-1", "leaseId": "lease-1"}])
+            self.assertIsNone(agent.store.assignment("task-1"))
+            self.assertEqual(set(agent.active), {"task-2"})
+            self.assertEqual(agent._approved_attempts, {("task-2", "lease-2")})
+
     async def test_cancel_message_immediately_acknowledges_receipt_for_active_task(self) -> None:
         class FakeWebSocket:
             def __init__(self) -> None:
@@ -2260,12 +2284,12 @@ class CoordinatorStoreTests(unittest.TestCase):
         lease = self.store.lease_tasks("client-a", 1)[0]
         self.store.cancel_job(str(job["id"]))
 
-        cancelled_job_ids = self.store.heartbeat("client-a", [{
+        commands = self.store.heartbeat("client-a", [{
             "taskId": lease["taskId"],
             "leaseId": lease["leaseId"],
         }], "busy")
 
-        self.assertEqual(cancelled_job_ids, [job["id"]])
+        self.assertEqual(commands, [{"type": "cancel", "jobId": job["id"]}])
 
     def test_cancel_waits_for_agent_ack_and_rejects_late_result(self) -> None:
         job = self.store.create_job({"urls": ["B0FR4MSS2H"]})
@@ -2327,6 +2351,50 @@ class CoordinatorStoreTests(unittest.TestCase):
         self.assertEqual(self.store.acknowledge_task_cancel("client-a", {
             "taskId": first["taskId"], "leaseId": first["leaseId"],
         })["status"], "cancelled")
+
+    def test_single_stop_tracks_real_ack_and_preserves_streamed_products_and_siblings(self) -> None:
+        job = self.store.create_job({"urls": ["B0FR4MSS2H", "B0FR4MSS3H"]})
+        self.store.register_client({**client_hello(slots=2), "displayName": "Station A"})
+        first, sibling = self.store.lease_tasks("client-a", 2)
+        task_id = first["taskId"]
+        product = {"id": "already-received", "sourceKey": "amazon:B0FR4MSS2H:color:test", "title": "Test product"}
+        envelope = {"jobId": job["id"], "taskId": task_id, "leaseId": first["leaseId"],
+                    "clientId": "client-a", "product": product}
+        self.assertEqual(self.store.accept_product(task_id, "client-a", first["leaseId"],
+            product["sourceKey"], payload_checksum(envelope), envelope)["status"], "accepted")
+
+        def target_control():
+            return next(row for row in self.store.list_jobs()[0]["progress"]["taskControls"] if row["taskId"] == task_id)
+
+        self.assertEqual(target_control(), {"taskId": task_id, "asin": "B0FR4MSS2H", "agentName": "Station A", "state": "running"})
+        self.assertEqual(self.store.cancel_task(task_id, {"client-a"})["state"], "requested")
+        commands = self.store.heartbeat("client-a", [first, sibling], "busy")
+        self.assertEqual(commands, [{"type": "cancel_task", "taskId": task_id, "leaseId": first["leaseId"]}])
+        self.store.acknowledge_task_cancel_received("client-a", first)
+        self.assertEqual(self.store.cancel_task(task_id, {"client-a"})["state"], "received")
+        self.assertEqual(target_control()["state"], "received")
+        self.store.acknowledge_task_cancel("other-client", first)
+        self.assertEqual(target_control()["state"], "received")
+        self.store.acknowledge_task_cancel("client-a", first)
+        self.assertEqual(target_control()["state"], "stopped")
+        self.assertEqual(self.store.get_job(job["id"])["taskCounts"], {"running": 1, "cancelled": 1})
+        with self.sessions() as session:
+            self.assertEqual(session.scalar(select(CrawlProductItem).where(
+                CrawlProductItem.job_id == job["id"])).status, "received")
+
+    def test_single_offline_stop_waits_for_the_owner_and_finishes_as_partial(self) -> None:
+        job = self.store.create_job({"urls": ["B0FR4MSS2H"]})
+        self.store.register_client(client_hello(slots=1))
+        lease = self.store.lease_tasks("client-a", 1)[0]
+        self.assertEqual(self.store.cancel_task(lease["taskId"], set())["state"], "awaiting_agent")
+        self.assertEqual(self.store.reconcile_tasks("client-a", [lease])["cancelTaskIds"], [lease["taskId"]])
+        self.store.heartbeat("client-b", [])
+        self.assertEqual(self.store.list_jobs()[0]["progress"]["taskControls"][0]["state"], "awaiting_agent")
+        self.store.heartbeat("client-a", [])
+        summary = self.store.list_jobs()[0]
+        self.assertEqual(summary["progress"]["taskControls"][0]["state"], "stopped")
+        self.assertEqual(summary["status"], "partial")
+        self.assertEqual(self.store.get_job(job["id"])["progress"]["taskControls"], summary["progress"]["taskControls"])
 
     def test_pending_purge_fences_only_owned_leased_tasks_atomically(self) -> None:
         self.store.create_job({"urls": ["B0FR4MSS2H", "B0FR4MSS3H"]})

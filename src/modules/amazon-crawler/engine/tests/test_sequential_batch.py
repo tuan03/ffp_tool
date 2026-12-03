@@ -75,6 +75,17 @@ class SequentialBatchTests(unittest.TestCase):
         self.assertEqual(job["progress"]["batch"]["skippedPipeline"], 1)
         self.assertEqual(self.store.lease_tasks("client-a", 8)[0]["asin"], "B0CHILD003")
 
+    def test_stopping_current_input_continues_with_next_link_on_another_machine(self):
+        job = self.create()
+        first = self.store.lease_tasks("client-a", 8)[0]
+        self.store.cancel_task(first["taskId"], {"client-a", "client-b"})
+        self.assertEqual(self.store.lease_tasks("client-b", 8), [])
+        self.store.acknowledge_task_cancel_received("client-a", first)
+        self.store.acknowledge_task_cancel("client-a", first)
+        second = self.store.lease_tasks("client-b", 8)[0]
+        self.assertEqual(second["asin"], "B0CHILD002")
+        self.assertEqual(self.store.job_summary(job["id"])["taskCounts"], {"cancelled": 1, "leased": 1, "queued": 1})
+
     def test_all_inputs_skipped_finishes_without_agent_assignment(self):
         job = self.create(urls=["B0CHILD001"], batchSkippedInputs=[{"asin": "B0CHILD001", "reason": "existing_shopify"}])
         self.assertEqual(job["status"], "completed")

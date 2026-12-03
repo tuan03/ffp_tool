@@ -2578,7 +2578,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                         executing_task_ids=message.get("executingTaskIds"),
                         capabilities=message.get("capabilities"),
                     )
-                    cancelled_job_ids = await asyncio.to_thread(
+                    stop_commands = await asyncio.to_thread(
                         store.heartbeat,
                         client_id,
                         running,
@@ -2587,13 +2587,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                         message.get("capabilities"),
                         executing_task_ids=executing_task_ids,
                     )
-                    for cancelled_job_id in cancelled_job_ids:
-                        await websocket.send_json({
-                            "type": "cancel",
-                            "jobId": cancelled_job_id,
-                            "discard": True,
-                            "cacheGeneration": await asyncio.to_thread(store.current_cache_generation),
-                        })
+                    for command in stop_commands:
+                        if command["type"] == "cancel":
+                            command = {**command, "discard": True,
+                                       "cacheGeneration": await asyncio.to_thread(store.current_cache_generation)}
+                        await websocket.send_json(command)
                     if is_cache_ready:
                         await assign(int(message.get("availableSlots") or 0))
                 elif message_type == "ready":

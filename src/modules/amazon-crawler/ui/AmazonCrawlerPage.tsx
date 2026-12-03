@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { resolveCrawlStatus } from "./crawl-status";
 import { CrawlStatusNotice } from "./components/CrawlStatusNotice";
+import { CrawlTaskControls } from "./components/CrawlTaskControls";
 
 import { AppIcon } from "../../../shared/components/AppIcon";
 import { persistBrowserActiveStoreId } from "../../../shared/active-store";
@@ -222,6 +223,10 @@ function progressPhaseLabel(phase: AmazonCrawlerProgress["phase"]): string {
 
 type JobControlTone = "info" | "success" | "error";
 
+function isActiveCrawlJob(job: AmazonCrawlerJobSnapshot): boolean {
+  return ["queued", "running", "waiting_captcha", "cancelling"].includes(job.status);
+}
+
 function isNotFoundError(value: unknown): boolean {
   return typeof value === "object" && value !== null && "status" in value && value.status === 404;
 }
@@ -328,6 +333,8 @@ export function AmazonCrawlerPage({
   const [jobControlTone, setJobControlTone] = useState<JobControlTone>("info");
   const [controlledJobId, setControlledJobId] = useState<string | null>(null);
   const [controlledTaskId, setControlledTaskId] = useState<string | null>(null);
+  const taskStopRequest = useRef({ version: 0, inFlight: false });
+  const [finishedBeforeStop, setFinishedBeforeStop] = useState<{ jobId: string; asin: string } | null>(null);
   const [cancellationJobId, setCancellationJobId] = useState<string | null>(null);
   const [imageProfiles, setImageProfiles] = useState<ImageProcessingProfile[]>([]);
   const [editingImageProfile, setEditingImageProfile] = useState<ImageProcessingProfile | null>(null);
@@ -450,9 +457,10 @@ export function AmazonCrawlerPage({
     ? historyJobs.slice(visibleJobPage * JOBS_PER_PAGE, (visibleJobPage + 1) * JOBS_PER_PAGE)
     : historyJobs.slice(0, 5);
   const activeManagedJob = activeJobId ? jobs.find((job) => job.jobId === activeJobId) : undefined;
-  const coordinatorActiveJob = jobs.find((job) =>
-    ["queued", "running", "waiting_captcha", "cancelling"].includes(job.status)
-  );
+  const coordinatorActiveJob = jobs.find(isActiveCrawlJob);
+  const storeJobs = jobs.filter(job => (job.settings.storeId || "capozen").toLowerCase() === (settings.storeId || "capozen").toLowerCase()
+    && (job.settings.sourcePlatform ?? "amazon") === sourcePlatform && (!job.settings.channel || job.settings.channel === sourcePlatform));
+  const storeActiveJob = storeJobs.find(job => job.jobId === activeJobId && isActiveCrawlJob(job)) ?? storeJobs.find(isActiveCrawlJob);
   const isMaintainingCache = isClearingCache || isInvalidatingCache || isClearingTemporaryData;
   const isCancellationPending = activeManagedJob?.status === "cancelling";
 
@@ -920,7 +928,13 @@ export function AmazonCrawlerPage({
     if (!amazonCrawlerJobs) return;
     const jobController = amazonCrawlerJobs;
     let isMounted = true;
+    let requestNumber = 0;
+    let lastApplied = 0;
     async function refreshJobs(): Promise<void> {
+      const revision = taskStopRequest.current.version;
+      if (taskStopRequest.current.inFlight) return;
+      const request = ++requestNumber;
+      const canApply = () => isMounted && revision === taskStopRequest.current.version && request > lastApplied;
       try {
         let nextJobs = await jobController.list(100);
         if (activeJobId && !nextJobs.some((job) => job.jobId === activeJobId)) {
@@ -929,21 +943,23 @@ export function AmazonCrawlerPage({
             nextJobs = [activeJob, ...nextJobs];
           } catch (caught: unknown) {
             if (!isNotFoundError(caught)) throw caught;
-            if (!isMounted) return;
+            if (!canApply()) return;
             resetCrawlerOutput();
             updateCrawlerSession({ activeJobId: null, isRunning: false, error: null });
             setJobControlTone("info");
             setJobControlMessage("Job không còn trên coordinator; trạng thái chạy trên giao diện đã được đồng bộ lại.");
           }
         }
-        if (isMounted) {
+        if (canApply()) {
+          lastApplied = request;
           setJobs(nextJobs);
           setIsJobSnapshotStale(false);
           setLastJobRefreshAt(Date.now());
           setHasLoadedJobs(true);
         }
       } catch (caught: unknown) {
-        if (isMounted) {
+        if (canApply()) {
+          lastApplied = request;
           setIsJobSnapshotStale(true);
           setHasLoadedJobs(true);
           setJobControlTone("error");
@@ -1335,6 +1351,7 @@ export function AmazonCrawlerPage({
   ): Promise<void> {
     if (preflightInFlight.current) return;
     preflightInFlight.current = true;
+    setFinishedBeforeStop(null);
     setDismissedHandoffJobId(lastJobId);
     setHandoverError(null);
     setJobControlMessage(null);
@@ -1595,24 +1612,30 @@ export function AmazonCrawlerPage({
   }
 
   async function handleCancelTask(jobId: string, taskId: string, asin: string): Promise<void> {
-    if (!amazonCrawlerJobs || controlledJobId || controlledTaskId) return;
+    if (!amazonCrawlerJobs || controlledJobId || isJobSnapshotStale || taskStopRequest.current.inFlight) return;
+    taskStopRequest.current = { version: taskStopRequest.current.version + 1, inFlight: true };
     setControlledTaskId(taskId);
+    setFinishedBeforeStop(null);
     setJobControlMessage(null);
     try {
-      await amazonCrawlerJobs.cancelTask(taskId);
+      const receipt = await amazonCrawlerJobs.cancelTask(taskId);
+      if (receipt.jobId !== jobId) throw new Error("Không xác minh được phiên cào của link vừa chọn.");
+      const state = receipt.state;
       setJobs((current) => current.map((job) => job.jobId !== jobId ? job : {
         ...job,
         progress: {
           ...job.progress,
-          items: job.progress.items?.map((item) => item.taskId === taskId ? { ...item, status: "cancelling" } : item),
+          taskControls: job.progress.taskControls?.flatMap(task => task.taskId !== taskId ? [task]
+            : state === "finished" ? [] : [{ ...task, state }]),
         },
       }));
       setJobControlTone("info");
-      setJobControlMessage(`Đã gửi yêu cầu hủy task ${asin}; các task khác trong job tiếp tục chạy.`);
+      if (state === "finished") setFinishedBeforeStop({ jobId, asin });
     } catch (caught: unknown) {
       setJobControlTone("error");
-      setJobControlMessage(caught instanceof Error ? caught.message : `Không hủy được task ${asin}.`);
+      setJobControlMessage(caught instanceof Error ? caught.message : `Chưa gửi được yêu cầu dừng ${asin}.`);
     } finally {
+      taskStopRequest.current.inFlight = false;
       setControlledTaskId(null);
     }
   }
@@ -2150,9 +2173,11 @@ export function AmazonCrawlerPage({
               {visibleJobs.map((job) => {
                 const presentation = resolveCrawlerJobPresentation(job);
                 const cancellationMessage = describeJobCancellation(job);
+                const taskControls = job.status === "cancelling" || job.status === "cancelled" ? [] : job.progress.taskControls ?? [];
                 const activeJobTasks = (job.progress.items ?? []).filter((task): task is typeof task & { taskId: string } =>
-                  Boolean(task.taskId) && ["queued", "running", "cancelling"].includes(task.status));
-                const hasTaskDetails = activeJobTasks.length > 0 || job.cancellation.pendingAgents.length > 0 || job.cancellation.pendingPipeline.length > 0;
+                  Boolean(task.taskId) && (task.status === "queued" || (!job.progress.taskControls && ["running", "cancelling"].includes(task.status))));
+                const taskCount = activeJobTasks.length + taskControls.length;
+                const hasTaskDetails = taskCount > 0 || job.cancellation.pendingAgents.length > 0 || job.cancellation.pendingPipeline.length > 0;
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2" key={job.jobId}>
                     <div className="min-w-0">
@@ -2163,8 +2188,11 @@ export function AmazonCrawlerPage({
                       </p>
                       {cancellationMessage ? <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">{cancellationMessage}</p> : null}
                       {hasTaskDetails ? <details className="mt-2">
-                        <summary className="cursor-pointer text-xs text-slate-600 dark:text-slate-400">Task & xác nhận dừng · {activeJobTasks.length} task · {job.cancellation.pendingAgents.length + job.cancellation.pendingPipeline.length} xác nhận đang chờ</summary>
+                        <summary className="cursor-pointer text-xs text-slate-600 dark:text-slate-400">Chi tiết link và trạng thái dừng · {taskCount} link</summary>
                         <div className="mt-2 max-h-60 space-y-1 overflow-auto">
+                      <CrawlTaskControls tasks={taskControls} isDisabled={isJobSnapshotStale || controlledJobId !== null}
+                        pendingTaskId={controlledTaskId} sourceLabel={job.settings.sourcePlatform === "etsy" ? "listing" : "ASIN"}
+                        onStop={task => void handleCancelTask(job.jobId, task.taskId, task.asin)} />
                       {activeJobTasks.map((task) => (
                         <div className="mt-1 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400" key={task.taskId}>
                           <span>{task.asin} · {task.status}</span>
@@ -2476,7 +2504,13 @@ export function AmazonCrawlerPage({
       ? isLoadingClients ? "Đang kiểm tra kết nối Agent." : isClientSnapshotStale ? "Kết nối Agent chưa được xác minh." : "Chưa có Agent kết nối."
       : null,
   ].filter((reason): reason is string => reason !== null);
-  const statusJob = activeManagedJob ?? coordinatorActiveJob;
+  const recentStoreJob = storeJobs[0];
+  const stoppedJob = !isCheckingAsins && !isRunning && recentStoreJob?.jobId !== dismissedHandoffJobId
+    && recentStoreJob?.progress.taskControls?.some(task => task.state !== "running") ? recentStoreJob : undefined;
+  const statusJob = storeActiveJob ?? stoppedJob;
+  const taskControls = statusJob && statusJob.status !== "cancelling" && statusJob.status !== "cancelled" ? statusJob.progress.taskControls ?? [] : [];
+  const stoppedControls = taskControls.filter(task => task.state === "stopped");
+  const stickyTaskControls = [...taskControls.filter(task => task.state !== "stopped"), ...stoppedControls.slice(-1)];
   const isCurrentResult = output !== null && (output.settings.storeId || "capozen").toLowerCase() === activeStoreId.toLowerCase() && lastJobId !== dismissedHandoffJobId;
   const statusErrors = [...new Set([
     error, asinPreflightError, handoverError, jobControlTone === "error" && !isJobSnapshotStale ? jobControlMessage : null,
@@ -2487,10 +2521,10 @@ export function AmazonCrawlerPage({
   ].filter((message): message is string => Boolean(message)))];
   const crawlStatus = resolveCrawlStatus({
     sourcePlatform,
-    isChecking: isCheckingAsins, isRunning: isRunning || statusJob !== undefined,
-    isStale: isJobSnapshotStale, progress: statusJob?.progress ?? progress,
+    isChecking: isCheckingAsins, isRunning: isRunning || storeActiveJob !== undefined,
+    isStale: isJobSnapshotStale, progress: statusJob?.progress ?? (isRunning || isCurrentResult ? progress : null),
     executionState: statusJob?.executionState,
-    cancelled: isCurrentResult && output?.status === "cancelled",
+    cancelled: statusJob ? statusJob.status === "cancelled" : isCurrentResult && output?.status === "cancelled",
     cancelling: statusJob?.status === "cancelling",
     blockers: startBlockers, errors: statusErrors,
     summary: statusJob?.seoQueueHandoff ?? (isCurrentResult || isRunning ? seoHandoffSummary : { totalProducts: 0, handedOver: 0, pending: 0, notHandedOver: 0 }),
@@ -2656,15 +2690,15 @@ export function AmazonCrawlerPage({
                   <ul className="mt-2 max-h-32 space-y-1 overflow-auto break-all">{inputAnalysis.invalidEntries.map((entry) => <li key={entry.line}>Dòng {entry.line}: {entry.value}</li>)}</ul>
                 </details> : null}
 
-                {coordinatorActiveJob ? (
+                {storeActiveJob ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm text-slate-700 dark:text-slate-300">{resolveCrawlerJobPresentation(coordinatorActiveJob).label}</span>
-                    {resolveCrawlerJobPresentation(coordinatorActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(coordinatorActiveJob)} className="rounded-lg border border-amber-200 dark:border-amber-800 px-3 py-2 text-sm text-amber-700 dark:text-amber-300 disabled:opacity-50">{controlledJobId === coordinatorActiveJob.jobId ? "Đang cập nhật…" : coordinatorActiveJob.executionState === "paused" || coordinatorActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
-                    {resolveCrawlerJobPresentation(coordinatorActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(coordinatorActiveJob)} className="rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300 disabled:opacity-50">{coordinatorActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
+                    <span className="text-sm text-slate-700 dark:text-slate-300">{resolveCrawlerJobPresentation(storeActiveJob).label}</span>
+                    {resolveCrawlerJobPresentation(storeActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(storeActiveJob)} className="rounded-lg border border-amber-200 dark:border-amber-800 px-3 py-2 text-sm text-amber-700 dark:text-amber-300 disabled:opacity-50">{controlledJobId === storeActiveJob.jobId ? "Đang cập nhật…" : storeActiveJob.executionState === "paused" || storeActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
+                    {resolveCrawlerJobPresentation(storeActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(storeActiveJob)} className="rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300 disabled:opacity-50">{storeActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
                   </div>
                 ) : isRunning && !amazonCrawlerJobs ? <button type="button" onClick={() => { if (window.confirm("Dừng phiên cào hiện tại?")) void handleStop(); }} className="rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300">Dừng phiên cào</button> : null}
 
-                {isRunning || coordinatorActiveJob ? <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">Tạm dừng phiên cào: không nhận ASIN mới sau khi task hiện tại kết thúc an toàn. Kết quả đã lưu và xử lý ảnh được giữ lại. Thao tác này khác với ngừng nhận task toàn hệ thống tại Agent.</p> : null}
+                {isRunning || storeActiveJob ? <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">Tạm dừng phiên để hoàn thành link đang cào rồi nghỉ. Dùng nút dừng cạnh từng link để ngắt riêng link đó.</p> : null}
               </div>
             </div>
             <div className="min-w-0 space-y-4">
@@ -3194,6 +3228,10 @@ export function AmazonCrawlerPage({
             <div className="w-full min-w-0 text-xs text-slate-600 dark:text-slate-400 2xl:w-auto 2xl:flex-1">
               <p className="sr-only">{statusJob ? `Phiên ${statusJob.jobId.slice(0, 8)} · Store ${statusJob.settings.storeId || "capozen"}` : `${activeStoreId} · ${inputAnalysis.validCount} ASIN`} · {settings.classificationMode !== "manual" ? "Codex tự phân loại" : `${activeCollectionIds.length} collection · ${settings.productType || "Loại gốc Amazon"}`}</p>
               <CrawlStatusNotice id="crawler-start-readiness" status={crawlStatus} errors={isCheckingAsins && !isRunning && !statusJob ? [] : statusErrors} />
+              {statusJob && <CrawlTaskControls tasks={stickyTaskControls} isDisabled={isJobSnapshotStale || controlledJobId !== null}
+                pendingTaskId={controlledTaskId} sourceLabel={sourceIdLabel} onStop={task => void handleCancelTask(statusJob.jobId, task.taskId, task.asin)} />}
+              {finishedBeforeStop && (statusJob?.jobId ?? recentStoreJob?.jobId) === finishedBeforeStop.jobId &&
+                <p role="status" className="mt-1">{finishedBeforeStop.asin} đã kết thúc trước khi nhận yêu cầu dừng.</p>}
             </div>
             <div className="flex w-full flex-wrap items-center justify-end gap-4 2xl:w-auto">
               {!hasSavedStoreConfig ? <button type="button" className="min-h-9 text-sm font-medium text-blue-700 dark:text-blue-300" onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}

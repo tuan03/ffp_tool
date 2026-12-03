@@ -11,6 +11,7 @@ import type {
 } from "../types";
 import { DEFAULT_AMAZON_CRAWLER_SETTINGS } from "../types";
 import { firstProductMediaUrl, resolveSelectedProduct } from "./product-selection";
+import { summarizeInputStops } from "./crawl-status";
 import { resolveCrawlerSeoHandoffSummary, resolveInlineCrawlerHandoff } from "./pipeline-status";
 import { notifyUser } from "../../../shared/utils";
 
@@ -398,12 +399,13 @@ export async function startCrawlerJob({
         storeId: crawlerOutput.settings.storeId || "capozen", resultStoreId: crawlerOutput.settings.storeId || "capozen",
         summary,
       });
-      const hasWarnings = completion?.tone !== "success" || crawlerOutput.errors.length > 0;
+      const stops = summarizeInputStops(sessionState.progress);
+      const hasWarnings = Boolean(stops.title) || completion?.tone !== "success" || crawlerOutput.errors.length > 0;
       const batch = sessionState.progress?.batch;
       const batchMessage = batch ? `Đã kiểm tra ${sessionState.progress?.completed}/${sessionState.progress?.total} link · ${batch.skippedShopify} link đã có Shopify · ${batch.skippedPipeline} link đang trong Queue/Review · ${batch.covered} link lấy qua link khác${batch.attention ? ` · ${batch.attention} link cần kiểm tra` : ""}. ` : "";
       notifyUser({
-        title: summary.pending > 0 ? "⚡ Distributed Crawler: Đã nhận dữ liệu, đang bàn giao" : hasWarnings ? "⚡ Distributed Crawler: Phiên cào đã kết thúc" : summary.totalProducts > 0
-          ? "⚡ Distributed Crawler: Đã bàn giao SEO Queue" : "⚡ Distributed Crawler: Đã kiểm tra ASIN",
+        title: stops.title ?? (summary.pending > 0 ? "⚡ Distributed Crawler: Đã nhận dữ liệu, đang bàn giao" : hasWarnings ? "⚡ Distributed Crawler: Phiên cào đã kết thúc" : summary.totalProducts > 0
+          ? "⚡ Distributed Crawler: Đã bàn giao SEO Queue" : "⚡ Distributed Crawler: Đã kiểm tra ASIN"),
         message: `${batchMessage}${completion?.label ?? "Phiên cào đã kết thúc."}${crawlerOutput.errors.length > 0 ? ` · ${crawlerOutput.errors.length} lỗi crawl` : ""}`,
         type: hasWarnings ? "warning" : "success",
         sound: "chime",

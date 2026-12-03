@@ -1,4 +1,5 @@
 import type { AmazonCrawlerJobSnapshot, AmazonCrawlerJobSummary } from "../types";
+import { summarizeInputStops } from "./crawl-status";
 
 type PresentableJob = Pick<
   AmazonCrawlerJobSnapshot | AmazonCrawlerJobSummary,
@@ -31,6 +32,11 @@ export function resolveCrawlerJobPresentation(job: PresentableJob): CrawlerJobPr
   }
   if (job.status === "cancelled") {
     return { label: `Đã hủy · ${completedLinks}/${totalLinks} link đã giữ lại`, tone: "neutral", canPause: false, canCancel: false, hasReachedSeoQueue: false };
+  }
+  const stops = summarizeInputStops(job.progress);
+  if (stops.title) {
+    return { label: stops.title, tone: "warning", canPause: false, canCancel: isBackendActive,
+      hasReachedSeoQueue: (handoff?.handedOver ?? 0) > 0 };
   }
   if (job.executionState === "pausing") {
     return { label: `Đang tạm dừng · ${completedLinks}/${totalLinks} link`, tone: "warning", canPause: true, canCancel: true, hasReachedSeoQueue: false };

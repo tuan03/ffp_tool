@@ -36,6 +36,7 @@ import type {
   AmazonCrawlerOutput,
   AmazonCrawlerProduct,
   AmazonCrawlerProgress,
+  CrawlTaskControl,
   AmazonCrawlerReviewClient,
   AmazonCrawlerReviewDecision,
   AmazonCrawlerReviewEditPatch,
@@ -452,6 +453,17 @@ interface CoordinatorSnapshot {
   seoQueueHandoff?: AmazonCrawlerSeoQueueHandoffSummary;
 }
 
+function isTaskControlState(value: unknown): value is CrawlTaskControl["state"] {
+  return value === "running" || value === "requested" || value === "received" || value === "awaiting_agent" || value === "stopped";
+}
+
+function readTaskControls(value: unknown): CrawlTaskControl[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(row => isRecord(row) && typeof row.taskId === "string" && typeof row.asin === "string" && isTaskControlState(row.state)
+    ? [{ taskId: row.taskId, asin: row.asin, state: row.state, agentName: typeof row.agentName === "string" ? row.agentName : null }]
+    : []);
+}
+
 function readSnapshot(value: unknown): CoordinatorSnapshot {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.status !== "string" || !isRecord(value.progress)) {
     throw new AmazonCrawlerServiceError("Engine returned an invalid job snapshot.", "INVALID_ENGINE_RESPONSE");
@@ -476,6 +488,7 @@ function readSnapshot(value: unknown): CoordinatorSnapshot {
       phase: typeof value.progress.phase === "string" ? value.progress.phase as AmazonCrawlerProgress["phase"] : (isTerminal ? "export" : "product"),
       completed,
       total,
+      taskControls: readTaskControls(value.progress.taskControls),
       ...(isRecord(batch) && ["skippedShopify", "skippedPipeline", "covered", "attention"].every(
         key => typeof batch[key] === "number" && Number.isInteger(batch[key]) && batch[key] >= 0,
       ) ? { batch: batch as unknown as NonNullable<AmazonCrawlerProgress["batch"]> } : {}),
@@ -1135,10 +1148,15 @@ export function createAmazonCrawlerJobController({
       return readJobSnapshot(await readJson(response));
     },
     async cancelTask(taskId) {
-      await readJson(await fetchImplementation(
+      const receipt = await readJson(await fetchImplementation(
         `${baseUrl}/api/v1/crawl-tasks/${encodeURIComponent(taskId)}/cancel`,
         { method: "POST" },
       ));
+      if (!isRecord(receipt) || receipt.taskId !== taskId || typeof receipt.jobId !== "string"
+          || (receipt.state !== "finished" && (!isTaskControlState(receipt.state) || receipt.state === "running"))) {
+        throw new AmazonCrawlerServiceError("Chưa xác minh được trạng thái dừng của link.", "INVALID_ENGINE_RESPONSE");
+      }
+      return { jobId: receipt.jobId, state: receipt.state };
     },
     async listDeadLetterTasks(options = {}) {
       const query = new URLSearchParams();

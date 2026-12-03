@@ -189,7 +189,15 @@ export interface AmazonCrawlerBrowserPoolProgress {
   proxyQueued: number;
 }
 
+export interface CrawlTaskControl {
+  readonly taskId: string;
+  readonly asin: string;
+  readonly agentName: string | null;
+  readonly state: "running" | "requested" | "received" | "awaiting_agent" | "stopped";
+}
+
 export interface AmazonCrawlerProgress {
+  readonly taskControls?: readonly CrawlTaskControl[];
   batch?: { readonly skippedShopify: number; readonly skippedPipeline: number; readonly covered: number; readonly attention: number; readonly unavailable?: number; readonly notFound?: number; readonly captchaSkipped?: number };
   phase: "queued" | "product" | "variant_matrix" | "customization" | "normalization" | "seo" | "image_processing" | "review" | "shopify" | "export" | "captcha";
   completed: number;
@@ -532,7 +540,7 @@ export interface AmazonCrawlerJobSnapshot {
   result: AmazonCrawlerOutput | null;
   error: string | null;
   inputs: readonly string[];
-  settings: AmazonCrawlerSettings;
+  settings: AmazonCrawlerSettings & { readonly channel?: string };
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
@@ -628,7 +636,7 @@ export interface AmazonCrawlerJobController {
   pause(jobId: string): Promise<AmazonCrawlerJobSnapshot>;
   resume(jobId: string): Promise<AmazonCrawlerJobSnapshot>;
   cancel(jobId: string, options?: { force?: boolean }): Promise<AmazonCrawlerJobSnapshot>;
-  cancelTask(taskId: string): Promise<void>;
+  cancelTask(taskId: string): Promise<{ jobId: string; state: Exclude<CrawlTaskControl["state"], "running"> | "finished" }>;
   invalidateProductCache(asin: string, amazonZip: string): Promise<AmazonCrawlerCacheClearResult>;
   clearTemporaryData(): Promise<AmazonCrawlerCacheClearResult>;
   replace(jobId: string, input: AmazonCrawlerInput): Promise<AmazonCrawlerJobSnapshot>;
