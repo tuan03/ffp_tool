@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { validateFinalContent } from "../internal/content-generation/content-result-validator";
+import { fitGroundedProductTitle } from "../internal/content-generation/heuristic-title-builder";
 import type {
   ContentConstraints,
   ContentFactSheet,
@@ -92,6 +93,34 @@ test("generic title identity fallback supports a confident future product type",
   assert.deepEqual(projected.titleIdentity?.acceptedTerms, ["Ceramic Coffee Mug"]);
 });
 
+test("the store niche resolves the handbag policy even when the image identity includes an artwork caption", () => {
+  const profile = projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE,
+    "structured top-handle handbag with an alpine illustration", "Personalized Handbags", 0.95);
+  assert.equal(profile.titleIdentity?.preferredTerm, "Handbag");
+  assert.ok(profile.titleIdentity?.acceptedTerms.includes("Purse"));
+  assert.ok(projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, "wall print", "Personalized Handbags", 0.95).titleIdentityConflict);
+  assert.equal(projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, "handbag", "Personalized Handbags", 0.6).titleIdentity, undefined);
+});
+
+test("final handbag titles retain a grounded retail draft and never append the full image caption", () => {
+  const identity = "structured top-handle handbag with an alpine illustration";
+  const profile = projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, identity, "Personalized Handbags", 0.95);
+  const facts = { ...createFacts(profile, identity), supportedOccasions: ["Christmas"],
+    visualEntities: "Two spotted foxes stand among alpine pines. Snow covers the Christmas village." };
+  for (const limit of [70, 80]) {
+    assert.equal(fitGroundedProductTitle("Alpine Fox Handbag", facts, limit, "leather handbag"), "Alpine Fox Handbag");
+    assert.equal(fitGroundedProductTitle("Alpine Fox Handbag Structured Top-handle Handbag", facts, limit), "Alpine Fox Handbag");
+    assert.equal(fitGroundedProductTitle("Alpine Fox Purse | Christmas Handbag", facts, limit), "Alpine Fox Purse");
+    assert.equal(fitGroundedProductTitle("Alpine Fox Handbag | Waterproof Purse", facts, limit, "waterproof purse"), "Alpine Fox Handbag");
+    assert.equal(fitGroundedProductTitle("Alpine Fox Handbag | Waterproof Fox Purse", facts, limit, "waterproof fox purse"), "Alpine Fox Handbag");
+    assert.equal(fitGroundedProductTitle("Fox Purse | Handbag with Alpine Pines", facts, limit), "Fox Purse – Alpine Pines");
+    assert.equal(fitGroundedProductTitle("Snowy Alpine Village Handbag | Fox Purse", facts, limit, "fox purse"),
+      "Fox Purse – Snowy Alpine Village");
+    assert.equal(fitGroundedProductTitle("Fox Purse – Alpine Village", facts, limit, "fox purse"), "Fox Purse – Alpine Village");
+    assert.doesNotMatch(fitGroundedProductTitle("Halloween Handbag", facts, limit, "fox purse"), /Halloween|stand among/i);
+  }
+});
+
 test("title identity is not inferred from uncertain image recognition", () => {
   const projected = projectStoreContentProfile(
     CAPOZEN_RUG_PROFILE,
@@ -101,6 +130,29 @@ test("title identity is not inferred from uncertain image recognition", () => {
   );
 
   assert.equal(projected.titleIdentity, undefined);
+});
+
+test("retail title rules use each catalog's identity and a grounded keyword across stores", () => {
+  const cases = [
+    [CAPOZEN_RUG_PROFILE, "rectangular area rug", "Rug", "Forest Fox Rug | Alpine Area Rug", "alpine area rug", "Alpine Area Rug – Forest Fox"],
+    [JEMINISE_BEDDING_PROFILE, "quilt bedding set", "Bedding", "Alpine Fox Bedding Set Bedding", "silk bedding", "Alpine Fox Bedding Set"],
+    [JEMINISE_BEDDING_PROFILE, "throw blanket", "Blanket", "Alpine Fox Throw Blanket | Fox Blanket", "alpaca blanket", "Alpine Fox Throw Blanket"],
+    [CAPOZEN_RUG_PROFILE, "stoneware mug with a mountain illustration", "Mug", "Alpine Fox Stoneware Mug", "alpine fox stoneware mug", "Alpine Fox Stoneware Mug"],
+  ] as const;
+  for (const [store, identity, catalog, draft, keyword, expected] of cases) {
+    const facts = { ...createFacts(projectStoreContentProfile(store, identity, catalog, 0.96), identity),
+      visualEntities: "Two foxes among alpine pines in a forest. A mountain rises behind the trees." };
+    assert.equal(fitGroundedProductTitle(draft, facts, 70, keyword), expected);
+  }
+});
+
+test("a multi-category store niche still allows its other catalog types and unrelated confident identities", () => {
+  const { niche } = JEMINISE_BEDDING_PROFILE;
+  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "fleece throw blanket", niche, 0.95).titleIdentity?.preferredTerm, "Blanket");
+  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "throw blanket with matching bedding in the scene", niche, 0.95).titleIdentity?.preferredTerm, "Blanket");
+  const mug = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "ceramic coffee mug", niche, 0.95);
+  assert.equal(mug.titleIdentity?.preferredTerm, "Ceramic Coffee Mug");
+  assert.equal(mug.titleIdentityConflict, undefined);
 });
 
 test("a confident conflict between Shopify type and image identity requires review", () => {

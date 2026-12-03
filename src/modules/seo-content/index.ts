@@ -1,4 +1,5 @@
 export { SeoCorpusReservation } from "./corpus-reservation";
+export { RETAIL_TITLE_GUIDANCE } from "./internal/content-generation/retail-title";
 export { seoContentMockData, seoContentMockInput } from "./mocks/data";
 export { runMockSeoContent } from "./mocks/runner";
 export { getSeoContentRunner } from "./runtime";

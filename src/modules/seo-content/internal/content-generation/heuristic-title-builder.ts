@@ -3,6 +3,7 @@ import { ContentLengthViolationError } from "./content-generation-types";
 import { ensureProductIdentityInTitle, sanitizeBeddingTitle } from "../store-profiles";
 import { buildAttributeEvidence, hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import { fitProductTitle, toTitleCase } from "./content-fitters";
+import { fitRetailDraft } from "./retail-title";
 
 const UNUSABLE_TITLE_PATTERN =
   /^(sku[\b\s\-_].*|copy\s+final.*|product\s+\d+|untitled.*|test\s+.*|sample\s+.*|design\s*(#|\d+).*|[a-z0-9_-]{3,10})$/i;
@@ -178,36 +179,43 @@ function containsPhrase(text: string, phrase: string): boolean {
 }
 
 /** Fit both titles from the same evidence, reserving room for the identity and distinguishing design. */
-export function fitGroundedProductTitle(rawTitle: string, facts: ContentFactSheet, maxLength: number): string {
+export function fitGroundedProductTitle(rawTitle: string, facts: ContentFactSheet, maxLength: number, primary?: string, alternate?: string): string {
   const title = (facts.storeProfile?.bedding ? sanitizeBeddingTitle(rawTitle) : rawTitle)
     .replace(/\s*[|–—-]\s*(?:shop online|quality & style|buy now|shop now)\s*$/i, "").trim();
   const policy = facts.storeProfile?.titleIdentity;
+  const physicalType = facts.physicalProductIdentity?.trim();
   const bounded = fitProductTitle(title, maxLength);
   const shortened = policy ? ensureProductIdentityInTitle(bounded, policy, maxLength) : bounded;
   if (shortened.length > maxLength) {
     throw new ContentLengthViolationError("Product identity exceeds the title length budget", "title", shortened.length, maxLength);
   }
-  const concept = extractVisionDesignConcept(facts);
-  const physicalType = facts.physicalProductIdentity?.trim();
   if (!physicalType) return shortened;
-
-  const acceptedTypes = policy?.acceptedTerms ?? [physicalType];
-  const identity = acceptedTypes.some(term => containsPhrase(physicalType, term))
-    ? toTitleCase(physicalType)
-    : policy?.preferredTerm ?? toTitleCase(physicalType);
-  const motif = concept?.split(/[,;]|\s+(?:with|against|surrounded by)\s+/i)[0].trim()
-    .replace(/^(?:an? |the )?(?:illustration|depiction|graphic|image|design) of (?:an? |the )?/i, "") ?? "";
   const supportedOccasions = facts.supportedOccasions ?? buildAttributeEvidence({
     niche: physicalType, title: facts.visualEntities, description: facts.typographyStyleSummary,
   }).supportedOccasions;
-  const unsupportedOccasion = hasUnsupportedOccasion(shortened, supportedOccasions);
+  const concept = extractVisionDesignConcept(facts);
+  const acceptedTypes = policy?.acceptedTerms ?? [physicalType];
+  const identity = policy?.preferredTerm ?? toTitleCase(physicalType);
+  const subject = concept?.split(/[,;]|\s+(?:with|against|surrounded by)\s+/i)[0].trim()
+    .replace(/^(?:an? |the )?(?:illustration|depiction|graphic|image|design) of (?:an? |the )?/i, "") ?? "";
+  // A caption is evidence for checking a draft, not a suitable fallback product name.
+  const motif = subject.split(/\s+/).length <= 6 && !/^(?:an?|the)\s/i.test(subject) &&
+    !/\b(?:stands?|wears?|sits?|holds?|depicts?|shows?|features?)\b/i.test(subject) ? subject : "";
   const occasion = supportedOccasions.find(term => containsPhrase(title, term)) ?? supportedOccasions[0];
+  if (policy) {
+    const fitted = fitRetailDraft({ title, alternate: facts.storeProfile?.bedding && alternate ? sanitizeBeddingTitle(alternate) : alternate,
+      primary, identity: policy, physicalType, artwork: facts.visualEntities ?? "", occasions: supportedOccasions, maxLength });
+    const needsSeason = occasion && motif && normalizedWords(motif) === normalizedWords(concept ?? "") &&
+      fitted && !containsPhrase(fitted, occasion);
+    if (fitted && !needsSeason) return fitted;
+  }
+  const unsupportedOccasion = hasUnsupportedOccasion(shortened, supportedOccasions);
   const missingOccasion = occasion && !containsPhrase(shortened, occasion);
   const simpleTitles = [identity, ...acceptedTypes].flatMap(term =>
     occasion ? [term, `${occasion} ${term}`, `${term} ${occasion}`] : [term]);
   const generic = motif && simpleTitles.some(term => normalizedWords(shortened) === normalizedWords(term));
   // Short, concrete B1 subjects can repair a fluent title that omitted or substituted the artwork.
-  const missingSubject = motif && motif.split(/\s+/).length <= 6 && !titleContainsVisionConcept(shortened, motif);
+  const missingSubject = motif && !titleContainsVisionConcept(shortened, motif);
   const lostDetail = title.length > maxLength &&
     (!titleContainsVisionConcept(shortened, motif) || !containsPhrase(shortened, identity));
   if (!generic && !lostDetail && !missingSubject && !missingOccasion && !unsupportedOccasion) return shortened;
@@ -320,6 +328,6 @@ export function buildHeuristicProductTitle(input: TitleBuilderInput): string {
     baseTitle = enrichTitleWithVisionConcept(baseTitle, visionConcept);
   }
 
-  return fitGroundedProductTitle(baseTitle, facts, maxLength);
+  return fitGroundedProductTitle(baseTitle, facts, maxLength, primary);
 }
 

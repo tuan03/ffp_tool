@@ -70,6 +70,20 @@ function includesNormalizedPhrase(value: string, terms: readonly string[]): bool
   });
 }
 
+function isBroadStoreNiche(profile: SeoStoreProfile, productType: string): boolean {
+  return equalsNormalized(productType, [profile.niche]) && /[&,/]|\band\b/i.test(productType);
+}
+
+function soldObjectPhrase(identity: string): string {
+  return identity.split(/\s+(?:with|featuring|depicting|showing)\s+/i)[0].trim();
+}
+
+function matchesTitleCatalog(profile: SeoStoreProfile, productType: string, policy: SeoProductTitleIdentityPolicy): boolean {
+  return equalsNormalized(productType, policy.applicableProductTypes) ||
+    (equalsNormalized(productType, [profile.niche]) && !isBroadStoreNiche(profile, productType) &&
+      includesNormalizedPhrase(productType, policy.applicableProductTypes));
+}
+
 export function findApplicableProductTitleIdentityPolicy(
   profile: SeoStoreProfile,
   physicalProductIdentity: string | undefined,
@@ -80,8 +94,8 @@ export function findApplicableProductTitleIdentityPolicy(
   if (!identity || identity.toLowerCase() === "unknown" || confidence === undefined) return undefined;
 
   return profile.productTitleIdentityPolicies?.find((policy) =>
-    equalsNormalized(productType, policy.applicableProductTypes)
-    && includesNormalizedPhrase(identity, policy.physicalIdentityTerms)
+    (matchesTitleCatalog(profile, productType, policy) || isBroadStoreNiche(profile, productType))
+    && includesNormalizedPhrase(soldObjectPhrase(identity), policy.physicalIdentityTerms)
     && confidence >= policy.minimumIdentityConfidence,
   );
 }
@@ -107,7 +121,7 @@ function resolveProductTitleIdentity(
   }
 
   const hasConfiguredProductType = profile.productTitleIdentityPolicies?.some((policy) =>
-    equalsNormalized(productType, policy.applicableProductTypes),
+    matchesTitleCatalog(profile, productType, policy),
   ) ?? false;
   if (hasConfiguredProductType) return undefined;
 
@@ -121,7 +135,8 @@ function resolveProductTitleIdentity(
     return undefined;
   }
 
-  const preferredTerm = toProductIdentityTitleCase(identity);
+  // An image observation may include the artwork after the sold object.
+  const preferredTerm = toProductIdentityTitleCase(soldObjectPhrase(identity));
   return {
     policyId: "grounded-product-identity-fallback",
     preferredTerm,
@@ -166,7 +181,7 @@ export function projectStoreContentProfile(
   );
   const identity = physicalProductIdentity?.trim() ?? "";
   const hasConfiguredProductType = profile.productTitleIdentityPolicies?.some((candidate) =>
-    equalsNormalized(niche, candidate.applicableProductTypes),
+    matchesTitleCatalog(profile, niche, candidate),
   ) ?? false;
   const titleIdentityConflict = !titleIdentity
     && hasConfiguredProductType

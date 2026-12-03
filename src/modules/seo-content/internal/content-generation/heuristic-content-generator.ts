@@ -505,7 +505,7 @@ export class HeuristicContentGenerator implements ContentGenerator {
     } else {
       rawSeoTitle = `${productTitle} | Shop Online`;
     }
-    const productSeoTitle = fitGroundedProductTitle(rawSeoTitle, facts, constraints.maxSeoTitleLength);
+    const productSeoTitle = fitGroundedProductTitle(rawSeoTitle, facts, constraints.maxSeoTitleLength, groundedKeywords.primary, productTitle);
 
     // 7. Build SEO Description (<= 160 chars)
     let productSeoDescription: string;

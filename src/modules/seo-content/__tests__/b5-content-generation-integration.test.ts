@@ -4,9 +4,28 @@ import test from "node:test";
 import { HeuristicContentGenerator } from "../internal/content-generation/heuristic-content-generator";
 import { createInitialContext, evolveContext } from "../internal/pipeline-context";
 import { executeB5ContentGeneration } from "../internal/stages/b5-content-generation";
+import { PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
 import type { ConflictResult, ProductUnderstanding, ShoppingContext } from "../internal/domain-types";
 import type { SeoContentInput } from "../types";
 import { TEST_STORE_PROFILE } from "./test-profile";
+
+test("B5 fits both retail titles from a queued handbag draft and uses the final product name in JSON-LD", async () => {
+  const storeProfile = { ...PREAUREUM_HANDBAG_PROFILE, profileVersion: "2.3.0" };
+  const context = evolveContext(createInitialContext({ niche: storeProfile.niche, images: [], storeProfile }), {
+    productUnderstanding: { physicalProductIdentity: "structured top-handle handbag with a meadow illustration",
+      visualEntities: "Two hares sit in a meadow of red poppies.", typography: { visibleTexts: [], styleSummary: "" },
+      sceneContext: "", confidence: 0.95 },
+    conflictResult: { approvedKeywords: ["poppy purse"], discardedKeywords: [], conflictReasons: {} },
+  });
+  const { contentResult } = await executeB5ContentGeneration(context, { generator: { generate: async () => ({
+    productTitle: "Meadow Hares Handbag", productSeoTitle: "Meadow Hares Handbag | Poppy Purse",
+    intro: "Hares sit among red poppies.", closing: "Explore the meadow design.",
+    bullets: [], guidance: [], productSeoDescription: "Discover a meadow of bright red poppies.",
+  }) } });
+  assert.equal(contentResult?.productTitle, "Meadow Hares Handbag");
+  assert.equal(contentResult.productSeoTitle, "Poppy Purse – Meadow Hares");
+  assert.match(contentResult.aeo_json_ld ?? "", /"name": "Meadow Hares Handbag"/);
+});
 
 test("B5 preserves the evidenced season, motif and product type in both final titles", async () => {
   const initial = createInitialContext({ niche: "Handbag", images: [], storeProfile: TEST_STORE_PROFILE });

@@ -14,6 +14,7 @@ import {
   buildHeuristicFaq,
 } from "./heuristic-content-generator";
 import { extractVisionDesignConcept, fitGroundedProductTitle } from "./heuristic-title-builder";
+import { RETAIL_TITLE_GUIDANCE } from "./retail-title";
 
 const SYSTEM_INSTRUCTION = `You are an expert e-commerce SEO copywriter and product marketing specialist.
 Your mission is to generate clean, compelling, conversion-focused, and search-optimized product copywriting.
@@ -23,7 +24,7 @@ CRITICAL INVARIANTS:
 2. NO HALLUCINATION OF MATERIAL / SERVICE CLAIMS: Never claim materials (such as 'genuine leather', 'waterproof', 'handmade', '100% cotton'), warranties, or shipping benefits unless explicitly stated in the source facts.
 3. PERSONALIZATION GUARD: If personalizationSupported is false, you must NEVER claim or suggest customization, personalized text, or custom photos.
 4. KEYWORD ALLOCATION & VISION-DRIVEN ENRICHMENT:
-   - Primary Focus Keyword: Must be naturally integrated into the product title and SEO title.
+   - ${RETAIL_TITLE_GUIDANCE}
    - Vision & Design Grounding: Use visualEntities for artwork, motifs and symbols. Never quote or infer literal words, names, sentences or numbers printed on the product; describe typography only by its generic style, placement or emphasis.
    - Visual Differentiation: When distinctive visual artwork is present, reflect it in the Product Title and SEO Title so visually distinct products are not described identically.
    - Keep the distinguishing motif and a verified occasion when fitting title limits. General gift suggestions do not establish a seasonal theme.
@@ -156,8 +157,8 @@ Return the structured draft in the required JSON format.`;
 
     const draft = validateDraft(parsed);
 
-    const finalTitle = fitGroundedProductTitle(draft.productTitle, facts, 80);
-    const finalSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength);
+    const finalTitle = fitGroundedProductTitle(draft.productTitle, facts, 80, keywords.primary, draft.productSeoTitle);
+    const finalSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength, keywords.primary, finalTitle);
     let finalSeoDescription = draft.productSeoDescription;
     let finalStyleOptions = draft.styleOptions;
     let finalQuickSummary = draft.aeo_quick_summary;

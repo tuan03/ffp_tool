@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   checkExternalSeoKeywords, extractEtsySeoContext, findPreaureumWalletReferences, findPreaureumWalletSubmissionViolations,
   getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isPreaureumHandbagProfile, researchExternalSeo,
-  resolveStoreProfile, validateExternalSeoAnalysis,
+  resolveStoreProfile, RETAIL_TITLE_GUIDANCE, validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
 import { downloadProductImage } from "../custom-gpt-seo/images";
@@ -106,6 +106,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       );
       return { jobId: job.id, input: { images: job.input.images.map(image => ({ id: image.id })),
         niche: walletPolicy ? storeProfile.niche : job.input.niche, storeProfile },
+        titleInstructions: RETAIL_TITLE_GUIDANCE,
         ...(etsySource ? { etsySource } : {}),
         ...(sizeOptions ? { sizeOptions } : {}),
         ...(customizerAudit ? { customizerAudit } : {}),

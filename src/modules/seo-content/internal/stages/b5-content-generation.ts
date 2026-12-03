@@ -161,8 +161,8 @@ export async function executeB5ContentGeneration(
     };
   }
 
-  const productTitle = fitGroundedProductTitle(draft.productTitle, facts, 80);
-  const productSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength);
+  const productTitle = fitGroundedProductTitle(draft.productTitle, facts, 80, keywords.primary, draft.productSeoTitle);
+  const productSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength, keywords.primary, productTitle);
 
   let productSeoDescription: string;
   if (facts.storeProfile?.bedding) {
