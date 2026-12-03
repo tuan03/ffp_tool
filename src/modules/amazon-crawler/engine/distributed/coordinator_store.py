@@ -18,6 +18,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import selectinload
 
 from ..crawler_core import CrawlSettings, normalize_amazon_input
+from ..customizer_repair import CUSTOMIZER_REPAIR_BLOCKERS, has_handbag_selector_mismatch, repair_handbag_customizer
 from ..etsy_sources import normalize_etsy_input
 from ..review_engine import normalize_review_source
 from ..timeouts import CrawlTimeout, TIMEOUT_FIELDS
@@ -3665,12 +3666,35 @@ class CoordinatorStore(CoordinatorObservability):
             current["imageProcessing"] = image_summary
             job = session.get(CrawlJob, item.job_id)
             settings = dict(job.settings or {}) if job is not None else {}
+            customizer_blocker = None
+            if (seo_summary.get("engine") == "codex_mcp" and settings.get("sourcePlatform", "amazon") == "amazon"
+                    and has_handbag_selector_mismatch((item.raw_payload or {}).get("customization"))):
+                seo_job_id = (current.get("externalSeo") or {}).get("jobId")
+                saved_job = None
+                if seo_job_id:
+                    saved = session.execute(text(
+                        "SELECT payload FROM gpt_jobs WHERE id=:job_id AND store_id=:store_id AND status='REVIEW_READY'"
+                    ), {"job_id": seo_job_id, "store_id": settings.get("storeId")}).scalar()
+                    saved_job = json.loads(saved) if isinstance(saved, str) else saved
+                repaired, blocker = (repair_handbag_customizer(normalized_payload, saved_job)
+                                     if saved_job else (None, "SOURCE_CONTROLS_UNVERIFIED"))
+                if repaired is not None:
+                    normalized_payload = repaired
+                    classification = dict(review_summary.get("classification") or {})
+                    tag_profile = classification.get("seoTagProfile")
+                    if isinstance(tag_profile, dict):
+                        classification["seoTagProfile"] = {**tag_profile, "isPersonalized": True}
+                        review_summary = {**review_summary, "classification": classification}
+                    current["customizerRecovery"] = {"reason": "unrelated_paid_selector", "at": utc_iso(utc_now())}
+                elif blocker:
+                    customizer_blocker = CUSTOMIZER_REPAIR_BLOCKERS[blocker]
             sync_blockers = [
                 str(b).strip()
                 for b in (
                     *(review_summary.get("syncBlockers") or []),
                     *(normalized_payload.get("syncBlockers") or []),
                     *(normalized_payload.get("customizationBlockers") or []),
+                    customizer_blocker,
                 )
                 if str(b or "").strip()
             ]
@@ -4040,11 +4064,14 @@ class CoordinatorStore(CoordinatorObservability):
                     key = str(raw_media.get("id") or raw_media.get("url") or index)
                     media.append({**raw_media, **({"alt": alt_by_id[key]} if key in alt_by_id else {})})
                 product["media"] = media
+            sync_blockers = review.get("syncBlockers") or []
+            classification = review.get("classification") or {}
+            classification_error = classification.get("reason") if classification.get("status") == "needs_review" else None
             review.update({
                 "decision": "pending",
                 "rejectionReason": None,
-                "syncError": (review.get("classification") or {}).get("reason") if (review.get("classification") or {}).get("status") == "needs_review" else None,
-                "syncStatus": "idle",
+                "syncError": " ".join(sync_blockers) if sync_blockers else classification_error,
+                "syncStatus": "failed" if sync_blockers else "idle",
                 "version": expected_version + 1,
                 "updatedAt": utc_iso(utc_now()),
             })

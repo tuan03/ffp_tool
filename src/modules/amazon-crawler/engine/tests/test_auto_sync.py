@@ -1,13 +1,58 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
+from sqlalchemy import text
+
+from engine.distributed.coordinator_models import CrawlProductItem
 from engine.distributed.coordinator_server import create_coordinator_app
+from engine.customization_converter import money
 from engine.tests.coordinator_test_support import create_coordinator_test_schema
+from engine.tests.test_customizer_repair import handbag_review_fixture
 from engine.tests.test_distributed import client_hello
 
 
 class AutoSyncTests(unittest.TestCase):
+    def test_repaired_handbag_queues_saved_seo_only_when_variant_prices_match_source(self):
+        for invalid_price in (False, True):
+            with self.subTest(invalid_price=invalid_price), tempfile.TemporaryDirectory() as directory:
+                store, claim, _ = self.prepare(directory, True, "automatic")
+                product, seo_job = handbag_review_fixture()
+                with store.sessions.begin() as session:
+                    session.execute(text("CREATE TABLE gpt_jobs (id text, store_id text, status text, payload text)"))
+                    session.execute(text("INSERT INTO gpt_jobs VALUES ('saved-seo', 'sample', 'REVIEW_READY', :payload)"),
+                                    {"payload": json.dumps(seo_job)})
+                    item = session.get(CrawlProductItem, claim["id"])
+                    item.raw_payload = {**product, "customization": seo_job["execution"]["originalSnapshot"]["customization"]}
+                    item.shopify_result = {"externalSeo": {"jobId": "saved-seo", "provider": "codex_mcp"}}
+                if invalid_price:
+                    product["variants"][-1]["price"] = money(25)
+                images = {"status": "completed"}
+                store.mark_product_image_processing(claim["id"], worker_id="worker",
+                                                    normalized_payload=product, image_summary=images)
+                self.assertTrue(store.mark_product_review_ready(claim["id"], worker_id="worker",
+                    normalized_payload=product, seo_summary={"status": "completed", "engine": "codex_mcp"},
+                    image_summary=images, review_summary={"classification": {
+                        "status": "ready", "collectionId": "gid://shopify/Collection/1", "productType": "Handbag",
+                        "seoTagProfile": {"isPersonalized": False},
+                    }}))
+                review = store.get_product_review(claim["id"], "sample")
+                self.assertEqual(review["syncStatus"], "failed" if invalid_price else "queued")
+                if invalid_price:
+                    self.assertIn("giá gốc", review["syncError"])
+                    updated = store.update_product_review(claim["id"], expected_version=review["version"],
+                                                          patch={"productTitle": "Edited SEO title"})
+                    self.assertEqual(updated["syncStatus"], "failed")
+                    self.assertEqual(updated["syncError"], review["syncError"])
+                else:
+                    sync_claim = store.claim_product_items(worker_id="publisher", store_id="sample", limit=1)[0]
+                    self.assertEqual(sync_claim["stage"], "sync")
+                    self.assertEqual(sync_claim["product"]["title"], "Saved SEO title")
+                    self.assertEqual(len(sync_claim["product"]["variants"]), 4)
+                    self.assertEqual(sync_claim["product"]["variants"][0]["price"]["amount"], 47.90)
+                    self.assertTrue(sync_claim["review"]["classification"]["seoTagProfile"]["isPersonalized"])
+
     def test_review_preserves_category_attributes_when_operator_edits_classification(self):
         with tempfile.TemporaryDirectory() as directory:
             store, claim, product = self.prepare(directory, False, "automatic")
