@@ -20,12 +20,14 @@ import urllib.request
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
+from math import prod
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from bs4 import BeautifulSoup
 
 from .amazon_availability import product_is_unavailable, unavailable_product_error
+from .amazon_customization_entry import BUY_BOX_IDS, RenderedCustomizationEntry, has_standard_purchase, offer_customization_entry, outside_offer
 from .amazon_locale import AMAZON_ORIGIN, DEFAULT_HEADERS, force_us_profile_url, html_is_location_blocked
 from .cache import RawFamilyCache
 from .bounded_http import BoundedHTTPHandler, BoundedHTTPSHandler
@@ -277,60 +279,24 @@ def _balanced_json(source: str, marker: str) -> Any | None:
     return None
 
 
-def _json_or_none(value: str) -> Any | None:
-    try:
-        return json.loads(value)
-    except (TypeError, json.JSONDecodeError):
-        return None
-
-
-def _extract_customization(html: str) -> tuple[Any | None, list[str], str | None]:
-    has_structured_signal = bool(re.search(
-        r"gc:productInfo|customizationFormLink|gc-widget|sellerConfigComponents|"
-        r"OptionChooserComponent|customizationConfig",
-        html,
-        re.I,
-    ))
-    has_customize_action = bool(re.search(
-        r'<(?:button|input|a)\b[^>]*(?:id|name)=["\'][^"\']*customi[sz][^"\']*["\']',
-        html,
-        re.I,
-    ))
-    if not has_structured_signal and not has_customize_action:
+def _extract_customization(
+    html: str, *, soup: BeautifulSoup | None = None, asin: str | None = None,
+) -> tuple[Any | None, list[str], str | None]:
+    if not re.search(r"gc:productInfo|gc-widget|sellerConfigComponents|OptionChooserComponent|"
+                     r"customi[sz]|personali[sz]|gestalt-popover-button", html, re.I):
         return None, [], None
-    soup = BeautifulSoup(html, "html.parser")
-    customization_state: dict[str, Any] = {}
+    if soup is None:
+        soup = BeautifulSoup(html, "html.parser")
+    customization_state = {}
     form_url: str | None = None
-    for node in soup.select('script[type="a-state"][data-a-state]'):
-        metadata = _json_or_none(html_module.unescape(str(node.get("data-a-state") or "")))
-        key = str(metadata.get("key") or "") if isinstance(metadata, dict) else ""
-        if not key.startswith("gc:"):
-            continue
-        body = _json_or_none(node.string or node.get_text() or "")
-        customization_state[key] = body
-        if key == "gc:productInfo" and isinstance(body, dict):
-            link = str(body.get("customizationFormLink") or "").strip()
-            if link:
-                form_url = urllib.parse.urljoin("https://www.amazon.com", html_module.unescape(link))
-    if form_url is None:
-        # Some Amazon responses contain gc:productInfo in a script that is not
-        # emitted as a valid a-state node. Recover the link from the raw source
-        # before treating the customizable product as missing its widget.
-        link_match = re.search(
-            r'["\']customizationFormLink["\']\s*:\s*["\']([^"\']+)',
-            html,
-            re.I,
-        )
-        if link_match:
-            raw_link = html_module.unescape(link_match.group(1)).replace(r"\/", "/")
-            try:
-                raw_link = bytes(raw_link, "utf-8").decode("unicode_escape")
-            except UnicodeDecodeError:
-                pass
-            form_url = urllib.parse.urljoin("https://www.amazon.com", raw_link)
+    action = None
+    if asin:
+        customization_state, form_url, action = offer_customization_entry(soup, asin)
     for script in soup.find_all("script"):
         text = script.string or script.get_text() or ""
         if not re.search(r"OptionChooserComponent|sellerConfigComponents|customizationConfig|gc-widget", text, re.I):
+            continue
+        if asin and outside_offer(script):
             continue
         stripped = text.strip()
         if stripped.startswith(("{", "[")):
@@ -343,12 +309,15 @@ def _extract_customization(html: str) -> tuple[Any | None, list[str], str | None
             parsed = _balanced_json(text, marker)
             if parsed is not None:
                 return parsed, [], form_url
-    if customization_state:
+    if customization_state and (form_url or "gc:productInfo" in customization_state):
         warning = [] if form_url else ["Amazon customization state does not include a form URL."]
         return {"state": customization_state}, warning, form_url
     if form_url:
         return None, [], form_url
-    return None, ["Amazon indicates customization, but its widget payload could not be parsed."], form_url
+    widget_node = soup.find(id="gc-widget")
+    if action is not None or (widget_node is not None and not outside_offer(widget_node)):
+        return None, ["Amazon indicates customization, but its widget payload could not be parsed."], None
+    return None, [], None
 
 
 def _extract_json_map(html: str, key: str) -> dict[str, Any]:
@@ -489,49 +458,65 @@ def _extract_high_resolution_images(html: str, source_asin: str) -> list[dict[st
     return images
 
 
-def _extract_dimensions(html: str, current_asin: str) -> tuple[dict[str, list[str]], dict[str, dict[str, str]]]:
+def _variation_dimension_order(html: str, known_keys: list[str]) -> list[str]:
+    # Amazon's label and value maps can have a different key order than its positional arrays.
+    for match in re.finditer(r"""(?:["']dimensions["']\s*:|\bdimensions\s*=)\s*(?=\[)""", html):
+        order = _balanced_json_array(html, match.end())
+        if (
+            order and len(order) == len(known_keys)
+            and all(isinstance(key, str) for key in order)
+            and set(order) == set(known_keys)
+        ):
+            return order
+    return known_keys
+
+
+def _extract_dimensions(
+    html: str, soup: BeautifulSoup, current_asin: str,
+) -> tuple[dict[str, list[str]], dict[str, dict[str, str]], int | None]:
     labels_raw = _extract_json_map(html, "variationDisplayLabels")
     values_raw = _extract_json_map(html, "variationValues")
     display_raw = _extract_json_map(html, "dimensionValuesDisplayData")
-    dimensions: dict[str, list[str]] = {}
-    labels: list[str] = []
-    if labels_raw:
-        for key, label in labels_raw.items():
-            labels.append(_clean_text(str(label or key)))
-    elif values_raw:
-        labels = [_clean_text(str(key)) for key in values_raw]
-    for index, label in enumerate(labels):
-        raw_values: Any = None
-        if index < len(values_raw):
-            raw_values = list(values_raw.values())[index]
-        if isinstance(raw_values, list):
-            dimensions[label] = [_clean_text(str(value)) for value in raw_values if _clean_text(str(value))]
+    known_keys = list(dict.fromkeys((*labels_raw, *values_raw)))
+    dimension_keys = _variation_dimension_order(html, known_keys)
+    labels = {key: _clean_text(str(labels_raw.get(key) or key)) for key in dimension_keys}
+    values_by_key = {
+        key: [_clean_text(str(value)) if value is not None else "" for value in values]
+        for key, values in values_raw.items()
+        if isinstance(values, list)
+    }
+    dimensions = {
+        labels[key]: [value for value in values_by_key[key] if value]
+        for key in dimension_keys if key in values_by_key
+    }
     asin_options: dict[str, dict[str, str]] = {}
     for asin, raw_values in display_raw.items():
         if not ASIN_RE.fullmatch(str(asin)) or not isinstance(raw_values, list):
             continue
         asin_options[str(asin).upper()] = {
-            label: _clean_text(str(raw_values[index]))
-            for index, label in enumerate(labels)
-            if index < len(raw_values) and _clean_text(str(raw_values[index]))
+            labels[key]: value
+            for key, raw_value in zip(dimension_keys, raw_values)
+            if raw_value is not None and (value := _clean_text(str(raw_value)))
         }
     dimension_map = _extract_json_map(html, "dimensionToAsinMap")
-    ordered_values = [value for value in values_raw.values() if isinstance(value, list)]
+    indexed_options: dict[str, dict[str, str]] = {}
     for raw_combination, asin_value in dimension_map.items():
-        asin = str(asin_value.get("asin") if isinstance(asin_value, dict) else asin_value or "").upper()
+        raw_asin = asin_value.get("asin") if isinstance(asin_value, dict) else asin_value
+        asin = str(raw_asin or "").upper()
         if not ASIN_RE.fullmatch(asin):
             continue
-        indexes = [int(value) for value in re.findall(r"\d+", str(raw_combination))]
-        options: dict[str, str] = {}
-        for index, label in enumerate(labels):
-            if index >= len(indexes) or index >= len(ordered_values):
-                continue
-            values = ordered_values[index]
-            value_index = indexes[index]
-            if value_index < len(values):
-                options[label] = _clean_text(str(values[value_index]))
-        asin_options.setdefault(asin, options)
-    soup = BeautifulSoup(html, "html.parser")
+        asin_options.setdefault(asin, {})
+        if not re.fullmatch(r"[0-9]{1,9}(?:_[0-9]{1,9})*", raw_combination):
+            continue
+        indexes = [int(value) for value in raw_combination.split("_")]
+        options = {
+            labels[key]: values[index]
+            for key, index in zip(dimension_keys, indexes)
+            if (values := values_by_key.get(key)) and index < len(values) and values[index]
+        }
+        asin_options[asin] = {**options, **asin_options[asin]}
+        if len(options) == len(indexes) == len(dimension_keys):
+            indexed_options[asin] = options
     variant_selectors = (
         "#twister [data-asin]",
         "[id^='variation_'] [data-asin]",
@@ -549,7 +534,25 @@ def _extract_dimensions(html: str, current_asin: str) -> tuple[dict[str, list[st
             bucket = dimensions.setdefault(label, [])
             if value.casefold() not in {existing.casefold() for existing in bucket}:
                 bucket.append(value)
-    return dimensions, asin_options
+    # A complete map describes only the combinations Amazon offers, even when option lists overlap sparsely.
+    has_complete_map = (
+        bool(indexed_options)
+        and len(indexed_options) == len(dimension_map)
+        and indexed_options == asin_options
+        and all(
+            {options.get(label) for options in indexed_options.values()} == set(values)
+            for label, values in dimensions.items()
+        )
+    )
+    return dimensions, asin_options, len(indexed_options) if has_complete_map else None
+
+
+def _expected_variant_count(
+    dimensions: dict[str, list[str]], discovered_count: int, declared_count: int | None,
+) -> int:
+    if declared_count == discovered_count:
+        return discovered_count
+    return max(discovered_count, prod(max(1, len(values)) for values in dimensions.values()))
 
 
 def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, Any]:
@@ -635,8 +638,15 @@ def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, An
                     "amazonImageId": image_id,
                     "isMain": len(images) == 0,
                 })
-    dimensions, asin_options = _extract_dimensions(html, canonical_asin)
-    customization_raw, customization_warnings, customization_form_url = _extract_customization(html)
+    dimensions, asin_options, declared_variant_count = _extract_dimensions(html, soup, canonical_asin)
+    customization_raw, customization_warnings, customization_form_url = _extract_customization(html, soup=soup, asin=canonical_asin)
+    purchase_state = None
+    if not (customization_raw or customization_form_url or customization_warnings):
+        if has_standard_purchase(soup):
+            purchase_state = "standard"
+        elif (soup.find("input", attrs={"name": "customizers", "type": "hidden"}) is not None
+              or soup.find(id=BUY_BOX_IDS, attrs={"aria-busy": "true"}) is not None):
+            purchase_state = "unconfirmed"
     return {
         "asin": canonical_asin, "parentAsin": _extract_parent_asin(html, canonical_asin),
         "url": f"https://www.amazon.com/dp/{canonical_asin}", "requestedUrl": url,
@@ -644,8 +654,10 @@ def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, An
         "categories": categories, "productDetails": product_details,
         "price": price, "productUnavailable": product_unavailable,
         "media": images, "dimensions": dimensions, "asinOptions": asin_options,
+        "declaredVariantCount": declared_variant_count,
         "customizationRaw": customization_raw, "customizationWarnings": customization_warnings,
         "customizationFormUrl": customization_form_url,
+        "purchaseState": purchase_state,
     }
 
 
@@ -991,6 +1003,8 @@ class PartialCrawlError(RuntimeError):
             "PARSER_ERROR": "Amazon HTML parser could not read a child product; check for HTML changes.",
             "NOT_FOUND": "Đã bỏ qua ASIN không tồn tại trên Amazon; các sản phẩm đủ dữ liệu vẫn được giữ lại.",
         }.get(code, "Amazon family has missing variant or media data.")
+        if reason == "customization_incomplete":
+            message = "Cần kiểm tra form Customize cho ASIN " + ", ".join(asin_status["failedAsins"]) + "."
         super().__init__(message)
         self.products = products
         self.retry_after = retry_after
@@ -1347,7 +1361,7 @@ class AmazonCrawler:
 
     @staticmethod
     def _has_customization_entry(child: dict[str, Any]) -> bool:
-        return bool(child.get("customizationFormUrl"))
+        return bool(child.get("customizationFormUrl") or (child.get("customizationRaw") and not child.get("customizationWarnings")))
 
     @bounded_method("customization", "customization_timeout_seconds")
     @observed_stage("customization_entry")
@@ -1357,12 +1371,13 @@ class AmazonCrawler:
         asin: str,
         source: str,
         options: dict[str, str],
+        allow_standard_purchase: bool = False,
     ) -> tuple[dict[str, Any] | None, list[str]]:
         url = f"https://www.amazon.com/dp/{asin}"
         errors: list[str] = []
         self._report_progress(
             phase="customization",
-            message=f"Customize của {asin} bị thiếu payload; đang thử lại bằng proxy khác...",
+            message=f"Đang kiểm tra lại form Customize cho {asin}...",
             source=source,
             item_updates={"status": "running", "currentAsin": asin, "currentOptions": options},
         )
@@ -1372,33 +1387,41 @@ class AmazonCrawler:
             refreshed = parse_product_html(html, asin, url)
             if refreshed.get("asin") != asin:
                 raise ValueError(f"Amazon returned {refreshed.get('asin') or 'an unknown ASIN'}.")
-            if self._has_customization_entry(refreshed):
+            if self._has_customization_entry(refreshed) or (allow_standard_purchase and refreshed.get("purchaseState") == "standard"):
                 return refreshed, []
             errors.append("HTTP retry still omitted gc:productInfo or customizationFormLink")
         except Exception as error:
             check_deadline()
-            if isinstance(error, InterruptedError) or (isinstance(error, FetchFailure) and error.reason in {"http_429", "http_503"}):
+            if isinstance(error, InterruptedError) or (isinstance(error, FetchFailure) and error.reason in {"http_429", "http_503", "captcha_skipped"}):
                 raise
             errors.append(f"HTTP retry: {_exception_message(error)}")
 
         self._report_progress(
             phase="customization",
-            message=f"Proxy retry chưa có Customize cho {asin}; đang render bằng Playwright...",
+            message=f"Đang mở Customize trong trình duyệt để xác minh {asin}...",
             source=source,
             item_updates={"status": "running", "currentAsin": asin, "currentOptions": options},
         )
         try:
             fetch_customization_entry = getattr(self.browser_pool, "fetch_customization_entry", None)
             if callable(fetch_customization_entry):
-                html = fetch_customization_entry(url, cancel_event=self.cancel_event)
+                entry = fetch_customization_entry(url, cancel_event=self.cancel_event)
             else:
-                html = self.browser_pool.fetch(url, cancel_event=self.cancel_event)
+                entry = self.browser_pool.fetch(url, cancel_event=self.cancel_event)
+            if isinstance(entry, RenderedCustomizationEntry) and not entry.asin_verified:
+                raise ValueError(f"The rendered offer could not be matched to ASIN {asin}.")
+            html = entry.product_html if isinstance(entry, RenderedCustomizationEntry) else entry
             refreshed = parse_product_html(html, asin, url)
             if refreshed.get("asin") != asin:
                 raise ValueError(f"Amazon returned {refreshed.get('asin') or 'an unknown ASIN'}.")
-            if self._has_customization_entry(refreshed):
+            if isinstance(entry, RenderedCustomizationEntry) and entry.form_url:
+                refreshed["customizationFormUrl"] = entry.form_url
+                refreshed["customizationWarnings"] = []
+            if self._has_customization_entry(refreshed) or (allow_standard_purchase and refreshed.get("purchaseState") == "standard"):
                 return refreshed, []
-            errors.append("Playwright response still omitted gc:productInfo or customizationFormLink")
+            refreshed["customizationWarnings"] = [f"ASIN {asin}: Could not verify the Customize form for this offer."]
+            refreshed["customizationNeedsReview"] = True
+            return refreshed, []
         except (InterruptedError, CaptchaTimeout, CrawlTimeout, FetchFailure):
             raise
         except Exception as error:
@@ -1412,7 +1435,7 @@ class AmazonCrawler:
         *,
         form_url: str,
         customization_raw: Any,
-    ) -> tuple[Any, list[str], bool]:
+    ) -> tuple[Any, list[str], Literal["complete", "needs_review", "unverified"]]:
         warnings: list[str] = []
         try:
             with acquire_slot(self._http_slots, self.cancel_event):
@@ -1421,10 +1444,10 @@ class AmazonCrawler:
             if widget is None:
                 raise ValueError("Customize form did not contain #gc-widget data.")
             warnings.extend(widget_warnings)
-            return {"state": customization_raw, "widget": widget}, warnings, True
+            return {"state": customization_raw, "widget": widget}, warnings, "complete"
         except Exception as http_error:
             check_deadline()
-            if isinstance(http_error, FetchFailure) and http_error.reason in {"http_429", "http_503"}:
+            if isinstance(http_error, InterruptedError) or (isinstance(http_error, FetchFailure) and http_error.reason in {"http_429", "http_503", "captcha_skipped"}):
                 raise
             try:
                 fetch_customization_form = getattr(self.browser_pool, "fetch_customization_form", None)
@@ -1434,10 +1457,12 @@ class AmazonCrawler:
                     form_html = self.browser_pool.fetch(form_url, cancel_event=self.cancel_event)
                 widget, widget_warnings, _ = _extract_customization(form_html)
                 if widget is None:
-                    raise ValueError("Customize form did not contain widget data after Playwright rendering.")
+                    return None, ["Customize form did not contain widget data after browser verification."], "needs_review"
                 warnings.extend(widget_warnings)
-                return {"state": customization_raw, "widget": widget}, warnings, True
+                return {"state": customization_raw, "widget": widget}, warnings, "complete"
             except Exception as browser_error:
+                if isinstance(browser_error, FetchFailure) and browser_error.reason == "html_changed":
+                    return None, ["Customize form did not contain widget data after browser verification."], "needs_review"
                 if isinstance(browser_error, (CrawlTimeout, FetchFailure, CaptchaTimeout, InterruptedError)):
                     raise
                 if isinstance(http_error, CrawlTimeout):
@@ -1446,63 +1471,7 @@ class AmazonCrawler:
                     f"Customization form fetch failed: {_exception_message(http_error)}; "
                     f"Playwright {_exception_message(browser_error)}"
                 )
-                return customization_raw, warnings, False
-
-    def _retry_family_customization(
-        self,
-        *,
-        variants: list[dict[str, Any]],
-        source: str,
-    ) -> None:
-        candidates = [
-            variant
-            for variant in variants
-            if (variant.get("customization") is None or variant.get("customizationComplete") is not True)
-            and (variant.get("diagnostics") or {}).get("fetchMode") != "failed"
-            and variant.get("hasCustomizationSignal") is True
-        ]
-        for variant in candidates:
-            child_key = f"{variant['asin']}:{self.settings.amazon_zip}:us-v1"
-            if self.cache.load_failure(child_key) is not None:
-                continue
-            try:
-                self._retry_variant_customization(variant, source)
-            except (FetchFailure, CaptchaTimeout, CrawlTimeout) as error:
-                check_deadline()
-                policy = classify_crawl_failure(error)
-                self.cache.save_failure(child_key, status=policy["status"], reason=policy["reason"],
-                    retry_after_seconds=policy["retryAfterSeconds"],
-                    details={key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy})
-                variant["customizationComplete"] = False
-                variant["warnings"] = [*variant.get("warnings", []), f"Customization retry failed: {_exception_message(error)}"]
-
-    def _retry_variant_customization(self, variant: dict[str, Any], source: str) -> None:
-        recovered, recovery_errors = self._recover_customization_entry(
-            asin=str(variant["asin"]), source=source, options=dict(variant.get("options") or {}),
-        )
-        if recovered is None:
-            variant["customizationComplete"] = False
-            variant["warnings"] = [
-                "Family contains Amazon Customize, but this child ASIN omitted its form payload after retries: " + "; ".join(recovery_errors)
-            ]
-            return
-        customization_raw = recovered.get("customizationRaw")
-        warnings = list(recovered.get("customizationWarnings", []))
-        form_url = recovered.get("customizationFormUrl")
-        customization_complete = not warnings
-        if form_url:
-            customization_raw, form_warnings, form_complete = self._fetch_customization_form(
-                form_url=str(form_url), customization_raw=customization_raw,
-            )
-            warnings.extend(form_warnings)
-            customization_complete = customization_complete and form_complete
-        customization, normalization_warnings = normalize_customization(customization_raw) if customization_raw is not None else (None, [])
-        warnings.extend(normalization_warnings)
-        variant["customizationRaw"] = customization_raw
-        variant["customization"] = customization
-        variant["customizationFingerprint"] = customization.get("fingerprint") if customization else None
-        variant["customizationComplete"] = customization_complete and customization is not None
-        variant["warnings"] = warnings
+                return customization_raw, warnings, "unverified"
 
     @bounded_method("asin", "asin_timeout_seconds")
     def _crawl_family(
@@ -1587,9 +1556,11 @@ class AmazonCrawler:
             self.cache.append_checkpoint(cache_key, "parent_complete", {"parent": parent, "diagnostics": diagnostics})
         parent_asin = parent["parentAsin"]
         asin_options: dict[str, dict[str, str]] = dict(parent["asinOptions"])
+        declared_variant_count = parent.get("declaredVariantCount")
         if checkpoint_matrix is not None:
             asin_options = deepcopy(checkpoint_matrix["asinOptions"])
             parent["dimensions"] = deepcopy(checkpoint_matrix["dimensions"])
+            declared_variant_count = checkpoint_matrix.get("declaredVariantCount", declared_variant_count)
             if isinstance(checkpoint_matrix.get("diagnostics"), dict):
                 diagnostics.update(deepcopy(checkpoint_matrix["diagnostics"]))
         diagnostics.update(trace_fields())
@@ -1599,10 +1570,7 @@ class AmazonCrawler:
         # price/media/customization. Only the ASIN actually rendered on the page
         # is guaranteed to be a source variant.
         asin_options.setdefault(parent["asin"], {})
-        expected_count = 1
-        for values in parent["dimensions"].values():
-            expected_count *= max(1, len(values))
-        expected_count = max(expected_count, len(asin_options))
+        expected_count = _expected_variant_count(parent["dimensions"], len(asin_options), declared_variant_count)
         sweep = getattr(self.browser_pool, "sweep_variant_matrix", None)
         if (
             len(asin_options) < expected_count and callable(sweep) and not parent.get("productUnavailable")
@@ -1624,23 +1592,27 @@ class AmazonCrawler:
             try:
                 for swept_html in sweep(normalized.canonical_url, cap=self.settings.max_matrix_variants, cancel_event=self.cancel_event):
                     swept = parse_product_html(swept_html, parent_asin, normalized.canonical_url)
+                    swept_options = swept["asinOptions"]
+                    if swept["declaredVariantCount"] is not None and asin_options.keys() <= swept_options.keys():
+                        declared_variant_count = swept["declaredVariantCount"]
+                        parent["dimensions"] = swept["dimensions"]
+                        asin_options.update(swept_options)
+                        break
                     for label, values in swept["dimensions"].items():
                         bucket = parent["dimensions"].setdefault(label, [])
                         for value in values:
                             if value.casefold() not in {existing.casefold() for existing in bucket}:
                                 bucket.append(value)
-                    for asin, options in swept["asinOptions"].items():
-                        asin_options.setdefault(asin, options)
+                    for asin, options in swept_options.items():
+                        asin_options[asin] = {**options, **asin_options.get(asin, {})}
                     if len(asin_options) >= self.settings.max_matrix_variants:
                         break
             except (InterruptedError, CaptchaTimeout, CrawlTimeout):
                 raise
             except Exception as error:
                 diagnostics["matrixWarning"] = f"Variant matrix browser sweep failed: {_exception_message(error)}"
-            expected_count = 1
-            for values in parent["dimensions"].values():
-                expected_count *= max(1, len(values))
-            expected_count = max(expected_count, len(asin_options))
+            expected_count = _expected_variant_count(parent["dimensions"], len(asin_options), declared_variant_count)
+        parent["declaredVariantCount"] = declared_variant_count
         discovered_asins = list(asin_options)
         is_capped = len(discovered_asins) > self.settings.max_matrix_variants
         discovered_asins = discovered_asins[:self.settings.max_matrix_variants]
@@ -1648,6 +1620,7 @@ class AmazonCrawler:
         if checkpoint_matrix is None or checkpoint_matrix.get("complete") is not True:
             self.cache.append_checkpoint(cache_key, "matrix_complete" if matrix_is_complete else "matrix_snapshot", {
                 "asinOptions": asin_options, "dimensions": parent["dimensions"],
+                "declaredVariantCount": declared_variant_count,
                 "expectedCount": expected_count, "isCapped": is_capped, "complete": matrix_is_complete,
                 "diagnostics": diagnostics,
             })
@@ -1792,24 +1765,29 @@ class AmazonCrawler:
                 customization_raw = child.get("customizationRaw")
                 form_url = child.get("customizationFormUrl")
                 customization_warnings = list(child.get("customizationWarnings", []))
+                needs_customize_review = False
                 has_customization_signal = bool(
                     customization_raw is not None
                     or form_url
                     or child.get("customizationWarnings")
                 )
-                if child.get("customizationWarnings") and not self._has_customization_entry(child):
+                unconfirmed_offer = child.get("purchaseState") == "unconfirmed"
+                if unconfirmed_offer or (customization_warnings and not self._has_customization_entry(child)):
                     recovered_child, recovery_errors = self._recover_customization_entry(
                         asin=asin,
                         source=normalized.source,
                         options=options,
+                        allow_standard_purchase=unconfirmed_offer,
                     )
                     if recovered_child is not None:
                         customization_raw = recovered_child.get("customizationRaw")
                         form_url = recovered_child.get("customizationFormUrl")
                         customization_warnings = list(recovered_child.get("customizationWarnings", []))
+                        needs_customize_review = recovered_child.get("customizationNeedsReview") is True
+                        has_customization_signal = has_customization_signal or bool(form_url or customization_raw)
                     else:
                         customization_warnings = [
-                            "Amazon indicated customization but omitted its form payload after HTTP and Playwright retries: "
+                            f"Could not verify Customize for ASIN {asin}: "
                             + "; ".join(recovery_errors)
                         ]
                 customization_complete = not customization_warnings
@@ -1829,15 +1807,25 @@ class AmazonCrawler:
                             "activeVariants": current_active_snapshot,
                         },
                     )
-                    customization_raw, form_warnings, form_complete = self._fetch_customization_form(
+                    customization_raw, form_warnings, form_status = self._fetch_customization_form(
                         form_url=str(form_url),
                         customization_raw=customization_raw,
                     )
-                    warnings.extend(form_warnings)
-                    customization_complete = customization_complete and form_complete
+                    warnings.extend(f"ASIN {asin}: {warning}" for warning in form_warnings)
+                    needs_customize_review = form_status == "needs_review"
+                    customization_complete = customization_complete and form_status == "complete"
                 if child["asin"] != asin:
                     warnings.append(f"Requested child ASIN {asin}, but Amazon returned {child['asin']}.")
                 normalized_customization, custom_warnings = normalize_customization(customization_raw) if customization_raw is not None else (None, [])
+                if normalized_customization:
+                    form_asin = str(normalized_customization["source"].get("asin") or "").upper()
+                    if form_asin and form_asin != asin:
+                        warnings.append(f"Customize for ASIN {asin} returned a different ASIN ({form_asin}).")
+                        needs_customize_review = True
+                        normalized_customization = customization_raw = None
+                customization_complete = customization_complete and not needs_customize_review and (
+                    not has_customization_signal or normalized_customization is not None
+                )
                 warnings.extend(custom_warnings)
                 self.cache.clear_failure(child_key)
                 variant = {
@@ -1849,6 +1837,7 @@ class AmazonCrawler:
                     "customizationRaw": customization_raw, "customization": normalized_customization,
                     "customizationFingerprint": normalized_customization.get("fingerprint") if normalized_customization else None,
                     "customizationComplete": customization_complete,
+                    **({"customizationNeedsReview": True} if needs_customize_review else {}),
                     "hasCustomizationSignal": has_customization_signal,
                     "priceInference": {"isInferred": False, "sourceAsins": []}, "warnings": warnings,
                     "diagnostics": child_diagnostics,
@@ -1885,10 +1874,6 @@ class AmazonCrawler:
             if not expected_asins or completed_asins != expected_asins:
                 return
 
-            self._retry_family_customization(
-                variants=group_variants,
-                source=normalized.source,
-            )
             self._infer_consensus_prices(group_variants)
             group_family = {
                 "parentAsin": parent_asin,
@@ -1904,7 +1889,7 @@ class AmazonCrawler:
                     "dimensions": parent["dimensions"],
                     "expectedCount": expected_count,
                     "discoveredCount": len(asin_options),
-                    "complete": not is_capped and len(asin_options) >= expected_count,
+                    "complete": matrix_is_complete,
                     "safetyCap": self.settings.max_matrix_variants,
                 },
                 "customizationChecked": all(
@@ -1988,18 +1973,15 @@ class AmazonCrawler:
                 )
         order = {asin: index for index, asin in enumerate(discovered_asins)}
         variants.sort(key=lambda item: order.get(item["asin"], len(order)))
-        self._retry_family_customization(variants=variants, source=normalized.source)
         self._infer_consensus_prices(variants)
         family = {
             "parentAsin": parent_asin, "canonicalUrl": f"https://www.amazon.com/dp/{parent_asin}",
             "sourceTitle": parent["title"], "description": parent.get("description"), "bulletPoints": parent.get("bulletPoints", []),
             "categories": parent.get("categories", []), "productDetails": parent.get("productDetails", {}), "media": parent.get("media", []),
             "sourceVariants": variants,
-            "variantMatrix": {"dimensions": parent["dimensions"], "expectedCount": expected_count, "discoveredCount": len(asin_options), "complete": not is_capped and len(asin_options) >= expected_count, "safetyCap": self.settings.max_matrix_variants},
+            "variantMatrix": {"dimensions": parent["dimensions"], "expectedCount": expected_count, "discoveredCount": len(asin_options), "complete": matrix_is_complete, "safetyCap": self.settings.max_matrix_variants},
             "customizationChecked": all(variant.get("customizationComplete") is True for variant in variants), "diagnostics": diagnostics,
         }
-        if is_capped:
-            family["variantMatrix"]["complete"] = False
         is_complete = (
             family["variantMatrix"]["complete"] and family["customizationChecked"]
             and all(self._variant_cache_complete(variant) for variant in variants)
@@ -2025,13 +2007,15 @@ class AmazonCrawler:
         return family
 
     @staticmethod
-    def _variant_cache_complete(variant: dict[str, Any]) -> bool:
+    def _variant_page_complete(variant: dict[str, Any]) -> bool:
         return bool(
             variant.get("price") is not None
-            and variant.get("customizationComplete") is True
             and (variant.get("diagnostics") or {}).get("fetchMode") != "failed"
             and not any("gallery" in str(warning).casefold() for warning in variant.get("warnings", []))
         )
+
+    def _variant_cache_complete(self, variant: dict[str, Any]) -> bool:
+        return variant.get("customizationComplete") is True and self._variant_page_complete(variant)
 
     def _family_asin_status(self, family: dict[str, Any]) -> dict[str, list[str]]:
         completed_asins: list[str] = []
@@ -2046,6 +2030,9 @@ class AmazonCrawler:
                 completed_asins.append(asin)
                 continue
             failed_asins.append(asin)
+            if variant.get("customizationNeedsReview") and self._variant_page_complete(variant):
+                non_retryable_asins.append(asin)
+                continue
             failure = self.cache.load_failure(f"{asin}:{self.settings.amazon_zip}:us-v1")
             if variant.get("productUnavailable") or variant.get("productNotFound") or variant.get("productAccessBlocked") or (failure is not None and failure.get("status") in {"not_found", "parser_error", "invalid_asin", "product_unavailable"}):
                 non_retryable_asins.append(asin)
@@ -2259,9 +2246,10 @@ class AmazonCrawler:
                 remaining_dimensions.pop(mapped_split_attribute, None)
             matrix = deepcopy(family["variantMatrix"])
             matrix["dimensions"] = remaining_dimensions
-            remaining_expected = 1
-            for values in matrix["dimensions"].values():
-                remaining_expected *= max(1, len(values))
+            remaining_expected = (
+                len(source_variants) if matrix.get("complete") is True
+                else prod(max(1, len(values)) for values in remaining_dimensions.values())
+            )
             matrix["expectedCount"] = remaining_expected
             matrix["discoveredCount"] = len(source_variants)
             was_capped = (
@@ -2394,6 +2382,7 @@ class AmazonCrawler:
                     asin_status["retryableAsins"] or matrix.get("complete") is False
                 )
                 terminal_failure = terminal_failures[0] if terminal_failures else None
+                customize_review_asins = {v["asin"] for v in family["sourceVariants"] if v.get("customizationNeedsReview")}
                 retry_after = max(
                     (failure["retryAfter"] for failure in failures),
                     default=(datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat() if retryable else (
@@ -2411,6 +2400,8 @@ class AmazonCrawler:
                     reason, code = next(failure["reason"] for failure in failures if failure.get("reason") in {"http_429", "http_503"}), "PARTIAL_CRAWL"
                 elif is_capped:
                     reason, code = "variant_limit", "PARTIAL_CRAWL"
+                elif customize_review_asins and not retryable and customize_review_asins == set(asin_status["failedAsins"]):
+                    reason, code = "customization_incomplete", "PARTIAL_CRAWL"
                 elif asin_status["retryableAsins"] and asin_status["nonRetryableAsins"]:
                     reason, code = "mixed_failures", "PARTIAL_CRAWL"
                 elif terminal_failure and not retryable:
@@ -2510,7 +2501,7 @@ class AmazonCrawler:
                     errors.append(input_error)
                     input_errors.append(input_error)
                     item_status = "failed"
-                    item_message = str(error) if error.reason in {"product_unavailable", "not_found", "captcha_skipped"} else (
+                    item_message = str(error) if error.reason in {"product_unavailable", "not_found", "captcha_skipped", "customization_incomplete"} else (
                         "Cào chưa đủ dữ liệu; sẽ thử lại phần thiếu." if error.retryable else "Cào chưa đủ dữ liệu; cần kiểm tra, không tự thử lại."
                     )
                 except Exception as error:

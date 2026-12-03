@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from engine.cache import RawFamilyCache
+from engine.cache import CACHE_SCHEMA_VERSION, RawFamilyCache
 from engine.cache_storage import CacheLimits
 from engine.tests.test_core import cache_family, cache_partial, source_variant
 
@@ -62,7 +62,8 @@ class CacheIntegrityTests(unittest.TestCase):
     def test_deeply_nested_invalid_cache_is_quarantined(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = RawFamilyCache(Path(directory))
-            cache._path(KEY).write_text('{"schemaVersion":8,"family":' + '[' * 1500 + '0' + ']' * 1500 + '}', encoding="utf-8")
+            nested_family = "[" * 1500 + "0" + "]" * 1500
+            cache._path(KEY).write_text(f'{{"schemaVersion":{CACHE_SCHEMA_VERSION},"family":{nested_family}}}', encoding="utf-8")
             self.assertIsNone(cache.load(KEY))
             self.assertEqual(cache.metrics_snapshot()["corrupt"], 1)
 
@@ -194,9 +195,26 @@ class CacheIntegrityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cache = RawFamilyCache(Path(directory))
             path = cache._path(KEY)
-            path.write_text(json.dumps({"schemaVersion": 8, "family": cache_family()}), encoding="utf-8")
+            path.write_text(json.dumps({"schemaVersion": CACHE_SCHEMA_VERSION, "family": cache_family()}), encoding="utf-8")
             self.assertIsNotNone(cache.load(KEY))
             self.assertIn("checksum", json.loads(path.read_text(encoding="utf-8")))
+
+    def test_stale_variant_cache_does_not_block_new_checkpoints(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache = RawFamilyCache(Path(directory))
+            checkpoint_key = "B012345679:90001:us-v1"
+            parent = cache_partial()["parent"]
+            with patch("engine.cache.CACHE_SCHEMA_VERSION", CACHE_SCHEMA_VERSION - 1):
+                cache.save(KEY, cache_family())
+                cache.append_checkpoint(checkpoint_key, "parent_complete", {"parent": parent})
+            self.assertIsNone(cache.load(KEY))
+            self.assertIsNone(cache.load_checkpoint(checkpoint_key))
+            self.assertFalse(cache._checkpoint_path(checkpoint_key).exists())
+
+            cache.append_checkpoint(KEY, "parent_complete", {"parent": parent})
+            resumed = cache.load_checkpoint(KEY)
+            self.assertIsNotNone(resumed)
+            self.assertEqual(resumed["parent"]["parent"], parent)
 
     def test_oversized_file_is_rejected_before_json_decode(self):
         with tempfile.TemporaryDirectory() as directory:

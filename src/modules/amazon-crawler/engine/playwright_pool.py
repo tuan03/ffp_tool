@@ -6,14 +6,17 @@ from .observability import mark_captcha, observe_attempt, observed_stage, redact
 
 import asyncio
 import concurrent.futures
+import json
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TypeVar
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
+from .amazon_customization_entry import ACTION_LABEL, BUY_BOX_IDS, RenderedCustomizationEntry, customization_form_url, has_standard_purchase, offer_customization_entry
 from .amazon_locale import USER_AGENT, force_us_profile_url, html_is_location_blocked, playwright_us_cookies
 from .proxy_profiles import ProxyAssignment
 from .retry_policy import FetchFailure, captcha_skip_failure, html_is_captcha, parser_failure, response_failure, retry_delay
@@ -726,6 +729,7 @@ class PlaywrightPool:
         route: str,
         allow_manual_captcha: bool,
         customization_markers: tuple[str, ...] | None = None,
+        inspect_page: Callable[[Any], Awaitable[None]] | None = None,
     ) -> tuple[str, int]:
         async def fetch_from_context(index: int, context: Any) -> tuple[str, int]:
             page: Any = None
@@ -780,6 +784,8 @@ class PlaywrightPool:
                     for marker in customization_markers
                 ):
                     raise parser_failure("customization")
+                if inspect_page is not None:
+                    await inspect_page(page)
                 return html, index
             except Exception as error:
                 message = str(error).casefold()
@@ -807,6 +813,7 @@ class PlaywrightPool:
         cancel_event: threading.Event | None,
         prefer_proxy: bool = False,
         customization_markers: tuple[str, ...] | None = None,
+        inspect_page: Callable[[Any], Awaitable[None]] | None = None,
     ) -> tuple[str, list[dict[str, Any]]]:
         last_error: Exception | None = None
         diagnostics: list[dict[str, Any]] = []
@@ -832,6 +839,8 @@ class PlaywrightPool:
                 }
                 if customization_markers is not None:
                     fetch_options["customization_markers"] = customization_markers
+                if inspect_page is not None:
+                    fetch_options["inspect_page"] = inspect_page
                 with transport_context(attempt=attempt, route=route), trace_scope(attempt=attempt, route=route):
                     html, profile_index = await self._fetch_once(url, cancel_event, **fetch_options)
                 assignment = self.proxy_assignments[profile_index]
@@ -987,17 +996,92 @@ class PlaywrightPool:
             self._thread_diagnostics.attempts = list(getattr(error, "diagnostics", []))
             raise
 
+    @staticmethod
+    async def _open_customization_entry(page: Any, asin: str, *, timeout_ms: int = 5_000) -> RenderedCustomizationEntry:
+        from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+        await page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+        html = await page.content()
+        soup = BeautifulSoup(html, "html.parser")
+        selected = soup.select_one("input#ASIN")
+        if selected is None or str(selected.get("value", "")).upper() != asin:
+            return RenderedCustomizationEntry(html, None, asin_verified=False)
+        _, form, action = offer_customization_entry(soup, asin)
+        if not form and action is None and not has_standard_purchase(soup):
+            # A previous read found a real signal; allow an asynchronously inserted buy box to finish.
+            try:
+                await page.wait_for_selector(
+                    'button#gestalt-popover-button-announce, #customizeNow, #customize-now-button, '
+                    'a[href*="/customization/form"], script[data-a-state*="gc:productInfo"], '
+                    'button:text-matches("^(customize|personalize) now$", "i")',
+                    state="attached", timeout=timeout_ms,
+                )
+            except PlaywrightTimeout:
+                pass
+            html = await page.content()
+            soup = BeautifulSoup(html, "html.parser")
+            selected = soup.select_one("input#ASIN")
+            if selected is None or str(selected.get("value", "")).upper() != asin:
+                return RenderedCustomizationEntry(html, None, asin_verified=False)
+            _, form, action = offer_customization_entry(soup, asin)
+        if form or action is None:
+            return RenderedCustomizationEntry(html, form)
+
+        area = next((node for node in action.parents if node.get("id") in BUY_BOX_IDS), None)
+        scope = page.locator(f'[id={json.dumps(area["id"])}]:visible').first if area else page
+        if action.get("id"):
+            button = scope.locator(f'[id={json.dumps(action["id"])}]:visible').first
+        else:
+            role = "link" if action.name == "a" and action.get("role") != "button" else "button"
+            button = scope.get_by_role(role, name=ACTION_LABEL).first
+
+        received = asyncio.Event()
+        def capture(request: Any) -> None:
+            nonlocal form
+            candidate = customization_form_url(request.url, asin)
+            if candidate and not form:
+                form = candidate
+                received.set()
+
+        page.on("request", capture)
+        try:
+            try:
+                await button.click(timeout=timeout_ms)
+                await asyncio.wait_for(received.wait(), timeout=timeout_ms / 1000)
+            except (PlaywrightTimeout, asyncio.TimeoutError):
+                pass
+            if not form:
+                # Some popovers insert the configuration into the product DOM without navigating.
+                current = await page.content()
+                selected = BeautifulSoup(current, "html.parser").select_one("input#ASIN")
+                if selected and str(selected.get("value", "")).upper() == asin:
+                    html = current
+            return RenderedCustomizationEntry(html, form)
+        finally:
+            page.remove_listener("request", capture)
+
     def fetch_customization_entry(
         self,
         url: str,
         *,
         cancel_event: threading.Event | None = None,
-    ) -> str:
-        return self._fetch_customization(
-            url,
-            markers=("customizationFormLink", "gc:productInfo"),
-            cancel_event=cancel_event,
-        )
+    ) -> RenderedCustomizationEntry:
+        if self._is_closed:
+            raise RuntimeError("Playwright pool is closed.")
+        asin = urlsplit(url).path.rstrip("/").split("/")[-1].upper()
+        entry: RenderedCustomizationEntry | None = None
+
+        async def verify(page: Any) -> None:
+            nonlocal entry
+            entry = await self._open_customization_entry(page, asin)
+
+        try:
+            html, diagnostics = self._submit(self._fetch_with_retries(url, cancel_event, inspect_page=verify))
+            self._thread_diagnostics.attempts = diagnostics
+            return entry or RenderedCustomizationEntry(html, None, asin_verified=False)
+        except Exception as error:
+            self._thread_diagnostics.attempts = list(getattr(error, "diagnostics", []))
+            raise
 
     def fetch_customization_form(
         self,

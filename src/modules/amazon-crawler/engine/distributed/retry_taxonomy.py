@@ -26,7 +26,7 @@ _REASON_CODES = {
     "http_504": "SERVER_5XX", "http_429": "RATE_LIMITED", "rate_limited": "RATE_LIMITED",
     "captcha": "ACCESS_BLOCKED", "blocked": "ACCESS_BLOCKED", "access_blocked": "ACCESS_BLOCKED",
     "invalid_url": "INVALID_URL", "not_found": "NOT_FOUND", "parser_error": "PARSER_FAILED",
-    "parser_failed": "PARSER_FAILED", "validation_error": "VALIDATION_FAILED",
+    "parser_failed": "PARSER_FAILED", "validation_error": "VALIDATION_FAILED", "customization_incomplete": "VALIDATION_FAILED",
     "browser_crash": "BROWSER_CRASH", "worker_crash": "WORKER_CRASH", "out_of_memory": "OUT_OF_MEMORY",
     "disk_full": "DISK_FULL", "result_upload_failed": "RESULT_UPLOAD_FAILED", "auth_failed": "AUTH_FAILED",
     "key_revoked": "KEY_REVOKED", "config_invalid": "CONFIG_INVALID", "version_incompatible": "VERSION_INCOMPATIBLE",

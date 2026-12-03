@@ -8,8 +8,10 @@ import unittest
 import urllib.request
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from engine.cache import CACHE_SCHEMA_VERSION, RawFamilyCache
+from engine.amazon_customization_entry import RenderedCustomizationEntry
 from engine.crawler_core import AmazonCrawler, CrawlFetchError, CrawlSettings, HttpFetcher, NormalizedInput, classify_crawl_failure, effective_product_threads, normalize_amazon_input, parse_product_html
 from engine.customization_converter import apply_preaurem_size_profile, expand_paid_variants, money, normalize_customization, remove_option_choosers
 from engine.proxy_profiles import ProxyAssignment
@@ -40,6 +42,22 @@ var dimensionToAsinMap = {"1_1":"B012345681"};
 </script>
 <script type="application/json">{"surfaces":[{"id":"front"}],"components":[{"componentType":"TextInputComponent","id":"name","label":"Name"},{"componentType":"OptionChooserComponent","id":"finish","label":"Finish","required":false,"options":[{"id":"plain","label":"Plain","price":0},{"id":"gold","label":"Gold","price":"+$5.00"}]}]}</script>
 </body></html>
+"""
+
+SPARSE_VARIATION_HTML = """
+<input id="ASIN" value="B012345678">
+<h1 id="productTitle">Rug</h1>
+<div id="corePrice_feature_div"><span class="a-offscreen">$19.99</span></div>
+<script>
+var twister = {
+    "parentAsin":"B0PARENT00",
+    "variationDisplayLabels":{"size_name":"Size","color_name":"Color"},
+    "variationValues":{"size_name":["3 x 5 ft","5 x 7 ft"],"color_name":["Ocean","Forest"]},
+    "dimensions":["color_name","size_name"],
+    "dimensionValuesDisplayData":{"B012345678":["Ocean","3 x 5 ft"],"B012345680":["Forest","5 x 7 ft"]},
+    "dimensionToAsinMap":{"0_0":"B012345678","0_1":"B012345679","1_1":"B012345680"}
+};
+</script>
 """
 
 DIRECT_GALLERY_HTML = r'''<html><body>
@@ -359,6 +377,43 @@ class CoreTests(unittest.TestCase):
         for field in ("brand", "seller", "rating", "reviewCount", "availability", "isAvailable"):
             self.assertNotIn(field, parsed)
 
+    def test_sparse_variant_map_keeps_sizes_under_their_color(self) -> None:
+        class VariationFetcher(StaticFetcher):
+            def fetch(self, url: str) -> tuple[str, int]:
+                html, attempts = super().fetch(url)
+                asin = url.rsplit("/", 1)[-1]
+                return html.replace('id="ASIN" value="B012345678"', f'id="ASIN" value="{asin}"'), attempts
+
+        incomplete_html = SPARSE_VARIATION_HTML.replace(',"1_1":"B012345680"', "")
+        for needs_sweep, html in ((False, SPARSE_VARIATION_HTML), (True, incomplete_html)):
+            with self.subTest(needs_sweep=needs_sweep), tempfile.TemporaryDirectory() as directory:
+                browser = FakeBrowser(html)
+                crawler = AmazonCrawler(
+                    root=Path(directory), settings=CrawlSettings(),
+                    fetcher=VariationFetcher(html), browser_pool=browser,
+                )
+                with patch.object(browser, "sweep_variant_matrix", create=True, return_value=[SPARSE_VARIATION_HTML]) as sweep:
+                    family = crawler._crawl_family(normalize_amazon_input("B012345678"))
+                self.assertEqual(sweep.call_count, int(needs_sweep))
+                self.assertEqual(family["variantMatrix"]["expectedCount"], 3)
+                self.assertTrue(family["variantMatrix"]["complete"])
+                self.assertEqual(family["variantMatrix"]["dimensions"], {
+                    "Color": ["Ocean", "Forest"], "Size": ["3 x 5 ft", "5 x 7 ft"],
+                })
+                self.assertEqual(
+                    {variant["asin"]: variant["options"] for variant in family["sourceVariants"]},
+                    {
+                        "B012345678": {"Color": "Ocean", "Size": "3 x 5 ft"},
+                        "B012345679": {"Color": "Ocean", "Size": "5 x 7 ft"},
+                        "B012345680": {"Color": "Forest", "Size": "5 x 7 ft"},
+                    },
+                )
+                products = crawler._products_from_family(family)
+                self.assertEqual(
+                    {product["splitContext"]["value"]: [variant["options"] for variant in product["variants"]] for product in products},
+                    {"Ocean": [{"Size": "3 x 5 ft"}, {"Size": "5 x 7 ft"}], "Forest": [{"Size": "5 x 7 ft"}]},
+                )
+
     def test_media_prefers_amazon_image_block_high_resolution_urls(self) -> None:
         html = """<html><body><input id='ASIN' value='B012345678'><h1 id='productTitle'>Images</h1>
         <img id='landingImage' src='https://m.media-amazon.com/images/I/main-thumb._AC_US100_.jpg'>
@@ -496,6 +551,109 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(recovered["customizationFormUrl"], "https://www.amazon.com/customize/B012345678")
         self.assertEqual(len(fetcher.calls), 1)
         self.assertEqual(browser.calls, ["https://www.amazon.com/dp/B012345678"])
+
+    def test_regular_offer_ignores_hidden_bundle_customizers_and_other_product_actions(self) -> None:
+        html = """<input id="ASIN" value="B012345678"><h1 id="productTitle">Quilt</h1>
+        <div id="buybox"><input type="submit" id="add-to-cart-button" value="Add to cart"></div>
+        <div id="sims-productBundle_feature_div_0"><form action="/cart/add-to-cart/ref=pd_bxgy_crt">
+          <input type="hidden" name="customizers" value="">
+          <a href="/customization/form?asin=B012345679">Customize now</a>
+          <button id="customizeNow">Customize now</button>
+        </form></div>"""
+        offer = parse_product_html(html, "B012345678", "https://www.amazon.com/dp/B012345678")
+        self.assertEqual(offer["customizationWarnings"], [])
+        self.assertIsNone(offer["customizationFormUrl"])
+        self.assertIsNone(offer["customizationRaw"])
+
+    def test_incomplete_buy_box_is_verified_before_accepting_a_regular_offer(self) -> None:
+        html = """<input id="ASIN" value="B012345678"><h1 id="productTitle">Quilt</h1>
+        <div id="corePrice_feature_div"><span class="a-offscreen">$20.00</span></div>
+        <div id="buybox" aria-busy="true"></div>
+        <div id="sims-productBundle_feature_div_0"><input type="hidden" name="customizers"></div>"""
+        ready = html.replace('aria-busy="true">', '><input id="add-to-cart-button" type="submit" value="Add to Cart">')
+        browser = FakeBrowser(ready)
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(), fetcher=StaticFetcher(html), browser_pool=browser)
+            family = crawler._crawl_family(normalize_amazon_input("B012345678"))
+        variant = family["sourceVariants"][0]
+        self.assertEqual(browser.calls, ["https://www.amazon.com/dp/B012345678"])
+        self.assertTrue(variant["customizationComplete"])
+        self.assertFalse(variant["hasCustomizationSignal"])
+
+    def test_buy_box_action_and_form_are_scoped_to_the_selected_asin(self) -> None:
+        start = '<input id="ASIN" value="B012345678"><h1 id="productTitle">Bag</h1><div id="buybox">'
+        for action in ('<button id="gestalt-popover-button-announce"> Customize now </button>',
+                       '<button type="button" aria-label="Personalize now"></button>'):
+            with self.subTest(action=action):
+                offer = parse_product_html(start + action + '</div>', "B012345678", "")
+                self.assertTrue(offer["customizationWarnings"])
+                self.assertIsNone(offer["customizationFormUrl"])
+        good_link = "/customization/form?asin=B012345678&amp;sku=example"
+        other_link = "/customization/form?asin=B012345679"
+        html = start + f'<a href="{other_link}">Customize now</a><a href="{good_link}">Customize now</a></div>'
+        offer = parse_product_html(html, "B012345678", "")
+        self.assertEqual(offer["customizationFormUrl"], "https://www.amazon.com/customization/form?asin=B012345678&sku=example")
+        self.assertEqual(offer["customizationWarnings"], [])
+        stale = CUSTOMIZABLE_ENTRY_HTML.replace("/customize/B012345678", other_link)
+        self.assertIsNone(parse_product_html(stale, "B012345678", "")["customizationFormUrl"])
+
+    def test_unresolved_customize_is_checked_once_and_identifies_only_the_affected_asin(self) -> None:
+        class MixedFamilyCrawler(ParentFamilyCrawler):
+            def _fetch_parsed(self, normalized: NormalizedInput, **kwargs) -> tuple[dict, dict]:
+                child, diagnostics = super()._fetch_parsed(normalized, **kwargs)
+                if child["asin"] == "B012345678":
+                    child["customizationWarnings"] = ["Customize now has no form link"]
+                return child, diagnostics
+
+        browser = CustomizationAwareBrowser({"B012345678": MISSING_CUSTOMIZATION_PAYLOAD_HTML}, "")
+        fetcher = StaticFetcher(MISSING_CUSTOMIZATION_PAYLOAD_HTML)
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = MixedFamilyCrawler(root=Path(directory), settings=CrawlSettings(variant_threads=1),
+                                         fetcher=fetcher, browser_pool=browser)
+            handed_off = []
+            outcome = crawler.run(job_id="customize-test", sources=["B012345678"], write_export=False,
+                                  on_product_complete=lambda event: handed_off.append(event["product"]))
+
+        self.assertEqual(browser.entry_calls, ["https://www.amazon.com/dp/B012345678"])
+        self.assertEqual(len(fetcher.calls), 1)
+        self.assertEqual([p["asin"] for p in handed_off], ["B012345679"])
+        failure = outcome["errors"][0]
+        self.assertEqual(failure["failedAsins"], ["B012345678"])
+        self.assertIn("B012345678", failure["message"])
+        self.assertIn("Customize", failure["message"])
+        self.assertFalse(failure["retryable"])
+
+    def test_captured_customize_form_yields_two_fields_and_no_cross_variant_data(self) -> None:
+        entry = RenderedCustomizationEntry(MISSING_CUSTOMIZATION_PAYLOAD_HTML, "https://www.amazon.com/customization/form?asin=B012345678")
+        for widget_asin in ("B012345678", "B012345679", None):
+            with self.subTest(widget_asin=widget_asin), tempfile.TemporaryDirectory() as directory:
+                config = {"sellerConfigComponents": [
+                    {"componentType": "TextInputComponent", "id": "name", "label": "Name"},
+                    {"componentType": "TextInputComponent", "id": "message", "label": "Message"},
+                ], "asin": widget_asin}
+                form_html = f"<script type='application/json'>{json.dumps(config)}</script>" if widget_asin else "<main>Form unavailable</main>"
+                browser = CustomizationAwareBrowser({"B012345678": entry}, form_html)
+                fetcher = StaticFetcher(MISSING_CUSTOMIZATION_PAYLOAD_HTML)
+                class OfferCrawler(ParentFamilyCrawler):
+                    def _fetch_parsed(self, normalized: NormalizedInput, **kwargs) -> tuple[dict, dict]:
+                        child, diag = super()._fetch_parsed(normalized, **kwargs)
+                        if child["asin"] == "B012345678":
+                            child["customizationWarnings"] = ["Missing form"]
+                        return child, diag
+                crawler = OfferCrawler(root=Path(directory), settings=CrawlSettings(variant_threads=1),
+                                       fetcher=fetcher, browser_pool=browser)
+                family = crawler._crawl_family(normalize_amazon_input("B012345678"))
+                first, second = family["sourceVariants"]
+                self.assertEqual(browser.entry_calls, ["https://www.amazon.com/dp/B012345678"])
+                self.assertEqual(browser.form_calls, [entry.form_url])
+                self.assertEqual(first["customizationComplete"], widget_asin == first["asin"])
+                if widget_asin == first["asin"]:
+                    self.assertEqual([x["label"] for x in first["customization"]["textInputs"]], ["Name", "Message"])
+                else:
+                    self.assertTrue(first["customizationNeedsReview"])
+                    self.assertIsNone(first["customization"])
+                self.assertTrue(second["customizationComplete"])
+                self.assertIsNone(second["customization"])
 
     def test_customize_family_does_not_fetch_form_for_child_without_customize_signal(self) -> None:
         second_entry_html = CUSTOMIZABLE_ENTRY_HTML.replace("B012345678", "B012345679")

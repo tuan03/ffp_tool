@@ -4,7 +4,7 @@ import tempfile
 import asyncio
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from engine.playwright_pool import CaptchaTimeout, PlaywrightPool, html_is_captcha, start_with_playwright_event_loop
 from engine.proxy_profiles import ProxyAssignment
@@ -214,6 +214,39 @@ class PlaywrightPoolTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn("sellerConfigComponents", html)
         self.assertEqual(page.index, 1)
+
+    async def test_opens_product_customize_button_once_and_uses_only_its_own_form(self) -> None:
+        html = """<input id="ASIN" value="B012345678"><h1 id="productTitle">Bag</h1>
+        <div id="buybox"><button id="gestalt-popover-button-announce"> Customize now </button></div>"""
+        page = MagicMock()
+        page.content = AsyncMock(return_value=html)
+        page.wait_for_load_state = AsyncMock()
+        listeners = {}
+        page.on.side_effect = lambda event, callback: listeners.update({event: callback})
+        button = MagicMock()
+        page.locator.return_value.first.locator.return_value.first = button
+        form_url = "https://www.amazon.com/customization/form?asin=B012345678&sku=test"
+
+        async def show_form(**_):
+            listeners["request"](type("Request", (), {"url": form_url.replace("B012345678", "B012345679")})())
+            listeners["request"](type("Request", (), {"url": form_url})())
+
+        button.click = AsyncMock(side_effect=show_form)
+        entry = await PlaywrightPool._open_customization_entry(page, "B012345678", timeout_ms=100)
+        button.click.assert_awaited_once()
+        self.assertEqual(entry.form_url, form_url)
+        self.assertEqual(entry.product_html, html)
+        page.remove_listener.assert_called_once_with("request", listeners["request"])
+
+    async def test_does_not_click_customize_on_a_redirected_child(self) -> None:
+        html = """<input id="ASIN" value="B012345679"><div id="buybox">
+        <button id="gestalt-popover-button-announce">Customize now</button></div>"""
+        page = MagicMock()
+        page.content = AsyncMock(return_value=html)
+        page.wait_for_load_state = AsyncMock()
+        entry = await PlaywrightPool._open_customization_entry(page, "B012345678", timeout_ms=100)
+        self.assertIsNone(entry.form_url)
+        page.on.assert_not_called()
 
     async def test_customization_loader_rejects_a_rendered_page_without_required_markers(self) -> None:
         page = DelayedCustomizationPage([

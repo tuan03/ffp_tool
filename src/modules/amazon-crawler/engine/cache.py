@@ -19,7 +19,8 @@ from typing import Any
 from .retry_policy import retry_delay
 from .cache_storage import CacheCapacityError, CacheLimits, CacheStorage, cache_digest
 
-CACHE_SCHEMA_VERSION = 8
+CACHE_SCHEMA_VERSION = 10
+FAILURE_CACHE_SCHEMA_VERSION = 8
 CACHE_QUARANTINE_LIMIT = 20
 CACHE_QUARANTINE_BYTES = 50 * 1024 * 1024
 
@@ -70,7 +71,11 @@ class RawFamilyCache:
                 self._quarantine(self._path(asin, kind))
                 self.storage.count("miss")
                 return None
-            if payload.get("schemaVersion") != CACHE_SCHEMA_VERSION:
+            schema_version = FAILURE_CACHE_SCHEMA_VERSION if kind == "failure" else CACHE_SCHEMA_VERSION
+            stored_version = payload.get("schemaVersion")
+            if stored_version != schema_version:
+                if isinstance(stored_version, int) and stored_version < schema_version:
+                    self._remove(asin, kind)
                 self.storage.count("miss")
                 return None
             if not self._checksum_valid(payload):
@@ -205,7 +210,8 @@ class RawFamilyCache:
             if kind == "family" and "expiresAt" not in payload:
                 payload = {**payload, "expiresAt": (datetime.now(timezone.utc) + timedelta(seconds=self.limits.family_ttl_seconds)).isoformat()}
             try:
-                content = self._seal({**payload, "schemaVersion": CACHE_SCHEMA_VERSION}, self.limits.entry_bytes)
+                schema_version = FAILURE_CACHE_SCHEMA_VERSION if kind == "failure" else CACHE_SCHEMA_VERSION
+                content = self._seal({**payload, "schemaVersion": schema_version}, self.limits.entry_bytes)
             except (ValueError, TypeError, RecursionError):
                 self.storage.count("writeRejected")
                 return False
@@ -292,7 +298,7 @@ class RawFamilyCache:
             self.storage.count("writeRejected")
             return
         with self._guard(asin), self.storage.budget_lock():
-            if self._path(asin).exists():
+            if self._path(asin).exists() and self._read(asin, "family") is not None:
                 return  # A completed family supersedes late writes from a stale worker.
             path = self._checkpoint_path(asin)
             if (path.stat().st_size if path.exists() else 0) + len(record) + 1 > self.limits.journal_bytes or not self.storage.prune(incoming=len(record) + 1, preserve=cache_digest(asin)):
@@ -346,8 +352,11 @@ class RawFamilyCache:
                         self.storage.trim_quarantine(limit=CACHE_QUARANTINE_LIMIT, maximum=CACHE_QUARANTINE_BYTES)
                 else:
                     self._quarantine(path)
-            elif valid_lines and legacy:
-                self._replace_bytes(asin, path, b"".join(valid_lines), time.time() + ttl_seconds)
+            elif legacy:
+                if valid_lines:
+                    self._replace_bytes(asin, path, b"".join(valid_lines), time.time() + ttl_seconds)
+                else:
+                    self._remove_checkpoint(asin)
             self.storage.touch(path)
             self.storage.count("hit" if checkpoint["parent"] is not None else "miss")
             return checkpoint if checkpoint["parent"] is not None else None
@@ -365,7 +374,11 @@ class RawFamilyCache:
             except (ValueError, UnicodeError, RecursionError):
                 damaged = True
                 continue  # A crash may leave an incomplete final line; retain earlier stages.
-            if not isinstance(record, dict) or record.get("schemaVersion") != CACHE_SCHEMA_VERSION:
+            if not isinstance(record, dict):
+                continue
+            stored_version = record.get("schemaVersion")
+            if stored_version != CACHE_SCHEMA_VERSION:
+                legacy = legacy or (isinstance(stored_version, int) and stored_version < CACHE_SCHEMA_VERSION)
                 continue
             if not self._checksum_valid(record):
                 damaged = True
@@ -525,7 +538,10 @@ class RawFamilyCache:
             matrix = merged["family"]["variantMatrix"]
             matrix["dimensions"] = deepcopy(merged["parent"]["dimensions"])
             matrix["discoveredCount"] = len(merged["parent"]["asinOptions"])
-            matrix["expectedCount"] = max(matrix.get("expectedCount", 0), existing["family"]["variantMatrix"].get("expectedCount", 0), len(variants))
+            if merged["parent"].get("declaredVariantCount") == matrix["discoveredCount"]:
+                matrix["expectedCount"] = matrix["discoveredCount"]
+            else:
+                matrix["expectedCount"] = max(matrix.get("expectedCount", 0), existing["family"]["variantMatrix"].get("expectedCount", 0), len(variants))
         if any("completedAsins" in snapshot for snapshot in (existing, incoming)):
             completed = {asin for asin, variant in variants.items() if cls._complete_variant(variant)}
             failed = set(variants) - completed
