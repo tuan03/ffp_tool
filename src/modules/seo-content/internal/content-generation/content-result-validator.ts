@@ -10,6 +10,7 @@ import {
 } from "../store-profiles";
 import { checkClaimGrounding } from "./claim-guard";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
+import { findPreaureumWalletReferences } from "../store-profiles/preaureum-wallet-policy";
 import {
   ContentGenerationSchemaError,
   ContentGroundingViolationError,
@@ -201,6 +202,19 @@ export function validateFinalContent(
     ? result.productDescription.slice(JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML.length).trimStart()
     : result.productDescription;
   const descriptionText = extractDescriptionText(descriptionBodyHtml);
+  const walletFields = findPreaureumWalletReferences(facts.storeProfile, {
+    productTitle: result.productTitle,
+    productSeoTitle: result.productSeoTitle,
+    productDescription: descriptionText,
+    productSeoDescription: result.productSeoDescription,
+    aeo_quick_summary: result.aeo_quick_summary,
+  });
+  if (walletFields.length) {
+    throw new ContentGroundingViolationError(
+      `Preaureum fields must describe the handbag: ${walletFields.join(", ")}`,
+      walletFields,
+    );
+  }
   if (facts.supportedOccasions) {
     const fields = {
       productTitle: result.productTitle, productSeoTitle: result.productSeoTitle,

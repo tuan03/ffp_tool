@@ -7,7 +7,7 @@ import { resolveStoreProfile } from "../../src/modules/seo-content";
 import { assertV2WorkerJob, normalizeSeoEnqueue, parseSeoGenerationInput } from "../custom-gpt-seo/input-contract";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
 import { createWorkerWorkflow } from "../seo-worker/workflow";
-import { SeoWorkerError } from "../seo-worker/protocol";
+import { PreaureumWalletContentError, SeoWorkerError } from "../seo-worker/protocol";
 
 const storeProfile = {
   profileId: "jeminise-bedding",
@@ -138,6 +138,80 @@ function normalizePersisted(job: GptSeoJob): GptSeoJob {
     sourceIdentity: normalized.execution.sourceIdentity, sourceRevision: normalized.execution.sourceRevision,
     original: normalized.execution.originalSnapshot };
 }
+
+test("Preaureum worker keeps the wallet out of research, SEO drafts and crawler or Auto SEO search intents", async () => {
+  const profile = resolveStoreProfile({ profileId: "preaureum-handbags", storeId: "preaureum_dev" });
+  assert.ok(profile);
+  for (const source of ["amazon", "auto_seo"] as const) {
+    const original = { crawlerClassificationMode: "automatic", variants: [
+      { options: { Size: "Medium", "Matching wallet": "No" }, selectedOptions: [{ name: "Matching wallet", value: "No" }] },
+      { options: { Size: "Medium", "Matching wallet": "Yes" }, selectedOptions: [{ name: "Matching wallet", value: "Yes" }] },
+    ] };
+    const input = { ...enqueue.input, niche: "Personalized Handbags & Wallets",
+      storeProfile: { ...profile, profileVersion: "2.2.0", niche: "Personalized Handbags & Wallets" } };
+    const job = normalizePersisted({ ...enqueue, input,
+      execution: { ...enqueue.execution, storeId: profile.storeId, source, originalSnapshot: original },
+      id: "preaureum-job", storeId: profile.storeId, source, sourceIdentity: "123", original,
+      inputHash: "hash", settings: { provider: "codex_mcp", batchSize: 1, version: 1, language: "English", instructions: "" },
+      status: "IN_PROGRESS", checkpoints: { analysis: {}, research: {} }, createdAt: 1, updatedAt: 1 } as GptSeoJob);
+    let saved: unknown;
+    const repository = { checkpointReceipt: async () => null, readJob: async () => job,
+      saveCheckpoint: async (_token: string, _lease: unknown, input: { payload: unknown }) => { saved = input.payload; return {}; },
+    } as unknown as SeoWorkerRepository;
+    const handbagCategory = { ...beddingCategory, name: "Satchel Bags",
+      fullName: "Apparel & Accessories > Handbags, Wallets & Cases > Handbags > Satchel Bags" };
+    const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined,
+      classificationCatalog: async () => ({ collections: [{ id: "collection-1", title: "Floral", description: "" }], productTypes: ["Handbag"] }),
+      categoryMetafields: async () => ({ ...categoryContext, storeId: profile.storeId }),
+      taxonomyCategoryResolve: async () => handbagCategory,
+      tagContext: async () => ({ ...autoTagContext, storeId: profile.storeId }),
+    });
+    const lease = { jobId: job.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
+    const context = await workflow.context("token", lease);
+    assert.equal(context.input.niche, "Personalized Handbags");
+    assert.ok(context.walletPolicy?.allowedFaq);
+    if (source === "amazon") {
+      assert.deepEqual(context.classification?.searchIntentVariantOptions, [{ name: "Size", values: ["Medium"] }]);
+    }
+    const checkFields = (...fields: string[]) => (error: unknown) => {
+      assert.ok(error instanceof PreaureumWalletContentError);
+      assert.deepEqual(error.fields, fields);
+      return true;
+    };
+    await workflow.analysis("token", lease, "analysis", {
+      physicalProductIdentity: "Structured handbag with optional wallet", visualEntities: "Pink flowers", sceneContext: "Bag beside a wallet",
+      typography: { visibleTexts: [], styleSummary: "none" }, identityCandidates: ["handbag"], excludedSceneEntities: [],
+      shoppingContext: { targetAudience: [], suitableOccasions: [], useCases: [], buyerIntentKeywords: [] },
+      reviewRequired: false, confidence: 0.95, evidence: [{ imageId: "image-1", observation: "A structured floral handbag" }],
+    });
+    assert.equal((saved as { physicalProductIdentity: string }).physicalProductIdentity, "Structured handbag");
+    await assert.rejects(workflow.research("token", lease, "bad-seed", ["floral wallet"]), checkFields("seeds[0]"));
+    await assert.rejects(workflow.keywords("token", lease, "bad-keyword", ["floral handbag and wallet"], "Visible artwork"),
+      checkFields("keywords[0]"));
+    const searchIntents = testSearchIntents("floral handbag", ["image-1"]);
+    const classification = { status: "ready", collectionId: "collection-1", productType: "Handbag",
+      taxonomyCategoryId: handbagCategory.id, categoryMetafields: categoryProposal, reason: "Floral handbag",
+      seoTagProfile: { product: "Handbag", theme: "Flowers", audience: "", occasion: "", isPersonalized: false },
+      evidence: { imageIds: ["image-1"], visualTheme: "Flowers", collectionTheme: "Floral", alternatives: [] }, searchIntents };
+    const tagging = { version: 1, sourceHash: autoTagContext.sourceHash,
+      personalization: { hasVisibleCustomizationEvidence: false, imageIds: ["image-1"], reason: "Fixed floral artwork" },
+      searchIntents };
+    const valid = {
+      draft: { productTitle: "Floral Handbag", aeo_faq: [context.walletPolicy.allowedFaq] },
+      alts: { "image-1": "Floral handbag shown beside a matching wallet" },
+      ...(source === "amazon" ? { classification }
+        : { tagging, category: { taxonomyCategoryId: handbagCategory.id, reason: "Floral handbag", categoryMetafields: categoryProposal } }),
+    };
+    const invalidIntents = [{ ...searchIntents[0], tag: "floral matching wallet" }, ...searchIntents.slice(1)];
+    await assert.rejects(workflow.submit("token", lease, "bad-title-and-intent", {
+      ...valid, draft: { productTitle: "Floral Handbag With Optional Wallet" },
+      ...(source === "amazon" ? { classification: { ...classification, searchIntents: invalidIntents } }
+        : { tagging: { ...tagging, searchIntents: invalidIntents } }),
+    }), checkFields("draft.productTitle", source === "amazon" ? "classification.searchIntents[0]" : "tagging.searchIntents[0]"));
+    await workflow.submit("token", lease, "valid", valid);
+    assert.deepEqual((saved as { draft: unknown }).draft, valid.draft);
+  }
+});
 
 test("crawler classification is required in manual and automatic modes but never enabled for Auto SEO", async () => {
   for (const { source, classificationMode } of [

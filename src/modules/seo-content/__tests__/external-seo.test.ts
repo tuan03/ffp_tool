@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateExternalSeoAnalysis, finalizeExternalSeo, bindExternalSeoProduct } from "../external-seo";
 import { FileSeoConflictCorpus } from "../internal/conflict-control/file-seo-conflict-corpus";
+import { PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -128,6 +129,85 @@ test("external SEO rejects drafts without the complete AEO contract", async () =
       /aeo_quick_summary/i,
     );
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Preaureum SEO reserves an optional wallet for a verified FAQ and visual alt text", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "preaureum-wallet-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const corpus = new FileSeoConflictCorpus({ filePath: path.join(directory, "corpus.json") });
+  const handbag = { ...input, niche: PREAUREUM_HANDBAG_PROFILE.niche, storeProfile: PREAUREUM_HANDBAG_PROFILE };
+  const source = {
+    ...execution, storeId: "preaureum", source: "amazon" as const, sourceIdentity: "floral-bag",
+    originalSnapshot: {
+      customization: { pricing: { paidOptionGroups: [{ label: "Add a matching wallet?",
+        options: [{ label: "No", isAvailable: true }, { label: "Yes", isAvailable: true }],
+      }] } },
+    },
+  };
+  const analysis = {
+    physicalProductIdentity: "Structured top-handle handbag with optional matching zip-around wallet",
+    visualEntities: "Pink butterflies on a dark floral background. A wallet repeats the artwork.",
+    sceneContext: "The handbag and wallet are shown together.",
+    typography: { visibleTexts: [], styleSummary: "no text" },
+    shoppingContext: { targetAudience: [], suitableOccasions: [], useCases: [], buyerIntentKeywords: [] },
+    evidence: [{ imageId: "front", observation: "A patterned handbag is shown beside a matching wallet." }],
+    confidence: 0.95, reviewRequired: false,
+  };
+  const selection = { keywords: ["butterfly handbag"], reason: "The handbag is the main product." };
+  const draft = {
+    productTitle: "Pink Butterfly Top-Handle Handbag",
+    intro: "Pink butterflies stand out against a dark floral background.",
+    bullets: [{ label: "Color", text: "Bright pink details contrast with the dark ground." },
+      { label: "Design", text: "Flowers frame the butterfly motif." }],
+    closing: "A vivid composition with a floral frame.",
+    productSeoTitle: "Pink Butterfly Handbag",
+    productSeoDescription: "Discover a handbag featuring pink butterflies framed by colorful flowers and a dark contrasting background.",
+    aeo_quick_summary: "This handbag features pink butterflies on a dark background, framed by colorful flowers. The pink details create contrast and draw attention toward the wings, while the flowers fill out the edges. The artwork combines a vivid central motif with a darker ground.",
+    aeo_faq: [
+      { question: "What design is shown?", answer: "Pink butterflies are framed by flowers." },
+      { question: "What colors stand out?", answer: "Pink and other bright details contrast with the dark background." },
+      { question: "Is the matching wallet included?", answer: "The base price covers the handbag. The matching wallet is available as an optional add-on." },
+    ],
+  };
+  const alts = { front: "Pink butterfly handbag shown beside a matching wallet" };
+  assert.equal(validateExternalSeoAnalysis(handbag, analysis).understanding.physicalProductIdentity,
+    "Structured top-handle handbag");
+  const finalize = (nextDraft: typeof draft = draft, nextAlts = alts, originalSnapshot: unknown = source.originalSnapshot) =>
+    finalizeExternalSeo(handbag, analysis, selection, { draft: nextDraft, alts: nextAlts },
+      { execution: { ...source, originalSnapshot }, corpus });
+
+  for (const [field, value] of [
+    ["productTitle", "Pink Butterfly Handbag and Wallet Set"],
+    ["productSeoTitle", "Pink Butterfly Handbag with Optional Wallet"],
+    ["productSeoDescription", "The handbag includes a matching zip wallet."],
+    ["intro", "A handbag and matching wallet show the same pink artwork."],
+    ["aeo_quick_summary", draft.aeo_quick_summary + " A wallet is included."],
+  ] as const) {
+    await assert.rejects(finalize({ ...draft, [field]: value }), new RegExp(`draft\\.${field}`));
+  }
+  await assert.rejects(finalize(draft, { front: "Handbag includes a matching wallet" }), /alts\.front/);
+  await assert.rejects(finalize({
+    ...draft, aeo_faq: [...draft.aeo_faq.slice(0, 2),
+      { question: "What do I receive?", answer: "The handbag comes with a matching wallet." }],
+  }), /draft\.aeo_faq/);
+  await assert.rejects(finalize(draft, alts, {}), /draft\.aeo_faq/);
+  await assert.rejects(finalizeExternalSeo(handbag, analysis, { ...selection, keywords: ["butterfly wallet"] },
+    { draft, alts }, { execution: source, corpus }), /keywords/);
+
+  const { output } = await finalize();
+  for (const value of [output.productTitle, output.productSeoTitle, output.productSeoDescription,
+    output.productDescription, output.aeo_quick_summary]) {
+    assert.doesNotMatch(value ?? "", /wallet/i);
+  }
+  assert.equal(output.images[0]?.alt, alts.front);
+  assert.equal(output.aeo_faq?.[2]?.answer, draft.aeo_faq[2]?.answer);
+  const schema = JSON.parse(output.aeo_json_ld ?? "");
+  assert.doesNotMatch(JSON.stringify(schema["@graph"][0]), /wallet/i);
+  assert.match(JSON.stringify(schema["@graph"][1]), /available as an optional add-on/i);
+
+  assert.equal(validateExternalSeoAnalysis(input, {
+    ...analysis, physicalProductIdentity: "Floral zip-around wallet",
+  }).understanding.physicalProductIdentity, "Floral zip-around wallet");
 });
 test("external analysis rejects evidence for another product image", () => {
   assert.throws(() => validateExternalSeoAnalysis(input, { physicalProductIdentity: "rug", evidence: [{ imageId: "wrong", observation: "red" }] }), /image|evidence/i);

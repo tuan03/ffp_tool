@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
 
-import { SeoWorkerError } from "./protocol";
+import { PreaureumWalletContentError, SeoWorkerError } from "./protocol";
 import { MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS } from "./customizer-audit";
 import type { SeoWorkerRepository } from "./repository";
 import type { WorkerWorkflow } from "./workflow";
@@ -115,6 +115,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CLASSIFICATION_EVIDENCE_REQUIRED: "Read context and compare all collections, including tag-based ones. Add evidence with valid imageIds, visualTheme, collectionTheme and a different catalog collectionId with whyNotChosen (unless only one collection exists). A shared product type is not proof of a shared theme. Keep SEO and resubmit with a new requestId.",
       IMAGE_VIEW_REQUIRED: "Fetch every imageId with job_get_image under the current lease before analysis.",
       INVALID_ANALYSIS: "Read ffp://seo-worker/contracts analysis schema. Evidence must cover exactly all supplied imageIds; use only grounded observations.",
+      PREAUREUM_OPTIONAL_WALLET_CONTENT: "Use walletPolicy in job context. Repair only the listed fields and reuse valid checkpoints. Focus keywords, title, copy and classification on the handbag. A wallet FAQ must use walletPolicy.allowedFaq verbatim when supplied.",
       PRODUCT_IDENTITY_AMBIGUOUS: "Read error.reasons. Correct missing analysis fields only from viewed image evidence. If identity remains uncertain, stop and release for operator review; never lower the threshold or set reviewRequired=false just to pass.",
       KEYWORD_CONFLICT: "Review the product evidence and revise rejected targets with a new requestId. Auto SEO permits shared descriptive terms across products.",
       STALE_SOURCE: "Stop. Shopify source changed; request operator reassessment, not a forced submission.",
@@ -124,6 +125,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
     };
     return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code,
       ...(error instanceof SeoWorkerError && error.reasons ? { reasons: error.reasons } : {}),
+      ...(error instanceof PreaureumWalletContentError ? { fields: error.fields } : {}),
       ...(hints[code] ? { hint: hints[code] } : {}) } }) }] };
   }
 }

@@ -116,6 +116,12 @@ export type {
 } from "./internal/error-classifier";
 export { validateExternalSeoAnalysis, researchExternalSeo, checkExternalSeoKeywords, hasBlockingSeoKeywordConflict, finalizeExternalSeo, bindExternalSeoProduct } from "./external-seo";
 export {
+  findPreaureumWalletSubmissionViolations,
+  findPreaureumWalletReferences,
+  getPreaureumWalletContext,
+  isPreaureumHandbagProfile,
+} from "./internal/store-profiles/preaureum-wallet-policy";
+export {
   DEFAULT_STAGE_TIMEOUTS_MS,
   DEFAULT_OVERALL_TIMEOUT_MS,
   getStageTimeoutMs,

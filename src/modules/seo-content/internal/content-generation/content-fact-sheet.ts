@@ -1,5 +1,6 @@
 import { findExcludedLiteral, normalizeExcludedLiterals, redactExcludedLiterals } from "../literal-text-guard";
 import { findApplicableCatalogPolicy, projectStoreContentProfile } from "../store-profiles/types";
+import { findPreaureumWalletReferences, preaureumHandbagIdentity, preaureumHandbagVisuals } from "../store-profiles/preaureum-wallet-policy";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 
 import type { SeoContentInput } from "../../types";
@@ -48,12 +49,15 @@ export function buildContentFactSheet(
   const { source, productUnderstanding, shoppingContext } = context;
 
   const effectiveNiche = context.effectiveNiche ?? source.niche;
+  const physicalIdentity = productUnderstanding
+    ? preaureumHandbagIdentity(source.storeProfile, productUnderstanding.physicalProductIdentity)
+    : undefined;
   const trustedIdentityConfidence = productUnderstanding?.reviewRequired === true
     ? undefined
     : productUnderstanding?.confidence;
   const storeProfile = projectStoreContentProfile(
     source.storeProfile,
-    productUnderstanding?.physicalProductIdentity,
+    physicalIdentity,
     effectiveNiche,
     trustedIdentityConfidence,
   );
@@ -66,7 +70,7 @@ export function buildContentFactSheet(
 
   const sanitizedNiche = sanitizeFactText(effectiveNiche);
   const sanitizedProductIdentity =
-    sanitizeFactText(productUnderstanding?.physicalProductIdentity) ||
+    sanitizeFactText(physicalIdentity) ||
     sanitizedNiche ||
     "product";
   const excludedLiteralTexts = normalizeExcludedLiterals([
@@ -74,15 +78,18 @@ export function buildContentFactSheet(
     ...(productUnderstanding?.typography.excludedLiteralTexts ?? []),
   ]);
   const visualEntities = productUnderstanding?.visualEntities
-    ? redactExcludedLiterals(productUnderstanding.visualEntities, excludedLiteralTexts, "unknown")
+    ? preaureumHandbagVisuals(source.storeProfile,
+      redactExcludedLiterals(productUnderstanding.visualEntities, excludedLiteralTexts, "unknown"))
     : undefined;
   const typographyStyleSummary = productUnderstanding?.typography.styleSummary
-    ? redactExcludedLiterals(productUnderstanding.typography.styleSummary, excludedLiteralTexts, "unknown")
+    ? preaureumHandbagVisuals(source.storeProfile,
+      redactExcludedLiterals(productUnderstanding.typography.styleSummary, excludedLiteralTexts, "unknown"))
     : undefined;
   // Drop a contaminated concept as a whole rather than changing its meaning by word removal.
   const supportedOccasions = context.conflictResult?.supportedOccasions;
   const safeFraming = (phrases: readonly string[] | undefined): readonly string[] =>
     (phrases ?? []).filter((phrase) => !findExcludedLiteral(phrase, excludedLiteralTexts)
+      && !findPreaureumWalletReferences(source.storeProfile, { phrase }).length
       && (!supportedOccasions || !hasUnsupportedOccasion(phrase, supportedOccasions)));
 
   return {

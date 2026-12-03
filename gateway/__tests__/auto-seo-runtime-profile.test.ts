@@ -31,7 +31,7 @@ test("Auto SEO binds a runtime policy to an arbitrary execution store", () => {
   const profile = resolveProfile(query);
   assert.equal(profile.profileId, "preaureum-handbags");
   assert.equal(profile.storeId, runtimeStore.storeId);
-  assert.equal(profile.niche, "Personalized Handbags & Wallets");
+  assert.equal(profile.niche, "Personalized Handbags");
 });
 
 test("Auto SEO rejects missing or invalid explicit profiles with an actionable error", () => {

@@ -11,6 +11,10 @@ export class SeoWorkerError extends Error {
   constructor(readonly code: string, readonly reasons?: readonly ProductIdentityBlockReason[]) { super(code); this.name = "SeoWorkerError"; }
 }
 
+export class PreaureumWalletContentError extends SeoWorkerError {
+  constructor(readonly fields: readonly string[]) { super("PREAUREUM_OPTIONAL_WALLET_CONTENT"); }
+}
+
 export type ProductIdentityBlockReason = "IDENTITY_REVIEW_REQUIRED" | "INVALID_IDENTITY_CONFIDENCE"
   | "LOW_IDENTITY_CONFIDENCE" | "MISSING_IDENTITY_CANDIDATES" | "MISSING_SCENE_EXCLUSIONS" | "UNKNOWN_PRODUCT_IDENTITY";
 

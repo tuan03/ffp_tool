@@ -5,6 +5,12 @@ import { DefaultKeywordConflictAnalyzer } from "./internal/conflict-control/keyw
 import { validateDraft } from "./internal/content-generation/content-result-validator";
 import { FileSeoConflictCorpus } from "./internal/conflict-control/file-seo-conflict-corpus";
 import { isSameProduct } from "./internal/conflict-control/seo-conflict-corpus";
+import {
+  findPreaureumWalletSubmissionViolations,
+  findPreaureumWalletReferences,
+  getPreaureumWalletContext,
+  preaureumHandbagIdentity,
+} from "./internal/store-profiles/preaureum-wallet-policy";
 import { UnofficialGoogleSuggestClient } from "./internal/search-suggestions/google-suggest-client";
 import {
   findExcludedLiterals,
@@ -105,7 +111,8 @@ export function validateExternalSeoAnalysis(input: SeoContentInput, payload: unk
   return {
     evidence,
     understanding: {
-      physicalProductIdentity: text(analysis.physicalProductIdentity, "physicalProductIdentity"),
+      physicalProductIdentity: preaureumHandbagIdentity(input.storeProfile,
+        text(analysis.physicalProductIdentity, "physicalProductIdentity")),
       visualEntities: text(analysis.visualEntities, "visualEntities"),
       sceneContext: text(analysis.sceneContext, "sceneContext"),
       ...(identityCandidates ? { identityCandidates } : {}),
@@ -143,6 +150,8 @@ export async function checkExternalSeoKeywords(keywords: readonly string[], opti
   const { execution } = options;
   if (!execution.storeId || !/^[a-zA-Z0-9_-]+$/.test(execution.storeId)) throw new Error("Valid storeId required");
   if (!keywords.length || keywords.length > 10 || keywords.some(keyword => !keyword.trim() || keyword.length > 120)) throw new Error("Provide 1–10 keywords of at most 120 characters");
+  const walletFields = findPreaureumWalletReferences(options.input?.storeProfile, { keywords });
+  if (walletFields.length) throw new Error(`Preaureum keywords must describe the handbag: ${walletFields.join(", ")}`);
   const corpus = options.corpus ?? new FileSeoConflictCorpus({ storeId: execution.storeId, maxRegisteredKeywordsPerProduct: 1024 });
   if (!corpus.getSnapshot) throw new Error("Persistent corpus snapshot required");
   const snapshot = await corpus.getSnapshot();
@@ -173,6 +182,14 @@ export async function checkExternalSeoKeywords(keywords: readonly string[], opti
  */
 export async function finalizeExternalSeo(input: SeoContentInput, analysisPayload: unknown, keywordPayload: unknown, submission: unknown, options: ExternalSeoOperationalOptions): Promise<SeoContentDetailedOutput> {
   const analysis = validateExternalSeoAnalysis(input, analysisPayload);
+  const walletPolicy = getPreaureumWalletContext(input.storeProfile, options.execution.originalSnapshot);
+  if (walletPolicy && analysis.understanding.physicalProductIdentity === "unknown") {
+    throw new Error("Preaureum requires evidence of the primary handbag in analysis.physicalProductIdentity");
+  }
+  const walletFields = findPreaureumWalletSubmissionViolations(walletPolicy, submission);
+  if (walletFields.length) {
+    throw new Error(`Preaureum optional wallet is outside its allowed fields: ${walletFields.join(", ")}`);
+  }
   const decision = object(keywordPayload);
   const keywords = strings(decision.keywords, "keywords");
   text(decision.reason, "keyword decision reason");

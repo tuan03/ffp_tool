@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-import { checkExternalSeoKeywords, extractEtsySeoContext, hasBlockingSeoKeywordConflict, researchExternalSeo, validateExternalSeoAnalysis } from "../../src/modules/seo-content";
+import {
+  checkExternalSeoKeywords, extractEtsySeoContext, findPreaureumWalletReferences, findPreaureumWalletSubmissionViolations,
+  getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isPreaureumHandbagProfile, researchExternalSeo,
+  resolveStoreProfile, validateExternalSeoAnalysis,
+} from "../../src/modules/seo-content";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
 import { downloadProductImage } from "../custom-gpt-seo/images";
 import { assertV2WorkerJob, SEO_WORKER_SCHEMA_VERSION } from "../custom-gpt-seo/input-contract";
 
-import { SeoWorkerError } from "./protocol";
+import { PreaureumWalletContentError, SeoWorkerError } from "./protocol";
 import type { ProductIdentityBlockReason, WorkerLease } from "./protocol";
 import type { SeoWorkerRepository } from "./repository";
 import { getSearchIntentVariantContext, requiresProductClassification, requireProductClassification } from "./product-classification";
@@ -24,6 +28,11 @@ function jeminiseFixedProductType(job: GptSeoJob): string | undefined {
   const parsed = z.object({ crawlerConfiguredProductType: z.string().trim().min(1).max(255).optional() })
     .passthrough().safeParse(job.execution.originalSnapshot);
   return parsed.success ? parsed.data.crawlerConfiguredProductType : undefined;
+}
+
+function requireWalletFreeFields(job: GptSeoJob, values: Readonly<Record<string, unknown>>): void {
+  const fields = findPreaureumWalletReferences(job.input.storeProfile, values);
+  if (fields.length) throw new PreaureumWalletContentError(fields);
 }
 
 export function createWorkerWorkflow(repository: SeoWorkerRepository, dependencies: {
@@ -81,6 +90,10 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       }
       const sizeOptions = getSizeOptionContext(job);
       const customizerAudit = getCustomizerAuditContext(job);
+      const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+      const storeProfile = walletPolicy
+        ? resolveStoreProfile({ profileId: job.input.storeProfile.profileId, storeId: job.storeId }) ?? job.input.storeProfile
+        : job.input.storeProfile;
       const etsySource = job.execution.source === "etsy"
         ? extractEtsySeoContext(job.execution.originalSnapshot)
         : undefined;
@@ -92,12 +105,14 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
         "use the applicable personalization verdict. For Amazon, judge the design from firstImageId only.",
       );
       return { jobId: job.id, input: { images: job.input.images.map(image => ({ id: image.id })),
-        niche: job.input.niche, storeProfile: job.input.storeProfile },
+        niche: walletPolicy ? storeProfile.niche : job.input.niche, storeProfile },
         ...(etsySource ? { etsySource } : {}),
         ...(sizeOptions ? { sizeOptions } : {}),
         ...(customizerAudit ? { customizerAudit } : {}),
+        ...(walletPolicy ? { walletPolicy } : {}),
         ...(requiresProductClassification(job) ? { classification: { mode: "required", catalog: classificationCatalog ?? null,
-          searchIntentVariantOptions: getSearchIntentVariantContext(job.execution.originalSnapshot),
+          searchIntentVariantOptions: getSearchIntentVariantContext(job.execution.originalSnapshot)
+            .filter(option => !findPreaureumWalletReferences(job.input.storeProfile, option).length),
           taxonomyCategoryRequired: true,
           categoryMetafieldsRequired: true,
           categoryMetafieldInstructions: "After selecting the category, call job_get_category_metafields with its exact ID. Submit classification.categoryMetafields with version, categoryId, sourceHash and every supplied field ID. For each field return decision set/keep/missing, values (exact provided choice IDs for references), imageIds, variantIds and reason. Do not infer fabric, care, treatment or performance from appearance. Variants can confirm offered sizes/options only. Keep existing values when uncertain; missing preserves them too. Never delete fields. Inactive definitions, unsupported types or absent store choices must be reported missing with the setup blocker. Inspect all category fields, not a fixed bedding schema.",
@@ -161,23 +176,27 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           const identity = validated.understanding.physicalProductIdentity.trim();
           if (!identity || identity.toLowerCase() === "unknown") reasons.push("UNKNOWN_PRODUCT_IDENTITY");
           if (reasons.length) throw new SeoWorkerError("PRODUCT_IDENTITY_AMBIGUOUS", reasons);
+          return isPreaureumHandbagProfile(job.input.storeProfile)
+            ? { ...candidate, physicalProductIdentity: identity }
+            : analysis;
         }
         catch (error) {
           if (error instanceof SeoWorkerError) throw error;
           throw new SeoWorkerError("INVALID_ANALYSIS");
         }
-        return analysis;
       });
     },
     research(token: string, lease: WorkerLease, requestId: string, seeds: string[]) {
       return save(token, lease, requestId, "research", { stage: "research", seeds }, async job => {
         if (!job.checkpoints.analysis) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
+        requireWalletFreeFields(job, { seeds });
         return { suggestions: await (dependencies.research ?? researchExternalSeo)(seeds, job.settings.language), source: "google_suggest" };
       });
     },
     keywords(token: string, lease: WorkerLease, requestId: string, keywords: string[], reason: string) {
       return save(token, lease, requestId, "keywords", { stage: "keywords", keywords, reason }, async job => {
         if (!job.checkpoints.research) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
+        requireWalletFreeFields(job, { keywords });
         const check = await (dependencies.checkKeywords ?? checkExternalSeoKeywords)(keywords, { execution: job.execution, input: job.input, analysis: job.checkpoints.analysis });
         if (hasBlockingSeoKeywordConflict(check)) throw new SeoWorkerError("KEYWORD_CONFLICT");
         return { keywords, reason, check };
@@ -187,6 +206,9 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       return save(token, lease, requestId, "submission", { stage: "submission", submission }, async job => {
         await dependencies.checkSource(job);
         const payload = submission && typeof submission === "object" && !Array.isArray(submission) ? submission as Record<string, unknown> : {};
+        const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+        const walletFields = findPreaureumWalletSubmissionViolations(walletPolicy, payload);
+        if (walletFields.length) throw new PreaureumWalletContentError(walletFields);
         const sizeOptions = validateSizeOptionSubmission(job, payload.sizeOptions);
         const customizerAudit = validateCustomizerAuditSubmission(job, payload.customizerAudit);
         // Ignore unsolicited size edits for Auto SEO, legacy jobs and dedicated profiles.
@@ -203,6 +225,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           try { selected = await dependencies.taxonomyCategoryResolve(job.storeId, parsed.data.taxonomyCategoryId); }
           catch { throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_UNAVAILABLE"); }
           if (!selected?.isLeaf || selected.id !== parsed.data.taxonomyCategoryId) throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
+          requireWalletFreeFields(job, { "category.taxonomyCategoryId": selected.name });
           const categoryContext = await loadCategoryMetafields(job, selected.id);
           const categoryMetafields = validateCategoryMetafieldProposal(parsed.data.categoryMetafields, categoryContext, {
             imageIds: job.input.images.map(image => image.id), variantIds: [...(categoryContext.variantEvidence ?? []), ...categoryVariantEvidence(job)].map(entry => entry.id),
@@ -227,6 +250,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           let taxonomyCategory: TaxonomyCategoryCandidate | null;
           try { taxonomyCategory = await dependencies.taxonomyCategoryResolve(job.storeId, classificationInput.taxonomyCategoryId); }
           catch { throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_UNAVAILABLE"); }
+          requireWalletFreeFields(job, { "classification.taxonomyCategoryId": taxonomyCategory?.name });
           const etsySource = job.execution.source === "etsy"
             ? extractEtsySeoContext(job.execution.originalSnapshot)
             : undefined;

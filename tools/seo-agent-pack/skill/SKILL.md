@@ -45,6 +45,10 @@ For each job:
    Stop for review when identity remains ambiguous.
 2. Research actual Google Suggest seeds and check chosen keywords against the
    same-store corpus. Do not invent research or bypass keyword conflicts.
+   When job context supplies `walletPolicy`, use the handbag as the primary
+   physical product in analysis, search phrases, tags, titles, copy and AEO.
+   Describe a pictured wallet in alt text, and use `walletPolicy.allowedFaq`
+   verbatim if a wallet FAQ is useful.
 3. When context supplies `classification`, compare the viewed product against the
    whole store catalog. Choose the best grounded collection and Product type;
    preserve `fixedProductType` when supplied. Explain alternatives when required.
