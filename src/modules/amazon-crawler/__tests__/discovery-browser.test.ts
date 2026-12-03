@@ -4,33 +4,52 @@ import { chromium } from "playwright";
 
 const base = process.env.FFP_DISCOVERY_UI_TEST_URL;
 
-test("discovery submits only the requested CLI and search intent", {skip: !base, timeout: 60000}, async () => {
+test("discovery shows the selected machine's CLI and submits only its ID with the search intent", {skip: !base, timeout: 60000}, async () => {
   assert.ok(base && ["127.0.0.1", "localhost"].includes(new URL(base).hostname));
   const browser = await chromium.launch({headless: true, channel: process.env.FFP_CRAWLER_UI_BROWSER_CHANNEL || undefined});
   try {
     const page = await browser.newPage();
     let submitted: unknown;
-    const models = {codex: ["model-a", "model-b"], agy: ["gemini-high", "gemini-low"]};
-    const caps = {codex: {"model-a": {levels: ["low", "high"], default: "high"}, "model-b": {levels: ["medium"], default: "medium"}},
-      agy: {"gemini-high": {levels: ["high"], default: "high"}, "gemini-low": {levels: ["low"], default: "low"}}};
+    const machines = [
+      {id: "a", name: "Windows A", runner: "codex", model: "local-a", effort: "low", reason: ""},
+      {id: "b", name: "Windows B", runner: "agy", model: "local-b", effort: "high", reason: ""},
+    ];
     await page.route("**/api/v1/asin-discovery/**", async route => {
       if (route.request().method() === "POST") {
         submitted = route.request().postDataJSON();
         return route.fulfill({json: {id: "new"}});
       }
-      return route.fulfill({json: {niche: "rug", agents: {Windows: models}, efforts: {Windows: caps}, runs: [], run: null, rows: []}});
+      return route.fulfill({json: {niche: "rug", agents: {}, machines, runs: [], run: null, rows: []}});
     });
     await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
     await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
     await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
     assert.equal(await page.getByRole("combobox", {name: /^Model/}).count(), 0);
     assert.equal(await page.getByRole("combobox", {name: /^Mức suy luận/}).count(), 0);
+    assert.equal(await page.getByRole("combobox", {name: "Công cụ phân tích"}).count(), 0);
+    const picker = page.getByRole("combobox", {name: "Máy xử lý", exact: true});
+    await picker.selectOption("b");
+    await page.getByText("AGY · local-b · high", {exact: true}).waitFor();
     await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("leather handbag christmas");
     await page.getByLabel("Số ASIN muốn tìm", {exact: true}).fill("5");
-    await page.getByRole("combobox", {name: "Công cụ phân tích"}).selectOption("agy");
     await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/asin-discovery/")),
       page.getByRole("button", {name: "Bắt đầu tìm", exact: true}).click()]);
-    assert.deepEqual(submitted, {runner: "agy", keyword: "leather handbag christmas", target: 5});
+    assert.deepEqual(submitted, {agent: "b", keyword: "leather handbag christmas", target: 5});
+    machines.pop();
+    await page.reload();
+    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByText(/Máy bạn chọn đã ngắt kết nối/).waitFor();
+    await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("winter rugs");
+    const start = page.getByRole("button", {name: "Bắt đầu tìm", exact: true});
+    assert.equal(await start.isDisabled(), true);
+    await picker.selectOption("a");
+    assert.equal(await start.isEnabled(), true);
+    machines[0].reason = "Máy đang xử lý một lô khác.";
+    await page.reload();
+    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByText("Máy đang xử lý một lô khác.", {exact: true}).waitFor();
+    await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("winter rugs");
+    assert.equal(await start.isDisabled(), true);
   } finally { await browser.close(); }
 });
 
@@ -98,5 +117,33 @@ test("crawler discovery keeps existing matches available and exports only select
     await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
     await page.getByLabel("Từ khóa muốn tìm").waitFor();
     assert.equal(await page.getByRole("button", {name: "Xóa lượt tìm", exact: true}).count(), 0);
+  } finally { await browser.close(); }
+});
+
+test("resuming a saved search names the destination and sends the operator's selected machine", {skip: !base, timeout: 60000}, async () => {
+  assert.ok(base && ["127.0.0.1", "localhost"].includes(new URL(base).hostname));
+  const browser = await chromium.launch({headless: true, channel: process.env.FFP_CRAWLER_UI_BROWSER_CHANNEL || undefined});
+  try {
+    const page = await browser.newPage();
+    let command: unknown;
+    const machines = ["one", "two"].map(id => ({id, name: "Windows " + id, runner: "codex", model: "local", effort: null, reason: ""}));
+    const run = {id: "saved", agent: "one", agentName: "Windows one", runner: "codex", model: "local", status: "paused",
+      niche: "", request: "winter rugs", reason: "", pages: 1, page: 2, index: 0, queries: ["winter rugs"], collections: []};
+    await page.route("**/api/v1/asin-discovery/**", route => {
+      if (route.request().method() === "POST") {
+        command = route.request().postDataJSON();
+        assert.ok(route.request().url().endsWith("/saved"));
+        return route.fulfill({json: {id: "saved"}});
+      }
+      return route.fulfill({json: {niche: "", agents: {}, machines, runs: [{...run, created: 1}], run, rows: []}});
+    });
+    await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
+    await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
+    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("combobox", {name: "Máy xử lý", exact: true}).selectOption("two");
+    assert.equal(command, undefined);
+    await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/saved")),
+      page.getByRole("button", {name: "Tiếp tục trên Windows two"}).click()]);
+    assert.deepEqual(command, {action: "resume", asins: [], agent: "two"});
   } finally { await browser.close(); }
 });

@@ -18,7 +18,7 @@ class DiscoveryRequest(BaseModel):
     keyword: str | None = Field(default=None, min_length=1, max_length=160)
     niche: str | None = Field(default=None, min_length=1, max_length=200)
     agent: str | None = Field(default=None, min_length=1, max_length=64)
-    runner: Literal["codex", "agy"]
+    runner: Literal["codex", "agy"] | None = None
     model: str | None = Field(default=None, min_length=1, max_length=128)
     effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
     request: str = Field(default="", max_length=2000)
@@ -28,7 +28,7 @@ class DiscoveryRequest(BaseModel):
 class ReviewAction(BaseModel):
     action: Literal["stop", "resume", "retry", "select", "clear", "exported", "dismissed", "remove_results", "delete_run"]
     asins: list[str] = Field(default_factory=list)
-    agent: str | None = None
+    agent: str | None = Field(default=None, min_length=1, max_length=64)
     runner: Literal["codex", "agy"] | None = None
     model: str | None = None
     effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
@@ -74,16 +74,19 @@ def install_discovery(app, discovery, send_to_client, require_actor):
             elif body.action in ("resume", "retry"):
                 if run.status != "paused":
                     raise HTTPException(409, "Trạng thái lượt tìm đã thay đổi.")
-                if run.agent in discovery.fleet.machines or run.state.get("managedCli"):
-                    run.agent, execution = discovery.fleet.choose(session, "discovery", runner=run.state["runner"])
-                    run.state = {**run.state, **execution}
-                elif body.agent and body.runner and body.model:
+                managed = run.state.get("managedCli") or run.agent in discovery.fleet.machines
+                if not managed and body.agent and body.agent not in discovery.fleet.machines and body.runner and body.model:
                     same_model = (run.agent, run.state["runner"], run.state["model"]) == (body.agent, body.runner, body.model)
                     effort = run.state.get("effort") if same_model and "effort" not in body.model_fields_set else body.effort
                     if not discovery.supports(body.agent, body.runner, body.model, effort):
                         raise HTTPException(409, "Agent, model hoặc mức suy luận đã chọn chưa khả dụng.")
                     run.agent = body.agent
                     run.state = {**run.state, "runner": body.runner, "model": body.model, "effort": effort}
+                elif managed or body.agent:
+                    if body.agent != run.agent or not discovery.can_resume_with_saved_cli(run):
+                        pinned = body.agent or (run.agent if run.state.get("agentPinned") else None)
+                        run.agent, execution = discovery.choose_machine(session, agent=pinned, runner=run.state["runner"])
+                        run.state = {**run.state, **execution}
                 run.state = {**run.state, "reason": ""}
                 run.status, run.lease = "checking", uuid.uuid4().hex
                 background.add_task(discovery.verify, run.id, True, run.lease)

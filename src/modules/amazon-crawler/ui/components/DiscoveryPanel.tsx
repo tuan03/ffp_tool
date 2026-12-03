@@ -19,7 +19,10 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
   const [revision, refresh] = useState(0);
   const [keyword, setKeyword] = useState("");
   const [target, setTarget] = useState("");
-  const [runner, setRunner] = useState("codex");
+  const preferenceKey = "ffp.asin-discovery.agent." + store;
+  const [agentId, setAgentId] = useState(() => {
+    try { return localStorage.getItem(preferenceKey) ?? ""; } catch { return ""; }
+  });
   const [group, setGroup] = useState<keyof typeof groups>("missing");
   const [limit, setLimit] = useState(50);
   const [busy, setBusy] = useState(false);
@@ -41,7 +44,24 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     void load();
     return () => {control.abort(); clearTimeout(timer);};
   }, [store, client, runId, revision]);
+  const machines = snapshot?.machines;
+  const machine = machines?.find(choice => choice.id === agentId);
+  useEffect(() => {
+    if (!agentId && machines?.length === 1) setAgentId(machines[0].id);
+  }, [agentId, machines]);
+  useEffect(() => {
+    if (agentId) {
+      try { localStorage.setItem(preferenceKey, agentId); } catch { /* The selection works without browser storage. */ }
+    }
+  }, [agentId, preferenceKey]);
+  const machineIssue = !snapshot || loadError ? ""
+    : !machines ? "Server cần được cập nhật để chọn máy xử lý."
+    : agentId && !machine ? "Máy bạn chọn đã ngắt kết nối. Mở lại Windows Agent hoặc chọn máy khác."
+    : !machines.length ? "Chưa có Windows Agent kết nối hỗ trợ tìm ASIN."
+    : machine?.reason ?? "";
+  const canUseMachine = Boolean(machine && !machine.reason && !loadError && !busy);
   const run = snapshot?.run;
+  const canResume = canUseMachine || Boolean(run?.canResumeWithSavedCli && machine?.id === run.agent && !busy && !loadError);
   const rows = snapshot?.rows ?? [];
   const resultGroup = (row: DiscoveryRow): keyof typeof groups => {
     if (row.fit === "reject" || row.fit === "review") return row.fit;
@@ -59,9 +79,16 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     catch (error) {setMessage(error instanceof Error ? error.message : "Thao tác chưa thành công.");}
     finally {setBusy(false);}
   }
-  async function update(action: ReviewAction, asins: readonly string[] = []): Promise<void> {
+  function handleStart(): void {
+    if (!canUseMachine || !machine || !keyword.trim()) return;
+    void act(async () => {
+      const id = await client.start(store, {agent: machine.id, keyword: keyword.trim(), target: target ? Number(target) : null});
+      setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(50);
+    });
+  }
+  async function update(action: ReviewAction, asins: readonly string[] = [], agent?: string): Promise<void> {
     if (!run) return;
-    await client.update(store, run.id, action, asins);
+    await client.update(store, run.id, action, asins, agent);
     const next = await client.read(store, run.id, new AbortController().signal);
     setSnapshot(next);
   }
@@ -94,20 +121,22 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     });
   }
   return <div className="space-y-4">
-    <form className={panel} onSubmit={event => { event.preventDefault(); void act(async () => {
-      const id = await client.start(store, {runner, keyword: keyword.trim(), target: target ? Number(target) : null});
-      setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(50);
-    }); }}>
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <label>Công cụ phân tích<select className={field} value={runner} onChange={e => setRunner(e.target.value)}>
-          <option value="codex">Codex</option><option value="agy">AGY</option>
-        </select></label>
-      </div>
+    <form className={panel} onSubmit={event => { event.preventDefault(); handleStart(); }}>
       <div className="flex flex-wrap items-end gap-3">
+        <label>Máy xử lý<select className={field} disabled={busy || !machines?.length}
+          value={agentId} onChange={e => setAgentId(e.target.value)}>
+          {!machine && <option value={agentId} disabled>{!snapshot ? "Đang tải máy…" : agentId ? "Máy đã ngắt kết nối"
+            : machines?.length ? "Chọn Windows Agent" : "Chưa có máy"}</option>}
+          {machines?.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
+        </select></label>
         <label className="min-w-52 flex-1">Từ khóa muốn tìm<input required className={field} maxLength={160} value={keyword} onChange={e => setKeyword(e.target.value)} placeholder="Ví dụ: leather handbag christmas" /></label>
         <label>Số ASIN muốn tìm<input className={field} type="number" min="1" step="1" placeholder="Không giới hạn" value={target} onChange={e => setTarget(e.target.value)} /></label>
-        <button type="submit" disabled={busy || !keyword.trim() || !snapshot} className="rounded-lg bg-blue-600 px-5 py-2 font-semibold text-white disabled:opacity-50">Bắt đầu tìm</button>
+        <button type="submit" disabled={!canUseMachine || !keyword.trim()} className="rounded-lg bg-blue-600 px-5 py-2 font-semibold text-white disabled:opacity-50">Bắt đầu tìm</button>
       </div>
+      {machine?.runner && machine.model && <p className="text-sm text-slate-600 dark:text-slate-300">
+        {machine.runner.toUpperCase()} · {machine.model}{machine.effort && " · " + machine.effort}
+      </p>}
+      {machineIssue && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{machineIssue}</p>}
     </form>
     {(loadError || message) && <p role="status" className={panel}>{loadError || message}</p>}
     {snapshot && snapshot.runs.length > 0 && <section className={panel}>
@@ -124,7 +153,9 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
           {run.target && <span>{matches.length}/{run.target} ASIN {run.screening ? "phù hợp, " : ""}chưa có trên Shopify</span>}
           {run.status !== "checking" && run.pending?.length ? <span>{run.lastKeyword} · Nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)} ASIN</span> : run.status !== "done" && run.queries[run.index] && <span>{run.queries[run.index]} · trang {run.page}</span>}
           {run.reason && <span>{run.reason}</span>}
-          {run.status === "paused" ? <button className={button} disabled={busy} type="button" onClick={() => void act(() => update("resume"))}>Kiểm tra lại và tiếp tục</button>
+          {run.status === "paused" ? <button className={button} disabled={!canResume} type="button"
+            onClick={() => { if (canResume && machine) void act(() => update("resume", [], machine.id)); }}>
+            {machine ? "Tiếp tục trên " + machine.name : "Tiếp tục lượt tìm"}</button>
             : run.status !== "done" && <button type="button" className={button} disabled={busy} onClick={() => void act(() => update("stop"))}>Dừng tìm</button>}
         </div>
         {!run.screening && <small>Lượt cũ chưa được lọc theo độ phù hợp.</small>}

@@ -150,6 +150,69 @@ class DiscoveryTests(unittest.TestCase):
                         break
                 self.assertEqual((frame["status"], frame["reason"]), ("paused", "fixture error"))
 
+    def test_machine_selection_uses_its_local_cli_and_never_falls_back_to_another_machine(self):
+        import time
+        from contextlib import ExitStack
+
+        api = "/api/v1/asin-discovery/test"
+        with tempfile.TemporaryDirectory() as folder, patch("engine.distributed.asin_discovery.collections", return_value=[]) as catalog:
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(folder) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, ExitStack() as stack:
+                sockets = {}
+                for name in ("alpha", "beta"):
+                    ws = stack.enter_context(client.websocket_connect("/api/v1/worker/connect"))
+                    ws.send_json(hello_message(client_id=name, display_name=name.title(), available_slots=1,
+                                               max_concurrent_inputs=1, limits=AgentLimits()))
+                    self.assertEqual(ws.receive_json()["type"], "hello_ack")
+                    models = {cli: [f"{cli}-{name}"] for cli in ("agy", "codex")}
+                    heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True,
+                                 "discoveryModels": models, "availableSlots": 1, "status": "online",
+                                 "appliedExecutionState": "RUNNING", "running": [], "machineCli": {"version": 1,
+                                 "seoDefault": "agy" if name == "beta" else "codex", "runners": {
+                                     cli: {"model": choices[0], "effort": None, "discovery": "", "seo": ""}
+                                     for cli, choices in models.items()}}}
+                    ws.send_json(heartbeat)
+                    sockets[name] = (ws, heartbeat)
+                for _ in range(120):
+                    snapshot = client.get(api).json()
+                    if len(snapshot["agents"]) == 2:
+                        break
+                    time.sleep(.025)
+                machines = {machine["id"]: machine for machine in snapshot["machines"]}
+                self.assertEqual((machines["beta"]["name"], machines["beta"]["runner"], machines["beta"]["model"],
+                                  machines["beta"]["reason"]), ("Beta", "agy", "agy-beta", ""))
+                request = {"agent": "beta", "keyword": "winter rugs"}
+                self.assertEqual(client.post(api, json={"keyword": "winter rugs"}).status_code, 422)
+                self.assertEqual(client.post(api, json={**request, "agent": "offline"}).status_code, 409)
+                catalog.assert_not_called()
+                run = client.post(api, json=request)
+                run.raise_for_status()
+                uri = api + "/" + run.json()["id"]
+                self.assertEqual(client.post(api, json=request).status_code, 409)
+                self.assertTrue(next(m for m in client.get(api).json()["machines"] if m["id"] == "beta")["reason"])
+                self.assertEqual(catalog.call_count, 1)
+                ws, heartbeat = sockets["beta"]
+                ws.send_json(heartbeat)
+                for _ in range(8):
+                    frame = ws.receive_json()
+                    if frame["type"] == "discovery_assignment":
+                        break
+                self.assertEqual((frame["type"], frame["id"], frame["runner"], frame["model"]),
+                                 ("discovery_assignment", run.json()["id"], "agy", "agy-beta"))
+                ws.close()
+                for _ in range(120):
+                    snapshot = client.get(api).json()
+                    if snapshot["run"]["status"] == "paused" and len(snapshot["machines"]) == 1:
+                        break
+                    time.sleep(.025)
+                self.assertEqual([m["id"] for m in snapshot["machines"]], ["alpha"])
+                self.assertEqual(client.post(uri, json={"action": "resume"}).status_code, 409)
+                self.assertEqual(client.get(api).json()["run"]["agent"], "beta")
+                client.post(uri, json={"action": "resume", "agent": "alpha"}).raise_for_status()
+                resumed = client.get(api).json()["run"]
+                self.assertEqual((resumed["id"], resumed["agent"], resumed["runner"], resumed["model"]),
+                                 (run.json()["id"], "alpha", "codex", "codex-alpha"))
+
     def test_socket_resume_exact_matches_review_history_and_store_isolation(self):
         import time
         heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True, "discoveryModels": {"codex": ["local"]},
@@ -174,6 +237,11 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()["type"], "hello_ack")
                 ws.send_json(heartbeat)
                 wait_until(lambda: client.get(api).json()["agents"])
+                older_machine = client.get(api).json()["machines"][0]
+                self.assertEqual(older_machine["id"], "agent-1")
+                self.assertIsNone(older_machine["runner"])
+                self.assertIn("Cập nhật Windows Agent", older_machine["reason"])
+                self.assertEqual(client.post(api, json={"agent": "agent-1", "keyword": "winter rugs"}).status_code, 409)
                 payload = {"agent": "agent-1", "keyword": "fishing rug", "target": 1, "runner": "codex", "model": "local"}
                 self.assertEqual(client.post(api, json={**payload, "effort": "ultra"}).status_code, 409)
                 payload["effort"] = "high"
@@ -198,7 +266,8 @@ class DiscoveryTests(unittest.TestCase):
                 client.post(uri, json={"action": "stop"}).raise_for_status()
                 self.assertEqual(ws.receive_json()["type"], "discovery_cancel")
                 finish(page, rows=[], more=False)
-                client.post(uri, json={"action": "resume"}).raise_for_status()
+                self.assertTrue(client.get(api).json()["run"]["canResumeWithSavedCli"])
+                client.post(uri, json={"action": "resume", "agent": "agent-1"}).raise_for_status()
                 page = next_assignment()
                 finish(page, rows=[{"asin": asin, "title": "Fishing rug", "collection": "Fishing"} for asin in
                                   ("B000000001", "B000000002", "B000000003")], more=False)

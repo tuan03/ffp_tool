@@ -17,6 +17,7 @@ export interface DiscoveryRow {
 
 interface DiscoveryRun {
   agentName?: string;
+  canResumeWithSavedCli?: boolean;
   screening?: boolean;
   id: string;
   agent: string;
@@ -43,7 +44,17 @@ export interface ModelEfforts {
   default: string | null;
 }
 
+interface DiscoveryMachine {
+  readonly id: string;
+  readonly name: string;
+  readonly runner: "codex" | "agy" | null;
+  readonly model: string;
+  readonly effort: string | null;
+  readonly reason: string;
+}
+
 export interface DiscoverySnapshot {
+  machines?: readonly DiscoveryMachine[];
   efforts?: Record<string, Record<string, Record<string, ModelEfforts>>>;
   niche: string;
   agents: Record<string, Record<string, string[]>>;
@@ -53,14 +64,12 @@ export interface DiscoverySnapshot {
   rows: DiscoveryRow[];
 }
 
-export interface DiscoveryStart {
-  runner: string; keyword: string; target: number | null;
-}
+export type DiscoveryStart = { keyword: string; target: number | null } & ({ agent: string } | { runner: string });
 
 export interface DiscoveryClient {
   read(store: string, id: string, signal: AbortSignal): Promise<DiscoverySnapshot>;
   start(store: string, input: DiscoveryStart): Promise<string>;
-  update(store: string, id: string, action: ReviewAction, asins: readonly string[]): Promise<void>;
+  update(store: string, id: string, action: ReviewAction, asins: readonly string[], agent?: string): Promise<void>;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -75,6 +84,10 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
     !Array.isArray(v.runs) || !v.runs.every(r => record(r) && typeof r.id === "string" &&
       typeof r.created === "number" && typeof r.request === "string")) return false;
   if (v.agentNames !== undefined && (!record(v.agentNames) || !Object.values(v.agentNames).every(n => typeof n === "string"))) return false;
+  if (v.machines !== undefined && (!Array.isArray(v.machines) || !v.machines.every(m => record(m)
+    && typeof m.id === "string" && m.id.length > 0 && typeof m.name === "string"
+    && (m.runner === "codex" || m.runner === "agy" || m.runner === null) && typeof m.model === "string"
+    && (typeof m.effort === "string" || m.effort === null) && typeof m.reason === "string"))) return false;
   if (v.efforts !== undefined && (!record(v.efforts) || !Object.values(v.efforts).every(machine =>
     record(machine) && Object.values(machine).every(cli => record(cli) && Object.values(cli).every(spec =>
       record(spec) && strings(spec.levels) && (spec.default === null || typeof spec.default === "string" && spec.levels.includes(spec.default))))))) return false;
@@ -82,6 +95,7 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
   if (run !== null && (!record(run) || !["id", "agent", "status", "runner", "model", "niche", "request", "reason"].every(k => typeof run[k] === "string")
     || !["pages", "page", "index"].every(k => typeof run[k] === "number") || !strings(run.queries) || !strings(run.collections)
     || (run.target != null && typeof run.target !== "number") || (run.effort != null && typeof run.effort !== "string")
+    || (run.canResumeWithSavedCli !== undefined && typeof run.canResumeWithSavedCli !== "boolean")
     || (run.assessmentLimit !== undefined && (typeof run.assessmentLimit !== "number" || !Number.isInteger(run.assessmentLimit) || run.assessmentLimit < 0 || run.assessmentLimit > 12))
     || (run.pending !== undefined && !strings(run.pending)) || (run.lastKeyword !== undefined && typeof run.lastKeyword !== "string"))) return false;
   return Array.isArray(v.rows) && v.rows.every(r => record(r) && typeof r.asin === "string" && /^[A-Z0-9]{10}$/.test(r.asin)
@@ -114,8 +128,8 @@ export function createDiscoveryClient(engineUrl: string, transport: typeof fetch
       if (!record(value) || typeof value.id !== "string") throw new Error("Chưa nhận được mã lượt tìm.");
       return value.id;
     },
-    async update(store, id, action, asins) {
-      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), { action, asins });
+    async update(store, id, action, asins, agent) {
+      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), { action, asins, ...(agent ? {agent} : {}) });
     },
   };
 }

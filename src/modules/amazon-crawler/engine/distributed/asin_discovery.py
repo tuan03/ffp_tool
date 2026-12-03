@@ -75,17 +75,33 @@ class Discovery:
         return model in self.agents.get(agent, {}).get(runner, []) and (
             effort is None or effort in self.efforts.get(agent, {}).get(runner, {}).get(model, {}).get("levels", []))
 
+    def can_resume_with_saved_cli(self, run):
+        return (run.status == "paused" and not run.state.get("managedCli") and run.agent not in self.fleet.machines
+                and self.supports(run.agent, run.state["runner"], run.state["model"], run.state.get("effort")))
+
+    def choose_machine(self, db, *, agent, runner=None):
+        # A selected machine owns its CLI configuration. A runner-only client still requests automatic routing.
+        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=None if agent else runner)
+        if agent:
+            if not self.supports(chosen, execution["runner"], execution["model"], execution["effort"]):
+                raise HTTPException(409, "Máy đã chọn chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN.")
+            execution["agentPinned"] = True
+        execution["managedCli"] = True
+        return chosen, execution
+
     def start(self, store, body):
         agent, runner, model = body.agent, body.runner, body.model
         if not body.keyword and not body.niche:
             raise HTTPException(422, "Hãy nhập từ khóa muốn tìm.")
-        legacy = bool(agent and model and agent not in self.fleet.machines)
+        if not agent and not runner:
+            raise HTTPException(422, "Hãy chọn máy xử lý để bắt đầu tìm ASIN.")
+        legacy = bool(agent and runner and model and agent not in self.fleet.machines)
         if legacy and not self.supports(agent, runner, model, body.effort):
             raise HTTPException(409, "Agent, model hoặc mức suy luận đã chọn chưa khả dụng.")
         if not legacy:
             # Report unavailable machines before contacting Shopify. Recheck under lock when reserving.
             with self.sessions() as db:
-                self.fleet.choose(db, "discovery", runner=runner)
+                self.choose_machine(db, agent=agent, runner=runner)
         try:
             titles = collections(store)
         except (ValueError, KeyError, TypeError) as error:
@@ -93,8 +109,7 @@ class Discovery:
         with self.fleet.lock, self.sessions.begin() as session:
             execution = {"runner": runner, "model": model, "effort": body.effort}
             if not legacy:
-                agent, execution = self.fleet.choose(session, "discovery", runner=runner)
-                execution["managedCli"] = True
+                agent, execution = self.choose_machine(session, agent=body.agent, runner=runner)
             run = Run(id=uuid.uuid4().hex, created=int(time.time()), store=store, agent=agent, status="queued",
                       state={"screening": True, "seed": body.keyword, **execution, "niche": body.niche or "", "request": body.keyword or body.request,
                              "target": body.target, "collections": titles, "queries": [], "index": 0,
@@ -325,7 +340,15 @@ class Discovery:
                             prior.setdefault(asin, set()).update(history)
                     prior = {asin: sorted(labels) for asin, labels in prior.items()}
                 rows = [{**r.details, "decision": r.decision, "history": prior.get(r.asin, [])} for r in records]
-            return {"niche": profile.niche if profile else "", "agents": self.agents.copy(), "agentNames": self.agent_names.copy(),
+            machines = self.fleet.discovery_machines(session, self.supports)
+            for agent in self.agents.copy():
+                if agent not in self.fleet.machines:
+                    machines.append({"id": agent, "name": self.agent_names.get(agent, agent),
+                                     "runner": None, "model": "", "effort": None,
+                                     "reason": "Cập nhật Windows Agent để bắt đầu lượt tìm mới trên máy này."})
+            return {"niche": profile.niche if profile else "", "machines": machines,
+                    "agents": self.agents.copy(), "agentNames": self.agent_names.copy(),
                     "efforts": self.efforts.copy(), "runs": [dict(r) for r in runs],
-                    "run": ({"id": run.id, "agent": run.agent, "status": run.status, **run.state} if run else None),
+                    "run": ({"id": run.id, "agent": run.agent, "status": run.status, **run.state,
+                             "canResumeWithSavedCli": self.can_resume_with_saved_cli(run)} if run else None),
                     "rows": rows}
