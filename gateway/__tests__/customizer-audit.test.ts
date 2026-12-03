@@ -1,23 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import { resolveStoreProfile } from "../../src/modules/seo-content";
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
 import { applyCustomizerAudit, getCustomizerAuditContext, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
+import { createWorkerMcpServer } from "../seo-worker/mcp-server";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
 import { createWorkerWorkflow } from "../seo-worker/workflow";
 
 const source = { hasCustomization: true, textInputs: [{ id: "name", label: "Name" }] };
 const current = { hasCustomization: true, textInputs: [{ id: "generic", label: "Customize Your Item" }] };
 
-function job(): GptSeoJob {
+function job(firstImageId = "first"): GptSeoJob {
   const profile = resolveStoreProfile({ storeId: "jeminise", siteDomain: "jeminise.com" });
   assert.ok(profile);
   const original = { crawlerCustomizerAuditVersion: 2, customization: current, customizationAuditSource: source };
   const normalized = normalizeSeoEnqueue({
-    input: { images: [{ id: "first", url: "https://cdn.shopify.com/first.jpg" },
+    input: { images: [{ id: firstImageId, url: "https://cdn.shopify.com/first.jpg" },
       { id: "second", url: "https://cdn.shopify.com/second.jpg" }], niche: "Blanket", storeProfile: profile },
     execution: { storeId: "jeminise", source: "amazon", sourceIdentity: "amazon:item", providerId: "codex_mcp",
       pipelineVersion: "seo-worker-v2", originalSnapshot: original },
@@ -251,7 +255,8 @@ test("legacy and auto SEO jobs do not receive crawler customizer audit", () => {
 });
 
 test("SEO submission requires and checkpoints the customizer audit for versioned crawler jobs", async () => {
-  const target = job();
+  const mainImageId = "image-a123abcd";
+  const target = job(mainImageId);
   let saved: unknown;
   const repository = {
     checkpointReceipt: async () => null,
@@ -266,16 +271,34 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
     leaseVersion: 1, expiresAt: 10 };
   const context = await workflow.context("token", lease);
   assert.ok(context.customizerAudit);
-  const draft = { draft: { productTitle: "Preserved SEO" }, alts: {} };
+  const draft = { draft: { productTitle: "Floral blanket", intro: "A floral design.", closing: "Choose your name.",
+    bullets: [{ label: "Motif", text: "Flowers" }, { label: "Detail", text: "Name panel" }],
+    productSeoTitle: "Floral blanket", productSeoDescription: "A blanket with a floral name panel.",
+    aeo_quick_summary: "A floral blanket.", aeo_faq: ["Design?", "Motif?", "Detail?"].map(question => ({ question, answer: "Floral." })) }, alts: {} };
   await assert.rejects(workflow.submit("token", lease, "missing", draft),
     (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_REQUIRED");
   const customizerAudit = { version: 2 as const, sourceHash: context.customizerAudit.sourceHash,
     outcome: "valid" as const, action: "keep_current" as const, confidence: 0.95,
     hasVisibleCustomizationEvidence: true,
     reason: "The current name control matches the editable design slot",
-    imageEvidence: [{ imageId: "first", observation: "The design has a dedicated editable-name slot" }],
     sourceEvidence: ["current text input matches the design"] };
-  await workflow.submit("token", lease, "complete", { ...draft, customizerAudit });
+  const server = createWorkerMcpServer(repository, workflow, "token");
+  const client = new Client({ name: "customizer-audit-test", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const submit = (ids: string[]) => client.callTool({ name: "job_submit_draft", arguments: {
+      lease, requestId: "images-" + ids.join("-"), submission: { ...draft, customizerAudit: {
+        ...customizerAudit, imageEvidence: ids.map(imageId => ({ imageId, observation: "Visible name panel" })),
+      } },
+    } });
+    for (const ids of [[], [""], ["second"], [mainImageId, "second"]]) {
+      assert.equal((await submit(ids)).isError, true);
+      assert.equal(saved, undefined);
+    }
+    const response = await submit([mainImageId]);
+    assert.notEqual(response.isError, true, JSON.stringify(response.content));
+  } finally { await client.close(); await server.close(); }
   assert.deepEqual((saved as { customizerAudit: { normalizedCustomization: unknown } }).customizerAudit.normalizedCustomization, current);
   assert.equal((saved as { customizerAudit: { auditStatus: unknown } }).customizerAudit.auditStatus, "verified_custom");
 });

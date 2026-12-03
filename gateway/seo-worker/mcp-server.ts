@@ -39,7 +39,7 @@ const submission = z.object({
     action: z.enum(["keep_current", "remove_customizer", "restore_source", "rebuild_customizer", "mark_error"]),
     confidence: z.number().min(0).max(1), reason: z.string().min(1).max(4000),
     hasVisibleCustomizationEvidence: z.boolean().describe("Binary main-image verdict: true for custom, false for static. In reason, name the decisive visual cue in one short sentence."),
-    imageEvidence: z.array(z.object({ imageId: z.string().length(1), observation: z.string().min(1).max(4000) }).strict()).min(1),
+    imageEvidence: z.array(z.object({ imageId: z.string().min(1), observation: z.string().min(1).max(4000) }).strict()).length(1),
     sourceEvidence: z.array(z.string().min(1).max(1000)).max(20),
     targetCustomization: z.record(z.string(), z.unknown()).optional().describe("Required only for rebuild_customizer. Return the complete schemaVersion 1 renderer JSON, including the control graph and cross-references. Preserve product-specific envelope data from current/source; never invent options, prices, URLs, assets, product IDs or placements."),
   }).strict().optional().describe("Required when context supplies customizerAudit. Cite firstImageId as the sole visual evidence and choose static or custom. Current and source JSON are used to validate or repair the customizer after the visual verdict. A repair blocker retains the custom verdict."),
