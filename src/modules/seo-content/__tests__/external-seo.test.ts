@@ -67,6 +67,29 @@ test("external analysis combines vertical single-letter OCR into one excluded na
   );
 });
 
+test("external SEO keeps a visual occasion while excluding names and literal slogans", () => {
+  const payload = {
+    physicalProductIdentity: "handbag",
+    visualEntities: "Santa beside a decorated evergreen on the handbag",
+    sceneContext: "studio",
+    typography: {
+      visibleTexts: ["CHRISTMAS", "Merry Christmas to All"],
+      customizationSampleTexts: ["AMELIA"],
+      styleSummary: "gold serif",
+    },
+    shoppingContext: { targetAudience: [], suitableOccasions: ["Christmas"], useCases: [], buyerIntentKeywords: [] },
+    evidence: [{ imageId: "front", observation: "Santa and an evergreen are printed on the bag." }],
+  };
+  const excluded = (analysis: typeof payload) =>
+    validateExternalSeoAnalysis(input, analysis).understanding.typography.excludedLiteralTexts;
+  assert.deepEqual(excluded(payload), ["Merry Christmas to All", "AMELIA"]);
+  assert.deepEqual(excluded({ ...payload, visualEntities: "CHRISTMAS lettering", sceneContext: "Santa prop" }),
+    ["CHRISTMAS", "Merry Christmas to All", "AMELIA"]);
+  assert.ok(excluded({
+    ...payload, typography: { ...payload.typography, customizationSampleTexts: ["Christmas"] },
+  })?.includes("CHRISTMAS"));
+});
+
 test("external SEO finalizes without any network and preserves old product keywords", async (t) => {
   const directory = await mkdtemp(path.join(tmpdir(), "external-seo-"));
   const corpus = new FileSeoConflictCorpus({ filePath: path.join(directory, "corpus.json"), maxRegisteredKeywordsPerProduct: 1024 });
@@ -89,6 +112,22 @@ test("external SEO finalizes without any network and preserves old product keywo
     await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["Christmas geometric rug"], reason: "Unsupported occasion" }, submission, {
       execution: { ...execution, productId: "3", sourceIdentity: "product-3" }, corpus,
     }), /conflict|unsupported/i);
+    const seasonal = {
+      ...analysis,
+      visualEntities: "The rug artwork depicts Santa by a decorated evergreen.",
+      typography: { visibleTexts: ["CHRISTMAS", "Merry Christmas to All"], customizationSampleTexts: ["AMELIA"], styleSummary: "gold serif" },
+    };
+    const seasonalSubmission = { ...submission, draft: {
+      ...submission.draft,
+      productTitle: "Christmas geometric rug",
+      aeo_faq: [{ question: "What is the theme?", answer: "It depicts Santa in a Christmas scene." },
+        ...submission.draft.aeo_faq.slice(1)],
+    } };
+    const seasonalResult = await finalizeExternalSeo(input, seasonal, {
+      keywords: ["Christmas geometric rug"], reason: "Santa is depicted on the product artwork.",
+    }, seasonalSubmission, { execution: { ...execution, productId: "9", sourceIdentity: "product-9" }, corpus });
+    assert.match(seasonalResult.output.productTitle, /Christmas/);
+    assert.match(seasonalResult.output.aeo_json_ld ?? "", /Christmas scene/);
     await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, submission, {
       execution: { ...execution, source: "amazon", productId: "4", sourceIdentity: "product-4" }, corpus,
     }), /conflict/i);

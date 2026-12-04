@@ -1,4 +1,5 @@
 import type { ProductUnderstanding } from "../domain-types";
+import { redactExcludedLiterals } from "../literal-text-guard";
 import type { ExistingSeoTarget } from "./seo-conflict-corpus";
 import type { SeoConflictSource } from "./product-reference-builder";
 
@@ -19,6 +20,22 @@ const COLORS = new Set(["black", "white", "red", "blue", "green", "orange", "yel
 
 export function hasUnsupportedOccasion(text: string, supportedOccasions: readonly string[]): boolean {
   return OCCASIONS.some(([name, , label]) => name.test(text) && !supportedOccasions.includes(label));
+}
+
+export function excludeLiteralArtworkText(
+  visibleTexts: readonly string[],
+  customizationSamples: readonly string[],
+  visualEntities: string,
+): readonly string[] {
+  const samples = new Set(customizationSamples.map(sample => sample.toLowerCase()));
+  // Evaluate motifs after removing the transcription. A word on the artwork,
+  // a staging prop, or a proposed shopping occasion cannot ground itself.
+  const motifs = redactExcludedLiterals(visualEntities, [...visibleTexts, ...customizationSamples], " ");
+  const supportedOccasionWords = new Set(OCCASIONS
+    .filter(([, evidence]) => evidence.test(motifs))
+    .map(([, , name]) => name.toLowerCase()));
+  return visibleTexts.filter(literal => samples.has(literal.toLowerCase())
+    || !supportedOccasionWords.has(literal.toLowerCase()));
 }
 
 function terms(text: string): string[] {

@@ -5,6 +5,7 @@ import { DefaultKeywordConflictAnalyzer } from "./internal/conflict-control/keyw
 import { validateDraft } from "./internal/content-generation/content-result-validator";
 import { FileSeoConflictCorpus } from "./internal/conflict-control/file-seo-conflict-corpus";
 import { isSameProduct } from "./internal/conflict-control/seo-conflict-corpus";
+import { excludeLiteralArtworkText } from "./internal/conflict-control/product-attribute-evidence";
 import {
   findPreaureumWalletSubmissionViolations,
   findPreaureumWalletReferences,
@@ -90,9 +91,7 @@ export function validateExternalSeoAnalysis(input: SeoContentInput, payload: unk
   const imageIds = input.images.map((image, index) => image.id || `image-${index + 1}`);
   if (imageIds.length === 0 || imageIds.some(id => !evidence.some(entry => entry.imageId === id)) || evidence.some(entry => !imageIds.includes(entry.imageId))) throw new Error("Image evidence must cover exactly the supplied product images; attach missing images before continuing");
   const typography = object(analysis.typography);
-  const visibleTexts = normalizeExcludedLiterals(
-    strings(typography.visibleTexts, "visibleTexts"),
-  );
+  const visibleTexts = strings(typography.visibleTexts, "visibleTexts");
   const customizationSampleTexts = typography.customizationSampleTexts === undefined
     ? []
     : strings(typography.customizationSampleTexts, "customizationSampleTexts");
@@ -108,12 +107,18 @@ export function validateExternalSeoAnalysis(input: SeoContentInput, payload: unk
     throw new Error("Invalid reviewRequired");
   }
   const shopping = object(analysis.shoppingContext);
+  const visualEntities = text(analysis.visualEntities, "visualEntities");
+  const excludedLiteralTexts = excludeLiteralArtworkText(
+    normalizeExcludedLiterals([...visibleTexts, ...customizationSampleTexts]),
+    normalizeExcludedLiterals(customizationSampleTexts),
+    visualEntities,
+  );
   return {
     evidence,
     understanding: {
       physicalProductIdentity: preaureumHandbagIdentity(input.storeProfile,
         text(analysis.physicalProductIdentity, "physicalProductIdentity")),
-      visualEntities: text(analysis.visualEntities, "visualEntities"),
+      visualEntities,
       sceneContext: text(analysis.sceneContext, "sceneContext"),
       ...(identityCandidates ? { identityCandidates } : {}),
       ...(excludedSceneEntities ? { excludedSceneEntities } : {}),
@@ -121,7 +126,7 @@ export function validateExternalSeoAnalysis(input: SeoContentInput, payload: unk
       ...(typeof reviewRequired === "boolean" ? { reviewRequired } : {}),
       typography: {
         visibleTexts: [],
-        excludedLiteralTexts: visibleTexts,
+        excludedLiteralTexts,
         customizationSampleTexts,
         styleSummary: text(typography.styleSummary, "styleSummary"),
       },

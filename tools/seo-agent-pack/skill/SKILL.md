@@ -40,7 +40,9 @@ For each job:
    store policy applies only to its matching product identity/confidence scope.
    Record literal artwork text in `typography.visibleTexts` and likely buyer-editable
    samples in `typography.customizationSampleTexts`. Do not copy literal image text
-   into generated copy, tags, alts or keywords. Submit grounded analysis with all
+   into generated copy, tags, alts or keywords. Use a standalone occasion name
+   only when separate artwork motifs support it, and describe those motifs in
+   `visualEntities`. Submit grounded analysis with all
    image IDs, identity candidates, scene exclusions, confidence and review state.
    Stop for review when identity remains ambiguous.
 2. Research actual Google Suggest seeds and check chosen keywords against the
