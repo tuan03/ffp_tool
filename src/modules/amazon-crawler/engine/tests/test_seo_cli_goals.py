@@ -1,0 +1,132 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from engine.distributed import cli_process, codex_seo_goal, seo_cli_runner
+from engine.distributed.machine_cli import CliError
+
+
+class ProtocolProcess:
+    """In-memory stdio peer; records requests and interleaves notifications."""
+    def __init__(self, respond):
+        self.respond = respond
+        self.messages = []
+        self.lines = asyncio.Queue()
+        self.stdin = self.stdout = self
+        self.stderr = AsyncMock()
+        self.stderr.read.return_value = b""
+        self.returncode = 0
+
+    def write(self, raw):
+        msg = json.loads(raw)
+        self.messages.append(msg)
+        if "id" in msg:
+            result, events = self.respond(msg["method"], msg["params"])
+            for event in events:
+                self.lines.put_nowait(json.dumps(event).encode() + b"\n")
+            self.lines.put_nowait(json.dumps({"id": msg["id"], **result}).encode() + b"\n")
+
+    async def drain(self):
+        pass
+
+    async def readline(self):
+        return await self.lines.get()
+
+
+class GoalTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.cwd = Path(folder.name)
+        self.thread = self.cwd / "conversation"
+        self.work = {"jobId": "job-one", "model": "fixture", "_binary": "fixture", "ticket": "test-ticket",
+                     "_goal": "Handle only job-one", "effort": "low"}
+
+    async def test_early_end_resumes_same_conversation_and_delivered_receipt_ends_work(self):
+        replies = iter([{"status": "IN_PROGRESS"}, {"status": "NEEDS_CHANGES", "repairCount": 1}, {"delivered": True}])
+        ids = []
+        def progress(completed):
+            ids.append(completed)
+            return {"delivered": False, "canContinue": True, **next(replies)}
+        prompts = []
+        async def turn(work, cwd, thread, url, prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                cli_process.remember(thread, "session-a")
+                raise CliError("CLI_TURN_INTERRUPTED")
+            self.assertEqual(thread.read_text(), "session-a")
+            self.assertTrue(work["_resumingProduct"])
+        result = await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "fixture", progress, turn)
+        self.assertEqual(result, "delivered")
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("saved checkpoints", prompts[1])
+        self.assertIsNone(ids[0])
+        self.assertNotEqual(ids[1], ids[2])
+
+    async def test_receipt_quota_blocker_and_repair_limit(self):
+        for status, expected in (({"delivered": True}, "delivered"), ({"blocker": "IMAGE_UNUSABLE"}, "PRODUCT_FAILED"),
+                ({"status": "NEEDS_CHANGES", "repairCount": 2}, "PRODUCT_FAILED"), ({"canContinue": False}, "CLI_NO_PROGRESS")):
+            turn = AsyncMock()
+            result = await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "", lambda _: {"delivered": False, **status}, turn)
+            self.assertEqual(result, expected)
+            turn.assert_not_awaited()
+        turn = AsyncMock(side_effect=CliError("CLI_QUOTA"))
+        with self.assertRaisesRegex(CliError, "CLI_QUOTA"):
+            await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "", lambda _: {"delivered": False}, turn)
+        turn.assert_awaited_once()
+
+    async def test_waiting_for_review_never_starts_a_second_draft(self):
+        replies = iter([{"delivered": False, "status": "VALIDATING"}, {"delivered": False, "status": "REVIEW_READY"}, {"delivered": True}])
+        turn = AsyncMock()
+        with patch.object(asyncio, "sleep", AsyncMock()):
+            self.assertEqual(await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "", lambda _: next(replies), turn), "delivered")
+        turn.assert_not_awaited()
+
+    async def test_native_codex_goal_is_scoped_and_cleared_and_unsupported_never_sends_a_turn(self):
+        for supported in (False, True):
+            def respond(method, params):
+                results = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
+                           "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected"}]},
+                           "thread/goal/get": {"goal": None}, "thread/goal/set": {}, "thread/goal/clear": {},
+                           "turn/start": {"turn": {"id": "turn-one"}}}
+                if method == "thread/goal/get" and not supported:
+                    return {"error": {"code": -32601, "message": "Method not found"}}, []
+                events = [{"method": "turn/completed", "params": {"turn": {"id": "turn-one", "status": "completed"}}}] if method == "turn/start" else []
+                return {"result": results[method]}, events
+            peer = ProtocolProcess(respond)
+            peer.returncode = None
+            with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
+                    patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
+                    patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)):
+                call = codex_seo_goal.native_turn(self.work, self.cwd, self.thread, "http://localhost/mcp", "instructions")
+                if not supported:
+                    with self.assertRaises(codex_seo_goal.GoalUnsupported):
+                        await call
+                    self.assertNotIn("turn/start", [m["method"] for m in peer.messages])
+                else:
+                    await call
+                    goal = next(m["params"] for m in peer.messages if m["method"] == "thread/goal/set")
+                    self.assertEqual((goal["objective"], goal["threadId"]), (self.work["_goal"], "thread-one"))
+                    self.assertEqual(peer.messages[-1]["method"], "thread/goal/clear")
+
+    async def test_agy_uses_goal_only_when_advertised_by_its_acp_session(self):
+        for advertised in (False, True):
+            def respond(method, params):
+                events = []
+                if advertised and method in ("session/new", "session/load"):
+                    events = [{"method": "session/update", "params": {"sessionId": "agy-one", "update": {
+                        "sessionUpdate": "available_commands_update", "availableCommands": [{"name": "goal"}]}}}]
+                reply = {"initialize": {"agentCapabilities": {"promptCapabilities": {"image": True}}},
+                         "session/new": {"sessionId": "agy-one"}, "session/load": {}, "session/set_config_option": {},
+                         "session/prompt": {"stopReason": "end_turn"}}
+                return {"result": reply[method]}, events
+            peer = ProtocolProcess(respond)
+            with patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)) as start:
+                await cli_process.agy_turn(self.work, self.cwd, self.thread, "http://localhost", "instructions")
+            self.assertIn("--dangerously-skip-permissions", start.await_args.args)
+            prompt = next(m["params"]["prompt"][0]["text"] for m in peer.messages if m["method"] == "session/prompt")
+            self.assertEqual(prompt.startswith("/goal "), advertised)
+            self.assertIn("instructions", prompt)

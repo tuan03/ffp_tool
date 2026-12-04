@@ -32,6 +32,9 @@ REASONS = {
     "CLI_CONFIG_CHANGED": "Cấu hình CLI đã đổi. Kiểm tra cấu hình của lô trên Windows Agent.",
     "CLI_PROBE_PENDING": "Đang chờ kiểm tra kỹ thuật trên Windows Agent.",
     "CLI_QUOTA": "CLI đã hết hạn mức.",
+    "CLI_NO_PROGRESS": "Đã tiếp tục hai lần nhưng chưa lưu thêm bước SEO.",
+    "CLI_CAPACITY_CHANGED": "Số tác vụ hoặc CLI mặc định trên máy đã đổi.",
+    "OPERATOR_PAUSED": "Đã tạm dừng theo yêu cầu.",
     "CLI_UNAVAILABLE": "CLI chưa hoàn thành lượt xử lý.",
 }
 

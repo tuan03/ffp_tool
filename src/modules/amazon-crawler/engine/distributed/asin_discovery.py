@@ -135,13 +135,15 @@ class Discovery:
     def claim(self, agent):
         return self.claim_and_report(agent)[0]
 
-    def claim_and_report(self, agent):
+    def claim_and_report(self, agent, occupied=()):
         with self.sessions.begin() as session:
             run = session.scalar(select(Run).where(Run.agent == agent, Run.status == "queued")
                                  .order_by(Run.created, Run.id).limit(1).with_for_update(skip_locked=True))
             if not run:
                 return None, None
             state = run.state
+            if state["runner"] in occupied:
+                return None, None
             if not self.supports(agent, state["runner"], state["model"], state.get("effort")):
                 run.status = "paused"
                 run.state = {**state, "reason": "Model đã ngắt kết nối. Kiểm tra CLI trên máy Windows."}

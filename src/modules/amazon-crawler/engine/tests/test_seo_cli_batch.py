@@ -1,21 +1,73 @@
+import os
+import tempfile
+import threading
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock, patch
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 from fastapi import HTTPException
 from engine.distributed.seo_cli_batch import SeoCli
-from engine.distributed.seo_cli_models import SeoCliGrant, SeoCliBatch
+from engine.distributed.seo_cli_models import SeoCliGrant, SeoCliBatch, SeoCliReservation, SeoCliCredential
 from types import SimpleNamespace
 from engine.distributed.seo_cli_gateway import scoped_rpc
 from engine.distributed.seo_cli_batch import apply_outcome
+
+
+class ConcurrentReservationsTests(unittest.TestCase):
+    def test_independent_coordinators_split_the_last_hundred_without_overbooking(self):
+        from engine.distributed.seo_cli_routes import BatchRequest
+        with tempfile.TemporaryDirectory() as directory:
+            test_url = os.getenv("CRAWLER_TEST_DATABASE_URL")
+            engine = create_engine(test_url or f"sqlite:///{Path(directory) / 'queue.db'}")
+            schema = "seo_alloc_" + uuid.uuid4().hex
+            try:
+                if test_url:
+                    self.assertEqual(make_url(test_url).get_backend_name(), "postgresql")
+                    with engine.begin() as db:
+                        db.execute(text(f"CREATE SCHEMA {schema}"))
+                    target = create_engine(make_url(test_url).update_query_dict({"options": "-csearch_path=" + schema}))
+                else:
+                    target = engine
+                try:
+                    for table in (SeoCliGrant, SeoCliBatch, SeoCliReservation, SeoCliCredential):
+                        table.__table__.create(target)
+                    sessions = sessionmaker(target)
+                    jobs = [f"job-{i:03}" for i in range(100)]
+                    barrier = threading.Barrier(2)
+                    def assign(runner):
+                        service = SeoCli(sessions)
+                        agent = "machine-" + runner
+                        service.online[agent] = {"key": agent, "models": {runner: ["model"]}, "efforts": {}}
+                        with sessions.begin() as db:
+                            db.add(SeoCliGrant(agent=agent, public_key=agent, protected_token="test", token_id=agent, issued_store="test"))
+                        service.gateway.admin = Mock(return_value={"jobIds": jobs})
+                        request = BatchRequest(agent=agent, runner=runner, model="model", requestId=uuid.uuid4(), mode="waiting", quantity=80)
+                        barrier.wait(timeout=10)
+                        batch = service.start("test", request)
+                        with sessions() as db:
+                            return db.get(SeoCliBatch, batch).state["jobIds"]
+                    with ThreadPoolExecutor(2) as executor:
+                        first, second = executor.map(assign, ["codex", "agy"])
+                    self.assertCountEqual([len(first), len(second)], [80, 20])
+                    self.assertCountEqual(first + second, jobs)
+                finally:
+                    target.dispose()
+                    if test_url:
+                        with engine.begin() as db:
+                            db.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+            finally:
+                engine.dispose()
 
 
 class DurableBatchTests(unittest.TestCase):
     def setUp(self):
         engine = create_engine("sqlite://")
         self.addCleanup(engine.dispose)
-        for table in (SeoCliGrant, SeoCliBatch):
+        for table in (SeoCliGrant, SeoCliBatch, SeoCliReservation, SeoCliCredential):
             table.__table__.create(engine)
         self.service = SeoCli(sessionmaker(engine))
         self.service.online["machine"] = {"key": "test-key", "name": "Test", "models": {"codex": ["test-model"]},
@@ -30,7 +82,7 @@ class DurableBatchTests(unittest.TestCase):
         self.service.gateway.tool = Mock(side_effect=self.tool)
         self.service.grant("store-a", "machine")
         self.body = SimpleNamespace(agent="machine", runner="codex", model="test-model", effort="low", query="",
-                                    jobId="", mode="waiting", requestId=uuid.uuid4())
+                                    jobId="", mode="waiting", quantity=None, requestId=uuid.uuid4())
 
     def admin(self, route, store, *args, **kwargs):
         if route == "tokens":
@@ -135,6 +187,28 @@ class DurableBatchTests(unittest.TestCase):
         self.assertFalse(self.service.snapshot("store-a")["machines"][0]["enabled"])
         self.assertEqual(self.claimed, [])
 
+    def test_only_saved_work_resets_continuations_and_reconnect_keeps_the_budget(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        def observed(marker, turn=None):
+            return s.turn_progress(batch, work["ticket"], {"checkpoint": marker, "status": "IN_PROGRESS"}, turn)["canContinue"]
+        self.assertTrue(observed("analysis"))
+        self.assertTrue(observed("analysis", "initial"))
+        self.assertTrue(observed("analysis", "continuation-one"))
+        self.assertTrue(observed("analysis", "continuation-one"))
+        self.assertTrue(observed("keywords", "advanced"))
+        self.assertTrue(observed("keywords", "stalled"))
+        s.disconnected("machine")
+        work = s.claim("machine")
+        self.assertTrue(observed("keywords"))
+        self.assertFalse(observed("keywords", "still-stalled"))
+        s.receive("machine", {**work, "reason": "CLI_NO_PROGRESS"})
+        self.assertEqual(s.activity(batch)["reason"], "CLI_NO_PROGRESS")
+        s.action("store-a", batch, "resume")
+        work = s.claim("machine")
+        self.assertTrue(observed("keywords"))
+
     def test_selected_jobs_are_scoped_ordered_and_retried_individually(self):
         from engine.distributed.seo_cli_routes import SelectedJob
         self.body.mode = "selected"
@@ -165,6 +239,167 @@ class DurableBatchTests(unittest.TestCase):
             self.service.start("store-a", self.body)
         self.assertEqual(self.service.snapshot("store-a")["batches"], [])
 
+    def configure_dual_agent(self, slots=2, dual=True):
+        from engine.distributed.coordinator_models import ClientRecord, CrawlJob, CrawlTask
+        from engine.distributed.global_admission_gate import GlobalAdmissionGate
+        from engine.distributed.discovery_models import DiscoveryRun
+        with self.service.sessions.begin() as db:
+            for model in (ClientRecord, CrawlJob, CrawlTask, GlobalAdmissionGate, DiscoveryRun):
+                model.__table__.create(db.connection())
+            db.add(ClientRecord(id="machine", display_name="Test", status="online", max_concurrent_inputs=slots))
+            db.add(GlobalAdmissionGate(id="crawler", state="OPEN"))
+        self.service.fleet.report("machine", "Test", {"version": 1, "maxSeoRunners": 2 if dual else 1, "seoDefault": "codex",
+            "runners": {r: {"model": "local-" + r, "effort": "low", "discovery": "", "seo": ""}
+                        for r in ("codex", "agy")}}, slots, True)
+
+    def test_one_slot_only_admits_local_default_even_when_both_clis_work(self):
+        self.configure_dual_agent(slots=1)
+        self.body.runner = "agy"
+        with self.assertRaises(HTTPException):
+            self.service.start("store-a", self.body)
+        self.assertEqual([p["runner"] for p in self.service.snapshot("store-a")["machines"][0]["lanes"]], ["codex"])
+
+    def test_legacy_agent_with_many_crawl_slots_still_accepts_one_cli(self):
+        self.configure_dual_agent(slots=4, dual=False)
+        self.service.start("store-a", self.body)
+        self.body.runner, self.body.requestId = "agy", uuid.uuid4()
+        with self.assertRaises(HTTPException):
+            self.service.start("store-a", self.body)
+
+    def test_discovery_owns_its_runner_and_shares_capacity_with_crawler(self):
+        from engine.distributed.cli_fleet import cli_slot_count
+        from engine.distributed.coordinator_models import CrawlTask
+        from engine.distributed.discovery_models import DiscoveryRun
+        self.configure_dual_agent(slots=3)
+        with self.service.sessions.begin() as db:
+            db.add(DiscoveryRun(id="discover", store="store-a", agent="machine", status="running", created=1,
+                   lease="fixture", state={"runner": "agy"}))
+            db.add(CrawlTask(id="crawl", job_id="fixture", ordinal=1, source="asin", canonical_url="fixture",
+                             status="running", assigned_client_id="machine"))
+        self.body.runner = "agy"
+        with self.assertRaises(HTTPException):
+            self.service.start("store-a", self.body)
+        self.body.runner = "codex"
+        self.service.start("store-a", self.body)
+        with self.service.sessions() as db:
+            self.assertEqual(cli_slot_count(db, "machine"), 2)
+        self.assertTrue(all(lane["reason"] for lane in self.service.snapshot("store-a")["machines"][0]["lanes"]))
+
+    def test_quantity_reserves_oldest_free_jobs_and_a_pause_keeps_the_remainder(self):
+        from engine.distributed.seo_cli_routes import BatchRequest
+        from pydantic import ValidationError
+        self.configure_dual_agent()
+        self.jobs = [f"job-{i:03}" for i in range(100)]
+        self.body.quantity = 30
+        first = self.service.start("store-a", self.body)
+        self.assertEqual(self.service.start("store-a", self.body), first)
+        self.body.quantity = 31
+        with self.assertRaises(HTTPException):
+            self.service.start("store-a", self.body)
+        self.body.runner, self.body.quantity, self.body.requestId = "agy", 50, uuid.uuid4()
+        second = self.service.start("store-a", self.body)
+        def reservations():
+            return {b["id"]: set(b["reservedJobIds"]) for b in self.service.snapshot("store-a")["batches"]}
+        self.assertEqual(reservations(), {first: set(self.jobs[:30]), second: set(self.jobs[30:80])})
+        self.service.action("store-a", first, "pause")
+        self.assertEqual(len(reservations()[first]), 30)
+        self.service.action("store-a", second, "stop")
+        self.body.requestId, self.body.quantity = uuid.uuid4(), 100
+        third = self.service.start("store-a", self.body)
+        self.assertEqual(reservations()[third], set(self.jobs[30:]))
+        self.assertFalse(reservations()[second])
+        for invalid in (0, -1, 2.5, True):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                BatchRequest(agent="machine", mode="waiting", requestId=uuid.uuid4(), quantity=invalid)
+        with self.assertRaises(ValidationError):
+            BatchRequest(agent="machine", mode="selected", jobs=[{"id":"a","mode":"waiting"}], requestId=uuid.uuid4(), quantity=2)
+
+    def test_two_runners_reserve_distinct_products_and_keep_separate_store_sessions(self):
+        from engine.distributed.seo_cli_routes import SelectedJob
+        self.configure_dual_agent()
+        def admin(route, store, body=None, **filters):
+            if route == "tokens":
+                return {"token": body["workerId"], "tokenId": body["workerId"]}
+            return {"jobIds": ["b", "c", "d"]}
+        self.service.gateway.admin.side_effect = admin
+        self.body.mode, self.body.jobs = "selected", [SelectedJob(id="b", mode="waiting")]
+        first = self.service.start("store-a", self.body)
+        self.body.runner, self.body.requestId = "agy", uuid.uuid4()
+        with self.assertRaises(HTTPException) as conflict:
+            self.service.start("store-a", self.body)
+        self.assertIn("b", conflict.exception.detail)
+        self.body.mode, self.body.jobs = "waiting", None
+        other = self.service.start("store-a", self.body)
+        self.assertEqual(self.service.activity(other)["total"], 2)
+        self.service.action("store-a", other, "stop")
+        self.body.requestId = uuid.uuid4()
+        second = self.service.start("store-b", self.body)
+        self.body.requestId = uuid.uuid4()
+        with self.assertRaises(HTTPException):
+            self.service.start("store-a", self.body)
+        def tool(token, name, **args):
+            if name == "worker_status":
+                return {"storeId": "store-a" if token.endswith("codex") else "store-b"}
+            return self.tool("private-token", name, **args)
+        self.service.gateway.tool.side_effect = tool
+        works = [self.service.claim("machine"), self.service.claim("machine")]
+        self.assertEqual({work["id"] for work in works}, {first, second})
+        tokens = [self.service.access(w["id"], w["ticket"])[0] for w in works]
+        self.assertEqual(len(set(tokens)), 2)
+        by_runner = {w["runner"]: w for w in works}
+        self.service.receive("machine", {**by_runner["codex"], "reason": "CLI_QUOTA"})
+        self.assertEqual(self.service.activity(first)["status"], "paused")
+        self.assertEqual(self.service.activity(second)["status"], "running")
+
+    def test_reconnect_after_submission_counts_receipt_once_and_finishes_large_batch(self):
+        self.jobs = [f"job-{i}" for i in range(105)]
+        s = self.service
+        batch = s.start("store-a", self.body)
+        first = s.claim("machine")
+        self.confirmed.add(s.access(batch, first["ticket"])[1]["runId"])
+        s.disconnected("machine")
+        self.assertIsNone(s.claim("machine"))
+        for i in range(104):
+            work = s.claim("machine")
+            if i in (12, 65):
+                s.record_blocker(batch, work["ticket"], "IMAGE_UNUSABLE")
+                s.receive("machine", {**work, "reason": "PRODUCT_FAILED"})
+            else:
+                self.confirmed.add(s.access(batch, work["ticket"])[1]["runId"])
+                s.receive("machine", work)
+        s.receive("machine", first)
+        self.assertEqual(self.claimed, self.jobs)
+        self.assertEqual((s.activity(batch)["status"], s.activity(batch)["processed"]), ("done", 105))
+        outcomes = s.snapshot("store-a")["batches"][0]["outcomes"]
+        self.assertEqual(sum(o["status"] == "delivered" for o in outcomes), 103)
+        self.assertEqual(sum(o["status"] == "failed" for o in outcomes), 2)
+
+    def test_manual_pause_survives_reconnect_and_stop_releases_unprocessed_jobs(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        s.action("store-a", batch, "pause")
+        s.disconnected("machine")
+        self.assertIsNone(s.claim("machine"))
+        with self.assertRaises(HTTPException):
+            s.access(batch, work["ticket"])
+        s.action("store-a", batch, "stop")
+        self.body.requestId = uuid.uuid4()
+        self.assertEqual(s.activity(s.start("store-a", self.body))["total"], 2)
+
+    def test_offline_time_does_not_consume_the_product_deadline(self):
+        s = self.service
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=10000):
+            batch = s.start("store-a", self.body)
+            first = s.claim("machine")
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=10600):
+            s.disconnected("machine")
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=30000):
+            resumed = s.claim("machine")
+        self.assertIsNotNone(resumed)
+        self.assertEqual((resumed["jobId"], resumed["secondsLeft"]), (first["jobId"], 35 * 60))
+        self.assertEqual(self.claimed, [first["jobId"]])
+
     def test_selected_request_never_falls_back_to_all(self):
         from engine.distributed.seo_cli_routes import BatchRequest
         from pydantic import ValidationError
@@ -176,6 +411,64 @@ class DurableBatchTests(unittest.TestCase):
 
 
 class BatchTests(unittest.TestCase):
+    def test_one_socket_receives_both_batches_and_a_stale_result_cannot_clear_a_live_slot(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from fastapi.testclient import TestClient
+        from engine.distributed.coordinator_server import create_coordinator_app
+        from engine.distributed.protocol import AgentLimits, hello_message
+        from engine.distributed.seo_cli_gateway import SeoGateway
+        def admin(route, store, body=None, **filters):
+            if route == "tokens":
+                return {"token": body["workerId"], "tokenId": body["workerId"]}
+            return {"jobIds": ["cs", "ag"]}
+        def tool(token, name, **args):
+            if name == "queue_claim_next":
+                return {"lease": {"runId": args["runId"], "jobId": args["jobId"], "leaseId": "lease"}}
+            return {"worker_status": {"storeId": "fixture"}, "worker_register": {"sessionId": token},
+                    "run_start": {"id": args.get("requestId")}, "run_status": {"successful": 0},
+                    "job_status": {"status": "IN_PROGRESS"}}[name]
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"FFP_OPERATOR_USERNAME": "tester",
+                "FFP_OPERATOR_PASSWORD": "fixture", "GATEWAY_AUTH_TOKEN": "fixture"}), \
+                patch("engine.distributed.coordinator_server.verified_key", return_value="fixture-key"), \
+                patch.object(SeoGateway, "admin", side_effect=admin), patch.object(SeoGateway, "tool", side_effect=tool):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(tmp) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, client.websocket_connect("/api/v1/worker/connect") as ws:
+                auth = {"auth": ("tester", "fixture")}
+                path = "/api/v1/operator/seo-cli/fixture"
+                ws.send_json(hello_message(client_id="machine", display_name="Fixture", available_slots=2,
+                             max_concurrent_inputs=2, limits=AgentLimits()))
+                self.assertEqual(ws.receive_json()["type"], "hello_ack")
+                ws.send_json({"type": "heartbeat", "availableSlots": 2, "status": "online", "running": [],
+                    "appliedExecutionState": "RUNNING", "seoCliVersion": 1, "seoCliProof": {}, "machineCli": {
+                    "version": 1, "maxSeoRunners": 2, "seoDefault": "codex", "runners": {r: {
+                    "model": "fixture", "effort": None, "seo": "", "discovery": ""} for r in ("codex", "agy")}}})
+                for _ in range(100):
+                    if client.get(path, **auth).json()["machines"]:
+                        break
+                    time.sleep(.01)
+                client.post(path + "/enable", json={"agent": "machine"}, **auth).raise_for_status()
+                for runner, selection in (("codex", {"mode": "selected", "jobs": [{"id": "cs", "mode": "waiting"}]}),
+                                          ("agy", {"mode": "waiting", "quantity": 2})):
+                    response = client.post(path + "/start", json={"agent": "machine", "runner": runner,
+                                           **selection, "requestId": str(uuid.uuid4())}, **auth)
+                    response.raise_for_status()
+                    self.assertEqual(response.json()["total"], 1)
+                ws.send_json({"type": "ready", "availableSlots": 2})
+                assigned = {}
+                while len(assigned) < 2:
+                    frame = ws.receive_json()
+                    if frame["type"] == "seo_cli_assignment":
+                        assigned[frame["runner"]] = frame
+                self.assertEqual({w["jobId"] for w in assigned.values()}, {"cs", "ag"})
+                ws.send_json({**assigned["agy"], "type": "seo_cli_result", "ticket": "old", "reason": "CLI_QUOTA"})
+                ws.send_json({**assigned["codex"], "type": "seo_cli_result", "reason": "CLI_QUOTA"})
+                while ws.receive_json()["type"] != "cli_activity":
+                    pass
+                states = {b["runner"]: b["status"] for b in client.get(path, **auth).json()["batches"]}
+                self.assertEqual(states, {"codex": "paused", "agy": "running"})
+
     def test_packaged_prompt_loads_from_bundle_even_when_installed_at_drive_root(self):
         import tempfile
         from pathlib import Path

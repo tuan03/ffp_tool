@@ -3,7 +3,7 @@ import json
 import os
 import uuid
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from .operator_authorization import OperatorCredentials
 from .seo_cli_gateway import GatewayError, scoped_rpc
@@ -23,6 +23,7 @@ class BatchRequest(BaseModel):
     mode: Literal["waiting", "attention", "selected"]
     query: str = Field(default="", max_length=250)
     jobId: str = Field(default="", max_length=200)
+    quantity: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
     jobs: list[SelectedJob] | None = Field(default=None, min_length=1, max_length=5000)
 
     @model_validator(mode="after")
@@ -31,6 +32,8 @@ class BatchRequest(BaseModel):
             raise ValueError("Explicit selections require selected mode and at least one job")
         if self.jobs and (self.query or self.jobId or len({job.id for job in self.jobs}) != len(self.jobs)):
             raise ValueError("Choose distinct job IDs without other filters")
+        if self.quantity is not None and (self.mode == "selected" or self.jobId):
+            raise ValueError("Quantity and explicit job IDs are mutually exclusive")
         return self
 
 
@@ -58,8 +61,15 @@ def install_seo_cli(app, service, notify, require_actor):
         return JSONResponse({"detail": str(error)}, status_code=409)
 
     @router.get("/{store}")
-    def snapshot(store: str):
-        return service.snapshot(store)
+    def snapshot(store: str, mode: Literal["waiting", "attention"] | None = None,
+                 query: str = Query(default="", max_length=250)):
+        snapshot = service.snapshot(store)
+        if mode:
+            try:
+                snapshot["availability"] = service.gateway.admin("cli-availability", store, mode=mode, query=query)
+            except GatewayError as error:
+                snapshot["availabilityError"] = str(error)
+        return snapshot
 
     @router.post("/{store}/enable")
     def enable(store: str, body: MachineRequest):
@@ -74,8 +84,9 @@ def install_seo_cli(app, service, notify, require_actor):
     @router.post("/{store}/start")
     async def start(store: str, body: BatchRequest):
         batch_id = await asyncio.to_thread(service.start, store, body)
+        batch = await asyncio.to_thread(service.activity, batch_id)
         await notify(body.agent, {"type": "work_available"})
-        return {"id": batch_id}
+        return {"id": batch_id, "total": batch["total"]}
 
     @router.post("/{store}/{batch_id}/{action}")
     async def change(store: str, batch_id: uuid.UUID, action: Literal["pause", "resume", "stop"]):
@@ -102,7 +113,7 @@ def install_seo_cli(app, service, notify, require_actor):
                 "serverInfo": {"name": "ffp-cli-probe", "version": "1"}, "capabilities": {}}}
 
     @app.post("/api/v1/worker/seo-cli/{batch_id}/{action}")
-    async def relay(batch_id: uuid.UUID, action: Literal["mcp", "progress"], request: Request):
+    async def relay(batch_id: uuid.UUID, action: Literal["mcp", "progress"], request: Request, completedTurn: uuid.UUID | None = None):
         auth = request.headers.get("authorization", "")
         if not auth.startswith("Bearer ") or len(auth) > 128:
             raise HTTPException(403)
@@ -111,9 +122,16 @@ def install_seo_cli(app, service, notify, require_actor):
             run = await asyncio.to_thread(service.gateway.tool, token, "run_status", runId=lease["runId"])
             if run["successful"] == 1:
                 return {"delivered": True}
-            await asyncio.to_thread(service.gateway.tool, token, "queue_heartbeat", lease=lease, requestId=uuid.uuid4().hex)
+            try:
+                await asyncio.to_thread(service.gateway.tool, token, "queue_heartbeat", lease=lease, requestId=uuid.uuid4().hex)
+            except GatewayError as error:
+                if str(error) == "STALE_LEASE" and (await asyncio.to_thread(
+                        service.gateway.tool, token, "run_status", runId=lease["runId"]))["successful"] == 1:
+                    return {"delivered": True}
+                raise
             status = await asyncio.to_thread(service.gateway.tool, token, "job_status", jobId=lease["jobId"])
-            return {"delivered": False, "status": status["status"]}
+            return await asyncio.to_thread(service.turn_progress, str(batch_id), auth[7:], status,
+                                           str(completedTurn) if completedTurn else None)
         raw = bytearray()
         async for part in request.stream():
             raw.extend(part)

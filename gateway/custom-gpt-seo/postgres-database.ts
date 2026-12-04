@@ -86,10 +86,16 @@ export class PostgresQueueDatabase {
     });
   }
 
-  private async withTransaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  private async withTransaction<T>(operation: (client: PoolClient) => Promise<T>, claimRunId?: string): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
+      // Batch admission holds the exclusive store lock while reading candidates through
+      // the gateway. Claims must enter that lock before taking the shared queue writer lock.
+      if (claimRunId) {
+        await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('seo-reserve:' || store_id, 0))
+          FROM "${this.schema}".seo_worker_runs WHERE id=$1`, [claimRunId]);
+      }
       // Preserve the legacy single-writer invariants across every Gateway/MCP process.
       await client.query("SELECT pg_advisory_xact_lock(hashtext($1), hashtext($2))", [QUEUE_LOCK, this.schema]);
       const output = await operation(client);
@@ -101,19 +107,19 @@ export class PostgresQueueDatabase {
     } finally { client.release(); }
   }
 
-  async transaction<T>(operation: () => Promise<T>): Promise<T> {
+  async transaction<T>(operation: () => Promise<T>, claimRunId?: string): Promise<T> {
     await this.initialize();
     if (this.transactionContext.getStore()) return operation();
-    return this.withTransaction(client => this.transactionContext.run(client, operation));
+    return this.withTransaction(client => this.transactionContext.run(client, operation), claimRunId);
   }
 
-  async withClientTransaction<T>(operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  async withClientTransaction<T>(operation: (client: PoolClient) => Promise<T>, claimRunId?: string): Promise<T> {
     return this.transaction(async () => {
       const client = this.transactionContext.getStore();
       if (!client) throw new Error("SEO_QUEUE_TRANSACTION_REQUIRED");
       await client.query(`SET LOCAL search_path TO "${this.schema}"`);
       return operation(client);
-    });
+    }, claimRunId);
   }
 
   prepare(sql: string) {

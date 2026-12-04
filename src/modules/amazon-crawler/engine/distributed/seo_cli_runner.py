@@ -11,6 +11,7 @@ import urllib.request
 import uuid
 
 from .cli_process import agy_turn, classify, remember, stop_process
+from .codex_seo_goal import GoalUnsupported, native_turn
 from .client_credentials import credential_request
 from .seo_cli_image_probe import verify_images
 from .discovery_ai import effort_arguments
@@ -46,8 +47,9 @@ def prompt_for(job_id, first_turn):
             "Return after REVIEW_READY or after recording the product blocker.")
 
 
-def progress_request(url, ticket):
-    return urllib.request.Request(url + "/progress", data=b"", headers={"Authorization": "Bearer " + ticket, "User-Agent": USER_AGENT})
+def progress_request(url, ticket, completed_turn=None):
+    suffix = "?" + urllib.parse.urlencode({"completedTurn": completed_turn}) if completed_turn else ""
+    return urllib.request.Request(url + "/progress" + suffix, data=b"", headers={"Authorization": "Bearer " + ticket, "User-Agent": USER_AGENT})
 
 
 async def codex_turn(work, directory, thread, url, prompt):
@@ -89,10 +91,62 @@ async def codex_turn(work, directory, thread, url, prompt):
             elif event.get("type") in ("error", "turn.failed"):
                 error = classify(event)
         if await proc.wait() or not completed:
-            raise CliError(error or await drain)
+            reason = error or await drain
+            raise CliError("CLI_TURN_INTERRUPTED" if reason == "CLI_UNAVAILABLE" and thread.exists() else reason)
     finally:
         await stop_process(proc)
         await drain
+
+
+async def run_product(work, directory, thread, url, read_progress, run_turn):
+    async def read(completed=None):
+        return await asyncio.to_thread(read_progress, completed)
+
+    async def monitor():
+        while True:
+            await asyncio.sleep(30)
+            if (await read())["delivered"]:
+                return "delivered"
+
+    status = await read()
+    followup = False
+    local_stalls = 0
+    while True:
+        if status["delivered"]:
+            return "delivered"
+        if status.get("status") in ("VALIDATING", "REVIEW_READY"):
+            await asyncio.sleep(3)
+            status = await read()
+            continue
+        if status.get("blocker") or status.get("status") == "NEEDS_CHANGES" and status.get("repairCount", 0) >= 2:
+            return "PRODUCT_FAILED"
+        if not status.get("canContinue", True) or local_stalls >= 2:
+            return "CLI_NO_PROGRESS"
+        prompt = prompt_for(work["jobId"], not thread.exists())
+        if followup:
+            prompt += ("\nContinue this same product from its saved checkpoints in job_get_context and job_status. "
+                       "Perform the next missing step. For NEEDS_CHANGES repair the reported fields. "
+                       "If already submitted, check status before making another submission.")
+        turn = asyncio.create_task(run_turn({**work, "_resumingProduct": followup}, directory, thread, url, prompt))
+        heartbeat = asyncio.create_task(monitor())
+        try:
+            done, _ = await asyncio.wait((turn, heartbeat), return_when=asyncio.FIRST_COMPLETED)
+            if heartbeat in done:
+                return await heartbeat
+            try:
+                await turn
+            except CliError as error:
+                if str(error) != "CLI_TURN_INTERRUPTED":
+                    raise
+        finally:
+            for task in (turn, heartbeat):
+                task.cancel()
+            await asyncio.gather(turn, heartbeat, return_exceptions=True)
+        status = await read(str(uuid.uuid4()))
+        # An older coordinator has no persistent continuation counter.
+        if followup and "canContinue" not in status:
+            local_stalls += 1
+        followup = True
 
 
 async def perform(work, config):
@@ -107,9 +161,9 @@ async def perform(work, config):
     directory = root / "workspace"
     directory.mkdir(exist_ok=True)
     thread = root / "conversation"
-    def progress():
+    def progress(completed=None):
         try:
-            with credential_request(progress_request(url, work["ticket"])) as reply:
+            with credential_request(progress_request(url, work["ticket"], completed)) as reply:
                 value = json.load(reply)
             if isinstance(value, dict) and type(value.get("delivered")) is bool:
                 return value
@@ -118,50 +172,28 @@ async def perform(work, config):
         except ValueError:
             pass
         raise CliError("CLI_PROTOCOL_ERROR")
-    async def monitor():
-        while True:
-            if (await asyncio.to_thread(progress)).get("delivered"):
-                return "delivered"
-            await asyncio.sleep(40)
-    if runner == "agy" and not work.get("awaitDelivery"):
-        binary = Path(work["_binary"])
-        signature = hashlib.sha256(json.dumps([str(binary), binary.stat().st_mtime_ns, work["model"],
-                                               work.get("effort"), "native-images-v1"]).encode()).hexdigest()
-        verified = root.parent / ("verified-" + signature)
-        if not verified.is_file():
-            if not await verify_images(agy_turn, work):
-                raise CliError("CLI_IMAGE_UNAVAILABLE")
-            verified.touch()
-    if work.get("awaitDelivery"):
-        for _ in range(30):
-            status = await asyncio.to_thread(progress)
-            if status.get("delivered"):
-                return "delivered"
-            if status.get("status") not in ("VALIDATING", "REVIEW_READY"):
-                break
-            await asyncio.sleep(2)
-        else:
-            return "CHECK_DELIVERY"
-    turn = asyncio.create_task((codex_turn if runner == "codex" else agy_turn)(
-        work, directory, thread, url + "/mcp", prompt_for(work["jobId"], not thread.exists())))
-    heartbeat = asyncio.create_task(monitor())
+    goal = ("Finish only FFP SEO job " + work["jobId"] + " using its current MCP evidence and saved checkpoints. "
+            "Stop at REVIEW_READY or after recording a supported product blocker. The host confirms delivery.")
+    legacy = root / "use-exec"
+    async def turn(current, cwd, conversation, endpoint, prompt):
+        if runner == "agy":
+            binary = Path(work["_binary"])
+            signature = hashlib.sha256(json.dumps([str(binary), binary.stat().st_mtime_ns, work["model"],
+                                                   work.get("effort"), "native-images-v1"]).encode()).hexdigest()
+            verified = root.parent / ("verified-" + signature)
+            if not verified.is_file():
+                if not await verify_images(agy_turn, work):
+                    raise CliError("CLI_IMAGE_UNAVAILABLE")
+                verified.touch()
+            return await agy_turn(current, cwd, conversation, endpoint, prompt)
+        if not legacy.exists():
+            try:
+                return await native_turn(current, cwd, conversation, endpoint, prompt)
+            except GoalUnsupported:
+                legacy.touch()
+        return await codex_turn(current, cwd, conversation, endpoint, prompt)
     try:
-        async with asyncio.timeout(45 * 60):
-            done, _ = await asyncio.wait([turn, heartbeat], return_when=asyncio.FIRST_COMPLETED)
-            if heartbeat in done:
-                return await heartbeat
-            await turn
-            for _ in range(30):
-                status = await asyncio.to_thread(progress)
-                if status.get("delivered"):
-                    return "delivered"
-                if status.get("status") not in ("VALIDATING", "REVIEW_READY"):
-                    return "PRODUCT_FAILED"
-                await asyncio.sleep(2)
-            return "CHECK_DELIVERY"
+        async with asyncio.timeout(min(work.get("secondsLeft", 45 * 60), 45 * 60)):
+            return await run_product({**work, "_goal": goal}, directory, thread, url + "/mcp", progress, turn)
     except TimeoutError:
         return "CLI_TIMEOUT"
-    finally:
-        for task in (turn, heartbeat):
-            task.cancel()
-        await asyncio.gather(turn, heartbeat, return_exceptions=True)

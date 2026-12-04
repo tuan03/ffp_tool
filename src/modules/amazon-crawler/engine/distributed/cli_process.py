@@ -74,6 +74,7 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
     response_text = []
     seq = 0
     diagnostic = ""
+    commands = set()
     async def send(body):
         proc.stdin.write((json.dumps({"jsonrpc": "2.0", **body}) + "\n").encode())
         await proc.stdin.drain()
@@ -105,13 +106,17 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
                 return msg.get("result", {})
             elif msg.get("method") == "session/update":
                 update = msg.get("params", {}).get("update", {})
-                if update.get("sessionUpdate") == "agent_message_chunk":
+                if update.get("sessionUpdate") == "available_commands_update":
+                    commands.clear()
+                    commands.update(c.get("name", "").lstrip("/") for c in update.get("availableCommands", []) if isinstance(c, dict))
+                elif update.get("sessionUpdate") == "agent_message_chunk":
                     content = update.get("content", {}).get("text", "")
                     response_text.append(content)
                     code = classify(content) if server_name == "ffp_seo_job" else "CLI_UNAVAILABLE"
                     if code != "CLI_UNAVAILABLE":
                         diagnostic = code
-        raise CliError(await stderr)
+        reason = await stderr
+        raise CliError("CLI_TURN_INTERRUPTED" if method == "session/prompt" and work.get("_goal") and reason == "CLI_UNAVAILABLE" else reason)
 
     try:
         capabilities = (await rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})).get("agentCapabilities", {})
@@ -141,12 +146,14 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
             await rpc("session/set_config_option", {"sessionId": sid, "configId": "thought_level", "value": effort})
         if probe_only:
             return ""
+        if work.get("_goal") and not work.get("_resumingProduct") and "goal" in commands:
+            prompt = "/goal " + work["_goal"] + "\n\n" + prompt
         blocks = [{"type": "text", "text": prompt}]
         if image:
             blocks.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(image).decode()})
         response = await rpc("session/prompt", {"sessionId": sid, "prompt": blocks})
         if diagnostic or response.get("stopReason") != "end_turn":
-            raise CliError(diagnostic or "CLI_UNAVAILABLE")
+            raise CliError(diagnostic or ("CLI_TURN_INTERRUPTED" if work.get("_goal") else "CLI_UNAVAILABLE"))
         return "".join(response_text)
     finally:
         await stop_process(proc)

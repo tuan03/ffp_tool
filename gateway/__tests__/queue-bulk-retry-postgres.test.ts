@@ -33,13 +33,18 @@ test("PostgreSQL bulk retry fences active workers, completed reviews, archives a
   try {
     await db.exec(getQueueSchemaSql("public"));
     const seed = new CustomGptQueue(sqlite).enqueue(createTestEnqueue({ storeId: "sample" }));
-    for (const id of ["blocked", "claimed", "review", "archived"]) {
+    for (const id of ["blocked", "claimed", "review", "archived", "assigned"]) {
       const status = id === "review" ? "REVIEW_READY" : "PENDING";
       const payload = { ...seed, id, status, ...(id === "archived" ? { queueArchivedAt: 1 } : {}) };
       await db.query("INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at) VALUES($1,'sample',$1,$2,$3,1)", [id, status, JSON.stringify(payload)]);
       await db.query("INSERT INTO seo_worker_jobs(job_id,store_id,product_key,state,updated_at,lease_version) VALUES($1,'sample',$1,'BLOCKED',1,7)", [id]);
     }
     assert.ok((await queue.retryCandidates("sample")).includes("claimed"));
+    await db.exec("CREATE TABLE seo_cli_reservations(store text,job_id text,batch_id text,PRIMARY KEY(store,job_id)); INSERT INTO seo_cli_reservations VALUES ('sample','assigned','owner-batch')");
+    assert.ok(!(await queue.retryCandidates("sample")).includes("assigned"));
+    assert.equal((await queue.retrySafely("sample", "assigned", "operator")).status, "skipped");
+    await assert.rejects(queue.retry("sample", "assigned"), /JOB_RESERVED_BY_OTHER/);
+    assert.equal((await queue.retrySafely("sample", "assigned", "owner-batch", "owner-batch")).status, "retried");
     await db.exec("UPDATE seo_worker_jobs SET state='PROCESSING',lease_id='active-lease' WHERE job_id='claimed'");
     for (const id of ["claimed", "review", "archived", "missing"]) assert.equal((await queue.retrySafely("sample", id, "run")).status, "skipped");
     assert.equal((await queue.retrySafely("other", "blocked", "run")).status, "skipped");

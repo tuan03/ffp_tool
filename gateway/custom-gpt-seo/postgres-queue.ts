@@ -61,7 +61,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
   readonly publishVersioning: SeoPublishVersioningIntegration;
   constructor(options: SeoQueuePostgresOptions, private readonly now: () => number = Date.now) {
     this.db = new PostgresQueueDatabase(options);
-    const workerDatabase: WorkerDatabase = { transaction: operation => this.db.withClientTransaction(operation) };
+    const workerDatabase: WorkerDatabase = { transaction: (operation, claimRunId) => this.db.withClientTransaction(operation, claimRunId) };
     this.versioning = new SeoVersionRepository(workerDatabase, this.db.schema);
     this.publishVersioning = new SeoPublishVersioningIntegration(this.versioning);
     this.workers = new SeoWorkerRepository(workerDatabase, now);
@@ -474,9 +474,10 @@ export class PostgresCustomGptQueue implements SeoQueue {
       WHERE j.store_id=? AND j.status!='CANCELLED' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''
       AND ${EFFECTIVE_STATUS_SQL} IN ('WAITING_INPUT','NEEDS_CHANGES','FAILED')
       ${provider ? "AND j.provider=?" : ""} ORDER BY j.created_at,j.id`).all(...(provider ? [storeId, provider] : [storeId]));
-    return rows.map(row => String(row.id));
+    const owners = await this.workers.cliReservationOwners(storeId);
+    return rows.map(row => String(row.id)).filter(id => !owners.has(id));
   }
-  async retrySafely(storeId: string, jobId: string, requestId: string): Promise<QueueRetryOutcome> {
+  async retrySafely(storeId: string, jobId: string, requestId: string, ownerBatchId?: string): Promise<QueueRetryOutcome> {
     return this.transaction(async () => {
       const scope = `bulk-retry:${storeId}:${jobId}`;
       const previous = await this.db.prepare("SELECT response FROM gpt_mutations WHERE scope=? AND request_id=?").get(scope, requestId);
@@ -488,25 +489,30 @@ export class PostgresCustomGptQueue implements SeoQueue {
       const workerEligible = row?.worker_state != null
         ? ["BLOCKED", "FAILED_FINAL", "RETRY_WAIT"].includes(String(row.worker_state)) && row.lease_id === null
         : ["WAITING_INPUT", "NEEDS_CHANGES", "FAILED"].includes(String(row?.status));
-      const canRetry = Boolean(row && !row.archived && ["PENDING", "WAITING_INPUT", "NEEDS_CHANGES", "FAILED"].includes(String(row.status)) && workerEligible);
-      if (canRetry) await this.retry(storeId, jobId);
+      const owner = (await this.workers.cliReservationOwners(storeId, jobId)).get(jobId);
+      const canRetry = Boolean(row && !row.archived && (!owner || owner === ownerBatchId) && ["PENDING", "WAITING_INPUT", "NEEDS_CHANGES", "FAILED"].includes(String(row.status)) && workerEligible);
+      if (canRetry) await this.retryEligibleJob(storeId, jobId);
       const outcome: QueueRetryOutcome = { jobId, status: canRetry ? "retried" : "skipped" };
       await this.db.prepare("INSERT INTO gpt_mutations(scope,request_id,digest,response) VALUES (?,?,?,?)").run(scope, requestId, hash({ storeId, jobId }), JSON.stringify(outcome));
       return outcome;
     });
   }
   async retry(storeId: string, jobId: string): Promise<void> {
-    (await this.transaction(async () => {
-      const workerRetry = await this.workers.retryTerminalJob(storeId, jobId);
-      if (workerRetry.handled) {
-        if (workerRetry.retried) await this.audit(storeId, jobId, "WORKER_JOB_RETRIED");
-        return;
-      }
-      const job = (await this.get(storeId, jobId));
-      if (!["WAITING_INPUT", "FAILED", "NEEDS_CHANGES"].includes(job.status)) throw new Error("Job cannot be retried in this state");
-      (await this.write({ ...job, status: "PENDING", error: undefined, finalizeAttempts: 0, nextAttemptAt: undefined }));
-      (await this.db.prepare("UPDATE gpt_jobs SET batch_id=NULL WHERE id=?").run(jobId));
-    }));
+    await this.transaction(async () => {
+      if ((await this.workers.cliReservationOwners(storeId, jobId)).has(jobId)) throw new SeoWorkerError("JOB_RESERVED_BY_OTHER");
+      await this.retryEligibleJob(storeId, jobId);
+    });
+  }
+  private async retryEligibleJob(storeId: string, jobId: string): Promise<void> {
+    const workerRetry = await this.workers.retryTerminalJob(storeId, jobId);
+    if (workerRetry.handled) {
+      if (workerRetry.retried) await this.audit(storeId, jobId, "WORKER_JOB_RETRIED");
+      return;
+    }
+    const job = await this.get(storeId, jobId);
+    if (!["WAITING_INPUT", "FAILED", "NEEDS_CHANGES"].includes(job.status)) throw new Error("Job cannot be retried in this state");
+    await this.write({ ...job, status: "PENDING", error: undefined, finalizeAttempts: 0, nextAttemptAt: undefined });
+    await this.db.prepare("UPDATE gpt_jobs SET batch_id=NULL WHERE id=?").run(jobId);
   }
   async requeue(storeId: string, jobId: string, options?: { provider?: SeoProvider; instructions?: string }): Promise<GptSeoJob> {
     return (await this.transaction(async () => {

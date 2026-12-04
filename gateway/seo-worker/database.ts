@@ -3,5 +3,5 @@ export interface WorkerSql {
 }
 
 export interface WorkerDatabase {
-  transaction<T>(operation: (sql: WorkerSql) => Promise<T>): Promise<T>;
+  transaction<T>(operation: (sql: WorkerSql) => Promise<T>, claimRunId?: string): Promise<T>;
 }

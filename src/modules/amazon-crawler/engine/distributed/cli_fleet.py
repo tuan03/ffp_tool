@@ -14,16 +14,12 @@ from .machine_cli import REASONS, RUNNERS
 from .seo_cli_models import SeoCliBatch
 
 
-def _cli_assignment(agent):
-    searching = select(DiscoveryRun.id).where(DiscoveryRun.agent == agent,
-        DiscoveryRun.status.in_(("running", "queued", "checking"))).exists()
-    processing_seo = select(SeoCliBatch.id).where(SeoCliBatch.active_agent == agent,
-        SeoCliBatch.status.in_(("queued", "running"))).exists()
-    return searching | processing_seo
-
-
-def has_cli_assignment(db, agent):
-    return bool(db.scalar(select(_cli_assignment(agent))))
+def cli_slot_count(db, agent):
+    searching = select(func.count(DiscoveryRun.id)).where(DiscoveryRun.agent == agent,
+        DiscoveryRun.status.in_(("running", "queued", "checking"))).scalar_subquery()
+    seo = select(func.count(SeoCliBatch.id)).where(SeoCliBatch.agent == agent,
+        SeoCliBatch.status.in_(("queued", "running"))).scalar_subquery()
+    return db.scalar(select(searching + seo))
 
 
 def _crawl_slots(agent):
@@ -63,7 +59,29 @@ class CliFleet:
                 entry[kind] = reason if isinstance(reason, str) and (reason in REASONS or (reason == "" and model)) else "CLI_PROBE_PENDING"
             runners[runner] = entry
         self.machines[agent] = {"name": name, "runners": runners, "seoDefault": report.get("seoDefault") if report.get("seoDefault") in RUNNERS else None,
+                                "dual": report.get("maxSeoRunners") == 2,
                                 "slots": slots if accepting else 0, "expires": time.monotonic() + ttl}
+
+    @staticmethod
+    def capacity_reason(db, key, machine, record, kind, runner, exclude=None):
+        if record is None:
+            return "Máy chưa sẵn sàng."
+        dual = machine["dual"] and record.max_concurrent_inputs >= 2
+        if kind == "seo" and not dual and runner != machine["seoDefault"]:
+            return "Máy chỉ nhận lô SEO bằng CLI mặc định."
+        searches = db.scalars(select(DiscoveryRun.state["runner"].as_string()).where(DiscoveryRun.agent == key,
+            DiscoveryRun.status.in_(("running", "queued", "checking")))).all()
+        batches = db.execute(select(SeoCliBatch.id, SeoCliBatch.status, SeoCliBatch.state["runner"].as_string()).where(
+            SeoCliBatch.agent == key, SeoCliBatch.active_agent.is_not(None))).all()
+        others = [(status, state) for bid, status, state in batches if bid != exclude]
+        if any(not dual or kind == "discovery" or other == runner for other in searches):
+            return "CLI đang xử lý tác vụ tìm ASIN."
+        if any(other == runner or not dual and (not exclude or status != "paused") for status, other in others):
+            return "CLI đang có lô SEO."
+        occupied = len(searches) + sum(status != "paused" for status, _ in others)
+        if occupied + db.scalar(select(_crawl_slots(key))) >= record.max_concurrent_inputs:
+            return "Máy đã dùng hết số tác vụ đồng thời."
+        return ""
 
     def discovery_machines(self, db, supports):
         now = time.monotonic()
@@ -72,10 +90,8 @@ class CliFleet:
             return []
         gate = db.get(GlobalAdmissionGate, GLOBAL_ADMISSION_GATE_ID)
         # Polling observes capacity without acquiring the row locks used for reservations.
-        loads = {record.id: (record, used >= record.max_concurrent_inputs or occupied)
-                 for record, used, occupied in db.execute(select(
-                     ClientRecord, _crawl_slots(ClientRecord.id), _cli_assignment(ClientRecord.id)
-                 ).options(load_only(ClientRecord.id, ClientRecord.max_concurrent_inputs, ClientRecord.status,
+        loads = {record.id: record for record in db.scalars(select(ClientRecord).options(
+                     load_only(ClientRecord.id, ClientRecord.max_concurrent_inputs, ClientRecord.status,
                      ClientRecord.desired_execution_state, ClientRecord.applied_execution_state,
                      ClientRecord.global_admission_gate_state, ClientRecord.global_admission_gate_revision))
                  .where(ClientRecord.id.in_(online)))}
@@ -85,7 +101,7 @@ class CliFleet:
             spec = machine["runners"].get(runner, {})
             model, effort = spec.get("model", ""), spec.get("effort")
             reason = REASONS.get(spec.get("discovery", "CLI_NOT_CONFIGURED"), "")
-            record, occupied = loads.get(agent, (None, False))
+            record = loads.get(agent)
             if gate is None or gate.state != "OPEN":
                 reason = "Hệ thống đang tạm ngừng giao việc."
             elif not reason:
@@ -93,13 +109,13 @@ class CliFleet:
                     reason = "Máy chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN."
                 elif not _accepting(machine, record, gate):
                     reason = "Máy bận hoặc đang tạm ngừng nhận việc."
-                elif occupied:
-                    reason = "Máy đang xử lý một lô khác."
+                else:
+                    reason = self.capacity_reason(db, agent, machine, record, "discovery", runner)
             choices.append({"id": agent, "name": machine["name"], "runner": runner, "model": model,
                             "effort": effort, "reason": reason})
         return sorted(choices, key=lambda choice: (choice["name"].casefold(), choice["id"]))
 
-    def choose(self, db, kind, runner=None, agent=None, expected=None):
+    def choose(self, db, kind, runner=None, agent=None, expected=None, exclude=None):
         machines = dict(self.machines)
         candidates = [(key, m) for key, m in machines.items() if (not agent or key == agent) and m["expires"] > time.monotonic()]
         if not candidates:
@@ -126,9 +142,9 @@ class CliFleet:
             if not _accepting(machine, record, gate):
                 errors.append(f"{label} · Máy bận hoặc đang tạm ngừng nhận việc.")
                 continue
-            crawl_slots = db.scalar(select(_crawl_slots(key)))
-            if crawl_slots >= record.max_concurrent_inputs or has_cli_assignment(db, key):
-                errors.append(f"{label} · Máy đang xử lý một lô khác.")
+            busy = self.capacity_reason(db, key, machine, record, kind, cli, exclude)
+            if busy:
+                errors.append(f"{label} · {busy}")
                 continue
             return key, {"runner": cli, "model": spec["model"], "effort": spec["effort"], "agentName": machine["name"]}
         raise HTTPException(409, " ".join(errors[:5]))

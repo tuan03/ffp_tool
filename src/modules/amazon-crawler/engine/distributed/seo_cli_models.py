@@ -1,5 +1,7 @@
 """Durable Windows SEO authorizations and operator-selected queue snapshots."""
-from sqlalchemy import Integer, String, Text, UniqueConstraint
+from hashlib import sha256
+
+from sqlalchemy import ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 from .coordinator_models import Base, JSON_VALUE
 
@@ -23,3 +25,24 @@ class SeoCliBatch(Base):
     status: Mapped[str] = mapped_column(String(24))
     created: Mapped[int] = mapped_column(Integer)
     state: Mapped[dict] = mapped_column(JSON_VALUE)
+
+
+def active_slot_key(agent, runner):
+    # Reuse the existing nullable unique column. Finished rows release their slot.
+    return sha256((agent + "\0" + runner).encode()).hexdigest()
+
+
+class SeoCliReservation(Base):
+    __tablename__ = "seo_cli_reservations"
+    store: Mapped[str] = mapped_column(String(100), primary_key=True)
+    job_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    batch_id: Mapped[str] = mapped_column(ForeignKey("seo_cli_batches.id", ondelete="CASCADE"), index=True)
+
+
+class SeoCliCredential(Base):
+    __tablename__ = "seo_cli_credentials"
+    agent: Mapped[str] = mapped_column(ForeignKey("seo_cli_grants.agent", ondelete="CASCADE"), primary_key=True)
+    runner: Mapped[str] = mapped_column(String(12), primary_key=True)
+    token_id: Mapped[str] = mapped_column(String(64))
+    protected_token: Mapped[str] = mapped_column(Text)
+    issued_store: Mapped[str] = mapped_column(String(100))

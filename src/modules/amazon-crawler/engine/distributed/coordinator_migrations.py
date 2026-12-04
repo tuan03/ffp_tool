@@ -29,9 +29,9 @@ from .fleet_circuit_breaker import STATE_KEY as FLEET_BREAKER_STATE_KEY, _defaul
 
 from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 
-from .seo_cli_models import SeoCliBatch, SeoCliGrant
+from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
-MIGRATION_VERSION = 19
+MIGRATION_VERSION = 20
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -338,3 +338,19 @@ def _migrate_coordinator_connection(engine, connection) -> None:
         for table in (SeoCliGrant, SeoCliBatch):
             table.__table__.create(connection, checkfirst=True)
         connection.execute(MIGRATIONS.insert().values(version=19))
+    if 20 not in versions:
+        for model in (SeoCliCredential, SeoCliReservation):
+            model.__table__.create(connection, checkfirst=True)
+        batches = SeoCliBatch.__table__
+        reserved = set()
+        for row in connection.execute(select(batches).where(batches.c.active_agent.is_not(None))
+                                      .order_by(batches.c.created, batches.c.id)).mappings().all():
+            state = row["state"]
+            connection.execute(batches.update().where(batches.c.id == row["id"])
+                               .values(active_agent=active_slot_key(row["agent"], state["runner"])))
+            for job in state["jobIds"][state["cursor"]:]:
+                if (row["store"], job) not in reserved:
+                    reserved.add((row["store"], job))
+                    connection.execute(SeoCliReservation.__table__.insert().values(
+                        store=row["store"], job_id=job, batch_id=row["id"]))
+        connection.execute(MIGRATIONS.insert().values(version=20))

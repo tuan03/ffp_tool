@@ -184,6 +184,8 @@ class DistributedCrawlerAgent:
         self.completion_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.active: dict[str, dict[str, Any]] = {}
         self._discovery_task = None
+        self._discovery_runner = None
+        self._seo_tasks: dict[str, asyncio.Task] = {}
         self._discovery_lease = None
         self._seo_cli_proof = {}
         self._cli_settings = {}
@@ -295,7 +297,7 @@ class DistributedCrawlerAgent:
             "clientId": self.client_id,
             "displayName": self.config.display_name,
             "connection": self.connection_status,
-            "activeTasks": len(self.active) + int(bool(self._discovery_task)),
+            "activeTasks": len(self.active) + self._cli_task_count(),
             "availableSlots": self._available_slots(),
             "workerHealth": self._worker_health_snapshot(),
             "waitingCaptcha": self._captcha_waiting,
@@ -310,7 +312,7 @@ class DistributedCrawlerAgent:
             "startedAt": self._started_at,
             "maxConcurrentInputs": self._agent_runtime_config.maxConcurrentInputs,
             "configuredMaxConcurrentInputs": self.config.max_concurrent_inputs,
-            "runningTasks": len(self.executing_task_ids & self.active.keys()) + int(bool(self._discovery_task)),
+            "runningTasks": len(self.executing_task_ids & self.active.keys()) + self._cli_task_count(),
             "queuedTasks": len(self.active.keys() - self.executing_task_ids),
             "releasingTasks": self._pause_release_count(),
             "pendingCancellations": pending_cancellations,
@@ -472,7 +474,7 @@ class DistributedCrawlerAgent:
             on_stage('drain')
             await self.outbound_queue.put({"type": "ready", "availableSlots": 0})
             notify("Đang chờ task hoàn tất và toàn bộ kết quả được server ACK.")
-            while (self._discovery_task or self.active or self.executing_task_ids or not self.assignment_queue.empty()
+            while (self._cli_task_count() or self.active or self.executing_task_ids or not self.assignment_queue.empty()
                    or self._pause_release_count() or self.store.zip_update_pending_count() or not self._is_connected):
                 if self.stop_event.is_set():
                     raise ValueError("Agent stopped before update drain completed.")
@@ -482,7 +484,7 @@ class DistributedCrawlerAgent:
             work = await asyncio.to_thread(prepare_update, self.project_root,
                 self.config.config_file_path, self.config.data_directory, envelope, archive)
             # Recheck after disk preparation; admission stayed closed throughout.
-            if (self._discovery_task or self.active or self.executing_task_ids or not self.assignment_queue.empty()
+            if (self._cli_task_count() or self.active or self.executing_task_ids or not self.assignment_queue.empty()
                     or self._pause_release_count() or self.store.zip_update_pending_count() or not self._is_connected):
                 raise ValueError("Agent is no longer drained; update cancelled.")
             self.set_paused(True)
@@ -1198,9 +1200,12 @@ class DistributedCrawlerAgent:
                     self._recovery_complete = False
                     self._is_connected = False
                     self._dashboard_update("interrupt_cli_tasks")
-                    if self._discovery_task:
-                        self._discovery_task.cancel()
-                        await asyncio.gather(self._discovery_task, return_exceptions=True)
+                    cli_tasks = [*self._seo_tasks.values(), *([self._discovery_task] if self._discovery_task else [])]
+                    for task in cli_tasks:
+                        task.cancel()
+                    await asyncio.gather(*cli_tasks, return_exceptions=True)
+                    self._seo_tasks.clear()
+                    self._discovery_task = self._discovery_runner = self._discovery_lease = None
                     for task in pending:
                         task.cancel()
                     await asyncio.gather(*pending, return_exceptions=True)
@@ -1252,14 +1257,17 @@ class DistributedCrawlerAgent:
                         "lastProcessedCommandSequence": self.store.last_processed_command_sequence(),
                         "appliedExecutionState": self._remote_execution_state})
             elif message_type == "seo_cli_assignment":
-                if self._available_slots() and not self._global_admission_stopped and not self._discovery_task:
-                    self._discovery_task = asyncio.create_task(self._run_seo_cli(payload))
+                runner = payload.get("runner")
+                if self._can_run_cli(runner) and (self._agent_runtime_config.maxConcurrentInputs >= 2
+                        or runner == self._cli_report.get("seoDefault")):
+                    self._seo_tasks[runner] = asyncio.create_task(self._run_seo_cli(payload))
                 else:
                     await self.outbound_queue.put({"type": "seo_cli_result", "id": payload["id"],
                                                    "ticket": payload["ticket"], "reason": "AGENT_BUSY"})
             elif message_type == "discovery_assignment":
-                if self._available_slots() and not self._global_admission_stopped and not self._discovery_task:
+                if self._can_run_cli(payload.get("runner")) and not self._discovery_task:
                     self._discovery_lease = payload["lease"]
+                    self._discovery_runner = payload["runner"]
                     self._discovery_task = asyncio.create_task(self._discover(payload))
                 else:
                     await self.outbound_queue.put({"type": "discovery_result", "id": payload["id"],
@@ -1518,7 +1526,7 @@ class DistributedCrawlerAgent:
         except Exception:
             reason = "CLI_UNAVAILABLE"
         finally:
-            self._discovery_task = None
+            self._seo_tasks.pop(work["runner"], None)
         await self.outbound_queue.put({"type": "seo_cli_result", "id": work["id"],
                                        "ticket": work["ticket"], "reason": reason})
 
@@ -1578,6 +1586,7 @@ class DistributedCrawlerAgent:
             reply = {"error": "Agent chưa hoàn thành bước tìm. Kiểm tra CLI, trình duyệt và kết nối rồi tiếp tục."}
         finally:
             self._discovery_lease = None
+            self._discovery_runner = None
             self._discovery_task = None
         await self.outbound_queue.put({"type": "discovery_result", "id": work["id"], "lease": work["lease"], **reply})
 
@@ -1601,15 +1610,15 @@ class DistributedCrawlerAgent:
                 "type": "heartbeat",
                 "discoveryRelevance": True,
                 "seoCliVersion": 1,
-                "machineCli": self._cli_report,
-                "cliOccupied": bool(self._discovery_task),
+                "machineCli": {**self._cli_report, "maxSeoRunners": 2},
+                "cliOccupied": bool(self._cli_task_count()),
                 "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,
                 "discoveryEfforts": self._discovery_efforts,
                 "status": "paused" if self._paused else (
                     "waiting_captcha" if self._captcha_waiting else (
                         "degraded" if self._worker_health_snapshot()["state"] == "degraded"
-                        else ("busy" if running or self._discovery_task else "online")
+                        else ("busy" if running or self._cli_task_count() else "online")
                     )
                 ),
                 "availableSlots": self._available_slots(),
@@ -1635,7 +1644,7 @@ class DistributedCrawlerAgent:
             if drain is not None and drain["state"] == "DRAINING" and self._is_connected:
                 try:
                     pending_outbox = await asyncio.to_thread(self.store.drain_outbox_count)
-                    if (pending_outbox == 0 and not self._discovery_task and not self.active and not self.executing_task_ids
+                    if (pending_outbox == 0 and not self._cli_task_count() and not self.active and not self.executing_task_ids
                             and self.assignment_queue.empty()):
                         await asyncio.to_thread(
                             self.store.complete_drain_command, str(drain["commandId"]), int(drain["sequence"]),
@@ -1686,7 +1695,14 @@ class DistributedCrawlerAgent:
                 or self._paused or self._pending_stop_cleanups or self._storage_pressure()["blocked"]):
             return 0
         effective_concurrency = int(self._worker_health_snapshot()["effectiveConcurrency"])
-        return max(0, effective_concurrency - len(self.active) - int(bool(self._discovery_task)))
+        return max(0, effective_concurrency - len(self.active) - self._cli_task_count())
+
+    def _cli_task_count(self):
+        return len(self._seo_tasks) + int(self._discovery_task is not None)
+
+    def _can_run_cli(self, runner):
+        return (runner in RUNNERS and self._available_slots() > 0 and not self._global_admission_stopped
+                and runner not in self._seo_tasks and runner != self._discovery_runner)
 
     async def _execution_loop(self) -> None:
         backlog: deque[dict[str, Any]] = deque()

@@ -54,6 +54,41 @@ test("a selected CLI job cannot claim an earlier job or a later arrival", async 
   } finally { await f.pg.close(); }
 });
 
+test("direct workers skip CLI reservations and only the current product accepts the owning credential", async () => {
+  const f = await fixture();
+  try {
+    for (const [index, id] of ["a", "b", "c", "d"].entries()) await f.enqueue(id, "store-a", "PENDING", String(index + 1));
+    await f.repository.enableStore("store-a");
+    const codex = await f.worker("windows-codex");
+    const direct = await f.worker("external");
+    await f.pg.exec(`CREATE TABLE seo_cli_reservations(store text, job_id text, batch_id text, PRIMARY KEY(store,job_id));
+      CREATE TABLE seo_cli_batches(id text primary key,store text,agent text,active_agent text,status text,state jsonb);
+      CREATE TABLE seo_cli_credentials(agent text,runner text,token_id text);
+      CREATE TABLE seo_cli_grants(agent text,token_id text);
+      INSERT INTO seo_cli_batches VALUES ('batch','store-a','machine','slot','queued',
+        '{"runner":"codex","runnerCredential":true,"jobIds":["a","b"],"cursor":0}');
+      INSERT INTO seo_cli_reservations VALUES ('store-a','a','batch'),('store-a','b','batch'),('store-b','c','other');`);
+    await f.pg.query("INSERT INTO seo_cli_credentials VALUES ('machine','codex',$1)", [codex.tokenId]);
+    assert.deepEqual(await f.repository.cliAvailability("store-a", "waiting", ""), {total:4, assigned:2, available:2});
+    assert.deepEqual(await f.repository.cliCandidates("store-a", "waiting", "", "", 1), ["c"]);
+    assert.equal((await f.repository.claim(direct.token, direct.sessionId, direct.run.id, "wrong", "a")).lease, null);
+    assert.equal((await f.repository.claim(codex.token, codex.sessionId, codex.run.id, "later", "b")).lease, null);
+    assert.equal((await f.repository.claim(direct.token, direct.sessionId, direct.run.id, "next")).lease?.jobId, "c");
+    assert.equal((await f.repository.claim(codex.token, codex.sessionId, codex.run.id, "first", "a")).lease?.jobId, "a");
+    assert.deepEqual(await f.repository.cliAvailability("store-a", "waiting", ""), {total:2, assigned:1, available:1});
+    assert.deepEqual(await f.repository.cliAvailability("store-a", "waiting", "no-such-product"), {total:0, assigned:0, available:0});
+    const legacy = await f.worker("windows-legacy");
+    await f.pg.query("INSERT INTO seo_cli_grants VALUES ('machine',$1)", [legacy.tokenId]);
+    await f.pg.exec(`UPDATE seo_cli_batches SET status='paused',state=state || '{"cursor":1,"runnerCredential":false,"pauseRequested":true}';
+      INSERT INTO seo_cli_reservations VALUES ('store-a','d','batch');`);
+    assert.equal((await f.repository.claim(legacy.token, legacy.sessionId, legacy.run.id, "paused", "b")).lease, null);
+    const another = await f.worker("new-direct");
+    assert.equal((await f.repository.claim(another.token, another.sessionId, another.run.id, "all-busy")).stopReason, "JOBS_BUSY");
+    await f.pg.exec("UPDATE seo_cli_batches SET status='queued'");
+    assert.equal((await f.repository.claim(legacy.token, legacy.sessionId, legacy.run.id, "resumed", "b")).lease?.jobId, "b");
+  } finally { await f.pg.close(); }
+});
+
 test("additive migration upgrades existing Agent Access tokens to permanent all-store access", async () => {
   const pg = await PGlite.create();
   try {
@@ -500,6 +535,10 @@ test("job status returns safe actionable validation details only for repairable 
     );
 
     const repairStatus = await f.repository.jobResult(worker.token, lease.jobId);
+    assert.match(repairStatus.checkpoint, /^[a-f0-9]{64}$/);
+    assert.equal(repairStatus.repairCount, 0);
+    await f.repository.heartbeat(worker.token, lease);
+    assert.equal((await f.repository.jobResult(worker.token, lease.jobId)).checkpoint, repairStatus.checkpoint);
     assert.match(repairStatus.error ?? "", new RegExp(actionable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     assert.match(repairStatus.error ?? "", /postgresql:\/\/\[redacted\]@database/);
     assert.doesNotMatch(repairStatus.error ?? "", /admin:secret/);

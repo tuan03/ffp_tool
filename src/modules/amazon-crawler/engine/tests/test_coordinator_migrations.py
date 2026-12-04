@@ -7,6 +7,23 @@ from engine.distributed.global_admission_gate import GlobalAdmissionGate, GLOBAL
 
 
 class CoordinatorMigrationTests(unittest.TestCase):
+    def test_version_20_preserves_legacy_sessions_and_only_reserves_remaining_jobs(self):
+        from engine.distributed.seo_cli_models import SeoCliBatch, SeoCliReservation, active_slot_key
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        migrate_coordinator(engine)
+        with engine.begin() as db:
+            db.execute(MIGRATIONS.delete().where(MIGRATIONS.c.version == 20))
+            db.execute(SeoCliBatch.__table__.insert().values(id="existing", agent="device", active_agent="device",
+                store="one", status="paused", created=1, state={"runner": "agy", "cursor": 1,
+                "session": "legacy", "jobIds": ["done", "pending"], "outcomes": []}))
+        migrate_coordinator(engine)
+        migrate_coordinator(engine)
+        with engine.connect() as db:
+            slot, state = db.execute(select(SeoCliBatch.active_agent, SeoCliBatch.state)).one()
+            self.assertEqual((slot, state["session"]), (active_slot_key("device", "agy"), "legacy"))
+            self.assertEqual(db.scalars(select(SeoCliReservation.job_id)).all(), ["pending"])
+
     def test_schema_upgrade_is_idempotent_and_registers_profile_tables(self):
         engine = create_engine("sqlite:///:memory:")
         try:

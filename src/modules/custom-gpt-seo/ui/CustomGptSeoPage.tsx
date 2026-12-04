@@ -7,6 +7,7 @@ import { persistBrowserActiveStoreId, readActiveStoreId } from "../../../shared/
 import { resolveSeoQueueStoreId } from "../../../shared/seo-queue-navigation";
 
 import type { CustomGptClient, GptQueuePage, SeoQueueStore } from "../service";
+import type { CliAssignment } from "../cli-queue";
 import type { GptSeoJob, GptSeoSettings } from "../types";
 
 import { StoreSelector } from "./StoreSelector";
@@ -53,6 +54,14 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [selectedRows, setSelectedRows] = useState<ReadonlyMap<string, CliTarget | null>>(new Map());
+  const [assignments, setAssignments] = useState<ReadonlyMap<string, CliAssignment>>(new Map());
+  const handleAssignments = useCallback((next: ReadonlyMap<string, CliAssignment>) => {
+    setAssignments(next);
+    setSelectedRows(previous => {
+      if (![...previous.keys()].some(id => next.has(id))) return previous;
+      return new Map([...previous].filter(([id]) => !next.has(id)));
+    });
+  }, []);
   const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(new Set());
   const pendingRetries = useRef(new Set<string>());
   const storeGeneration = useRef(0);
@@ -207,7 +216,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   }
 
   async function handleRetryJob(job: GptSeoJob): Promise<void> {
-    if (bulkRetry.isRunning) return;
+    if (bulkRetry.isRunning || assignments.has(job.id)) return;
     const key = `${storeId}:${job.id}`;
     if (pendingRetries.current.has(key)) return;
     const generation = storeGeneration.current;
@@ -251,6 +260,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     setHasQueueLoadError(false);
     setStoreId(nextStoreId);
     setSelectedRows(new Map());
+    setAssignments(new Map());
     setOffset(0);
     setSettings(null);
     setQueue(null);
@@ -309,7 +319,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const totalCount = summaries.reduce((total, summary) => total + summary.count, 0);
   const canTransferSelectedJob = selectedJob ? TRANSFERABLE_STATUSES.some(status => status === selectedJob.status) : false;
   const retryingJobIds = new Set([...retryingKeys].filter(key => key.startsWith(`${storeId}:`)).map(key => key.slice(storeId.length + 1)));
-  const canSelectJob = (job: GptSeoJob): boolean => !retryingJobIds.has(job.id) &&
+  const canSelectJob = (job: GptSeoJob): boolean => !assignments.has(job.id) && !retryingJobIds.has(job.id) &&
     (canProcessCliJob(job) || (statusGroup === "attention" && canRetryJob(job)));
   const selectedCliJobs = [...selectedRows.values()].filter((target): target is CliTarget => target !== null);
 
@@ -393,12 +403,12 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
         </div>
 
         <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError}
-          onStarted={handleCliStarted} onClearSelection={() => setSelectedRows(new Map())}
+          onStarted={handleCliStarted} onAssignments={handleAssignments} onClearSelection={() => setSelectedRows(new Map())}
           onProgress={() => { void refresh(true).catch(() => undefined); }}
           mode={(providerFilter === "all" || providerFilter === "codex_mcp") && (statusGroup === "waiting" || statusGroup === "all") ? "waiting" :
             (providerFilter === "all" || providerFilter === "codex_mcp") && statusGroup === "attention" ? "attention" : null}>
-          {({ startJob, blockedReason, currentJobId }) => <>
-        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRows.size} totalCount={queue?.filteredCount}
+          {({ startJob, blockedReason, refreshing, assignedInFilter }) => <>
+        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRows.size} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
           isDisabled={isBusy || retryingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
           isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
           onSelected={() => void bulkRetry.start([...selectedRows.keys()])} onAll={() => void bulkRetry.start()}
@@ -409,10 +419,10 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <div className="space-y-3 p-5" role="status" aria-label="Đang tải hàng đợi">{[1, 2, 3].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />)}</div>
         ) : filteredJobs.length > 0 ? (
           <QueueJobsTable jobs={filteredJobs} isBusy={isInteractionBusy} retryingJobIds={retryingJobIds}
-            offset={offset} canSelectJob={canSelectJob} selectedJobIds={new Set(selectedRows.keys())}
+            offset={offset} canSelectJob={job => canSelectJob(job) && (!refreshing || job.settings.provider !== "codex_mcp")} selectedJobIds={new Set(selectedRows.keys())}
             onToggleSelection={jobId => toggleRows(filteredJobs.filter(job => job.id === jobId && canSelectJob(job)))}
-            onTogglePage={() => toggleRows(filteredJobs.filter(canSelectJob))}
-            cliBlockedReason={blockedReason} currentCliJobId={currentJobId}
+            onTogglePage={toggleRows}
+            cliBlockedReason={blockedReason} assignments={assignments}
             onProcessJob={job => startJob({ id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" })}
             onOpenJob={handleOpenJob} onRetryJob={job => void handleRetryJob(job)} />
         ) : (
@@ -460,7 +470,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <button type="button" tabIndex={-1} aria-label="Đóng chi tiết sản phẩm" onClick={() => setSelectedJobId(null)} className="absolute inset-0 bg-slate-900/30 backdrop-blur-sm" />
           <aside className="absolute inset-y-0 right-0 w-full max-w-[760px] overflow-y-auto border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm">
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-5 py-4 backdrop-blur"><div><p className="text-xs font-medium uppercase tracking-wide text-blue-700 dark:text-blue-300">Chi tiết sản phẩm</p><h2 id="job-detail-title" className="mt-1 max-w-xl line-clamp-2 font-semibold text-slate-900 dark:text-slate-100">{selectedJob ? getJobSourceTitle(selectedJob) : "Đang tải…"}</h2></div><button type="button" aria-label="Đóng" onClick={() => setSelectedJobId(null)} className="rounded-lg p-2 text-slate-600 dark:text-slate-400 transition hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100">✕</button></div>
-            {selectedJob ? <QueueJobDetail job={selectedJob} storeId={storeId} isBusy={isInteractionBusy || retryingJobIds.has(selectedJob.id)} canTransfer={canTransferSelectedJob} onRetry={() => void handleRetryJob(selectedJob)} onTransfer={provider => void perform(() => client.transfer(storeId, selectedJob.id, provider), `Đã chuyển sang ${getProviderPresentation(provider).label}.`)} /> : <div className="space-y-3 p-5" aria-label="Đang tải chi tiết sản phẩm">{[1, 2, 3, 4].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-white dark:bg-slate-900" />)}</div>}
+            {selectedJob ? <QueueJobDetail job={selectedJob} storeId={storeId} isBusy={isInteractionBusy || assignments.has(selectedJob.id) || retryingJobIds.has(selectedJob.id)} canTransfer={canTransferSelectedJob} onRetry={() => void handleRetryJob(selectedJob)} onTransfer={provider => void perform(() => client.transfer(storeId, selectedJob.id, provider), `Đã chuyển sang ${getProviderPresentation(provider).label}.`)} /> : <div className="space-y-3 p-5" aria-label="Đang tải chi tiết sản phẩm">{[1, 2, 3, 4].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-white dark:bg-slate-900" />)}</div>}
           </aside>
         </div>
       )}

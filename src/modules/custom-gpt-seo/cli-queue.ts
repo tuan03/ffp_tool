@@ -1,20 +1,47 @@
 import { z } from "zod";
 
 const effort = z.object({ levels: z.array(z.string()), default: z.string().nullable() });
+const profile = z.object({ runner: z.string(), model: z.string(), effort: z.string().nullable(), reason: z.string() });
 const snapshot = z.object({
-  machines: z.array(z.object({ profile: z.object({ runner: z.string(), model: z.string(),
-    effort: z.string().nullable(), reason: z.string() }).nullish(), id: z.string(), name: z.string(), enabled: z.boolean(), granted: z.boolean(), busyStore: z.string().nullish(),
+  availability: z.object({ total: z.number().int().nonnegative(), assigned: z.number().int().nonnegative(), available: z.number().int().nonnegative() }).optional(),
+  availabilityError: z.string().optional(),
+  machines: z.array(z.object({ profile: profile.nullish(), lanes: z.array(profile.extend({ busyStore: z.string().nullish() })).optional(),
+    id: z.string(), name: z.string(), enabled: z.boolean(), granted: z.boolean(), busyStore: z.string().nullish(),
     models: z.record(z.string(), z.array(z.string())), efforts: z.record(z.string(), z.record(z.string(), effort)) })),
   batches: z.array(z.object({ agentName: z.string().optional(), runner: z.string().optional(), effort: z.string().nullish(), id: z.string(), status: z.string(), agent: z.string(), model: z.string(),
-    current: z.string().nullable(), pausing: z.boolean(), total: z.number(), reason: z.string(), outcomes: z.array(z.object({
+    current: z.string().nullable(), reservedJobIds: z.array(z.string()), pausing: z.boolean(), autoResume: z.boolean().optional(), total: z.number(), reason: z.string(), outcomes: z.array(z.object({
       jobId: z.string(), status: z.string(), reason: z.string() })) })),
 });
 
 export type CliQueueSnapshot = z.infer<typeof snapshot>;
+export interface CliAssignment {
+  readonly owner: string;
+  readonly phase: "assigned" | "running" | "paused";
+}
+
+export function getCliAssignments(queue: CliQueueSnapshot): ReadonlyMap<string, CliAssignment> {
+  const assignments = new Map<string, CliAssignment>();
+  for (const batch of queue.batches) {
+    const machineName = batch.agentName || queue.machines.find(machine => machine.id === batch.agent)?.name || batch.agent;
+    const runner = batch.runner === "codex" ? "Codex" : batch.runner?.toUpperCase();
+    const owner = [runner, machineName].filter(Boolean).join(" · ");
+    for (const id of batch.reservedJobIds) {
+      const phase = batch.status === "paused" ? "paused" : batch.status === "running" && id === batch.current ? "running" : "assigned";
+      assignments.set(id, { owner, phase });
+    }
+  }
+  return assignments;
+}
 const explanations: Record<string, string> = {
   WORKER_STORE_DISABLED: "Hãy bật nhận job MCP cho store trong mục Máy & phiên chạy.",
+  GATEWAY_UNAVAILABLE: "Chưa kết nối được hàng đợi để kiểm tra số sản phẩm.",
+  SEO_AGENT_UNAVAILABLE: "Chưa đọc được số sản phẩm có thể giao.",
   CLI_QUOTA: "CLI đã hết hạn mức. Có thể tiếp tục lô sau khi hạn mức được cấp lại.",
   CLI_NO_DRAFT: "CLI đã dừng trước khi gửi bản SEO. Kiểm tra kết nối MCP rồi tiếp tục.",
+  CLI_NO_PROGRESS: "CLI đã tiếp tục hai lần mà chưa lưu thêm bước SEO. Kiểm tra phiên CLI rồi bấm Tiếp tục.",
+  CLI_CAPACITY_CHANGED: "Máy đã đổi số tác vụ đồng thời hoặc CLI mặc định. Kiểm tra Cài đặt trên Windows Agent.",
+  OPERATOR_PAUSED: "Đã tạm dừng theo yêu cầu.",
+  JOB_RESERVED_BY_OTHER: "Sản phẩm đã được giao cho lô khác.",
   PRODUCT_IDENTITY_AMBIGUOUS: "Ảnh chưa đủ để xác định đúng sản phẩm.",
   IMAGE_UNUSABLE: "Ảnh sản phẩm chưa dùng được.",
   STALE_SOURCE: "Dữ liệu nguồn đã thay đổi.",
@@ -36,9 +63,9 @@ const explanations: Record<string, string> = {
   CLI_UNAVAILABLE: "Kiểm tra CLI, model và kết nối MCP trên máy đã chọn.",
   CLI_PROMPT_UNAVAILABLE: "Agent không đọc được hướng dẫn SEO. Hãy cập nhật hoặc cài lại Windows Agent rồi bấm Tiếp tục.",
   CLI_TIMEOUT: "CLI đã hết thời gian xử lý sản phẩm.",
-  AGENT_DISCONNECTED: "Máy mất kết nối. Có thể tiếp tục trên cùng máy.",
-  CHECK_DELIVERY: "Đang chờ xác nhận bàn giao. Bấm Tiếp tục để đối chiếu.",
-  LEASE_RECOVERY_PENDING: "Phiên cũ đang được thu hồi. Hãy tiếp tục sau khi job sẵn sàng.",
+  AGENT_DISCONNECTED: "Máy mất kết nối. Lô sẽ đối chiếu kết quả khi máy kết nối lại.",
+  CHECK_DELIVERY: "Đang chờ server xác nhận bàn giao.",
+  LEASE_RECOVERY_PENDING: "Đang chờ thu hồi phiên cũ để tiếp tục sản phẩm.",
   CLI_PRODUCT_FAILED: "CLI chưa hoàn tất bản SEO cho sản phẩm này.",
   JOB_UNAVAILABLE: "Sản phẩm đã đổi trạng thái hoặc đã được máy khác nhận.",
 };
@@ -60,8 +87,17 @@ async function request(store: string, route = "", body?: unknown, signal?: Abort
   return payload;
 }
 
-export async function readCliQueue(store: string, signal?: AbortSignal): Promise<CliQueueSnapshot> {
-  return snapshot.parse(await request(store, "", undefined, signal));
+export async function readCliQueue(store: string, mode: "waiting" | "attention" | null, query: string, signal: AbortSignal): Promise<CliQueueSnapshot> {
+  const filters = mode ? "?" + new URLSearchParams({ mode, query }) : "";
+  const parsed = snapshot.safeParse(await request(store, filters, undefined, signal));
+  if (!parsed.success) throw new Error("Chưa đọc được danh sách sản phẩm đã giao. Hãy làm mới SEO Queue.");
+  return parsed.data;
+}
+
+export async function startCliQueue(store: string, body: unknown): Promise<number> {
+  const receipt = z.object({ total: z.number().int().positive() }).safeParse(await request(store, "/start", body));
+  if (!receipt.success) throw new Error("Chưa xác nhận được số lượng. Kiểm tra lô vừa giao trước khi thử lại.");
+  return receipt.data.total;
 }
 
 export async function changeCliQueue(store: string, route: string, body: unknown): Promise<void> {

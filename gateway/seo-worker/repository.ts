@@ -9,6 +9,7 @@ import { getRetryDelay, getWorkerProductKey, SeoWorkerError, validateTargetCount
 import type { AgentAccessPage, AgentRunPage } from "../../src/modules/custom-gpt-seo";
 import { SeoWorkerMetrics } from "./metrics";
 import { migrateLegacyWorkerJob } from "./job-migration";
+import { CLAIM_OUTSIDE_OTHER_BATCHES, CLI_CANDIDATES_FROM, hasCliReservations } from "./cli-reservations";
 
 function digest(value: unknown): string { return createHash("sha256").update(canonicalizeJson(value)).digest("hex"); }
 function requireLabel(value: string): void {
@@ -200,10 +201,10 @@ export class SeoWorkerRepository {
     });
   }
 
-  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; error?: string }> {
+  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; checkpoint: string; repairCount: number; error?: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
-      const row = (await sql.query(`SELECT j.status,j.payload FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
+      const row = (await sql.query(`SELECT j.status,j.payload,w.repair_count FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
         WHERE w.job_id=$1 AND w.store_id=$2 AND w.worker_id=$3`, [jobId, principal.storeId, principal.workerId])).rows[0];
       if (!row) throw new SeoWorkerError("JOB_NOT_FOUND");
       const job = JSON.parse(String(row.payload)) as GptSeoJob;
@@ -214,6 +215,8 @@ export class SeoWorkerRepository {
         jobId,
         status: String(row.status),
         sourceIdentity: job.sourceIdentity,
+        checkpoint: digest(job.checkpoints ?? {}),
+        repairCount: Number(row.repair_count ?? 0),
         ...(job.error
           ? {
               error: validationError
@@ -418,22 +421,37 @@ export class SeoWorkerRepository {
     });
   }
 
-  async cliCandidates(storeId: string, mode: "waiting" | "attention", query: string, jobId: string): Promise<string[]> {
+  async cliReservationOwners(storeId: string, jobId?: string): Promise<ReadonlyMap<string, string>> {
+    return this.database.transaction(async sql => {
+      if (!await hasCliReservations(sql)) return new Map();
+      const { rows } = await sql.query("SELECT job_id,batch_id FROM seo_cli_reservations WHERE store=$1 AND ($2::text IS NULL OR job_id=$2)", [storeId, jobId ?? null]);
+      return new Map(rows.map(row => [String(row.job_id), String(row.batch_id)]));
+    });
+  }
+
+  async cliAvailability(storeId: string, mode: "waiting" | "attention", query: string): Promise<{total: number; assigned: number; available: number}> {
     return this.database.transaction(async sql => {
       const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows[0];
       if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
-      const rows = await sql.query(`SELECT j.id FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
-        WHERE j.store_id=$1 AND j.provider='codex_mcp' AND w.lease_id IS NULL
-        AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''
-        AND (($2='waiting' AND w.state='READY' AND j.status='PENDING') OR
-             ($2='attention' AND w.state IN ('RETRY_WAIT','BLOCKED','FAILED_FINAL') AND j.status IN ('PENDING','WAITING_INPUT','NEEDS_CHANGES','FAILED')))
-        AND ($3='' OR j.id=$3)
-        AND ($4='' OR strpos(lower(concat_ws(' ',j.id,j.payload::jsonb->>'sourceIdentity',
-          CASE WHEN j.payload::jsonb->>'source'='auto_seo' THEN 'Shopify #' || replace(j.payload::jsonb->>'sourceIdentity','gid://shopify/Product/','')
-            ELSE 'ASIN ' || replace(replace(j.payload::jsonb->>'sourceIdentity','amazon:',''),':',' · ') END,
-          coalesce(nullif(trim(j.payload::jsonb#>>'{original,title}'),''),j.payload::jsonb#>>'{original,sourceTitle}'),
-          j.payload::jsonb#>>'{original,handle}',j.payload::jsonb->>'source','Codex MCP','codex_mcp')),lower($4))>0)
-        ORDER BY j.created_at,j.id`, [storeId, mode, jobId, query.trim()]);
+      const assigned = await hasCliReservations(sql)
+        ? "count(r.job_id) AS assigned FROM candidates LEFT JOIN seo_cli_reservations r ON r.store=$1 AND r.job_id=candidates.id"
+        : "0 AS assigned FROM candidates";
+      const { rows } = await sql.query(`WITH candidates AS (SELECT j.id ${CLI_CANDIDATES_FROM})
+        SELECT count(*) AS total, ${assigned}`, [storeId, mode, "", query.trim()]);
+      const total = Number(rows[0].total);
+      const reserved = Number(rows[0].assigned);
+      return { total, assigned: reserved, available: total - reserved };
+    });
+  }
+
+  async cliCandidates(storeId: string, mode: "waiting" | "attention", query: string, jobId: string, quantity?: number): Promise<string[]> {
+    return this.database.transaction(async sql => {
+      const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows[0];
+      if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
+      const limitFree = quantity !== undefined && await hasCliReservations(sql);
+      const free = limitFree ? "AND NOT EXISTS (SELECT 1 FROM seo_cli_reservations r WHERE r.store=$1 AND r.job_id=j.id)" : "";
+      const rows = await sql.query(`SELECT j.id ${CLI_CANDIDATES_FROM} ${free}
+        ORDER BY j.created_at,j.id LIMIT $5`, [storeId, mode, jobId, query.trim(), limitFree ? quantity : null]);
       return rows.rows.map(row => String(row.id));
     });
   }
@@ -452,16 +470,20 @@ export class SeoWorkerRepository {
         if (principal.expiresAt !== null && principal.expiresAt - this.now() < WORKER_DEFAULTS.leaseMs) throw new SeoWorkerError("TOKEN_EXPIRING_SOON");
         const existing = (await sql.query("SELECT * FROM seo_worker_jobs WHERE store_id=$1 AND worker_id=$2 AND lease_id IS NOT NULL", [principal.storeId, principal.workerId])).rows[0];
         if (existing) throw new SeoWorkerError("LEASE_ALREADY_ACTIVE");
+        const reservations = await hasCliReservations(sql);
         const candidate = (await sql.query(`SELECT w.* FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
           WHERE w.store_id=$1 AND w.state='READY' AND j.status='PENDING' AND j.provider='codex_mcp'
-          AND ($2::text IS NULL OR (j.id=$2 AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''))
-          ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF w,j SKIP LOCKED`, [principal.storeId, jobId ?? null])).rows[0];
+          AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')='' AND ($2::text IS NULL OR j.id=$2)
+          ${reservations ? CLAIM_OUTSIDE_OTHER_BATCHES : ""}
+          ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF w,j SKIP LOCKED`,
+        reservations ? [principal.storeId, jobId ?? null, principal.tokenId] : [principal.storeId, jobId ?? null])).rows[0];
         if (!candidate) {
           if (jobId) return { lease: null, stopReason: "JOB_UNAVAILABLE" };
           const counts = (await sql.query(`SELECT w.state,count(*) AS count FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
-            WHERE w.store_id=$1 AND j.provider='codex_mcp' GROUP BY w.state`, [principal.storeId])).rows;
+            WHERE w.store_id=$1 AND j.provider='codex_mcp' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''
+            AND (w.state!='READY' OR j.status='PENDING') GROUP BY w.state`, [principal.storeId])).rows;
           const retrying = counts.some(row => row.state === "RETRY_WAIT");
-          const busy = counts.some(row => ["LEASED", "PROCESSING", "SUBMITTING"].includes(String(row.state)));
+          const busy = counts.some(row => ["READY", "LEASED", "PROCESSING", "SUBMITTING"].includes(String(row.state)));
           const stopReason = busy ? "JOBS_BUSY" : retrying ? "RETRY_PENDING" : "QUEUE_EXHAUSTED";
           await sql.query("UPDATE seo_worker_runs SET state='PARTIAL',stop_reason=$2,updated_at=$3 WHERE id=$1", [runId, stopReason, this.now()]);
           return { lease: null, stopReason };
@@ -478,7 +500,7 @@ export class SeoWorkerRepository {
         await this.projectStatus(sql, String(candidate.job_id), "IN_PROGRESS");
         return { lease: leaseOutput(updated) };
       });
-    });
+    }, runId);
   }
 
   private async assertLease(sql: WorkerSql, principal: WorkerPrincipal, lease: WorkerLease): Promise<Record<string, unknown>> {

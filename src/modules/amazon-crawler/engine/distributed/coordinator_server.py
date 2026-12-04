@@ -2459,12 +2459,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 })
 
             discovery_lease = None
-            seo_assignment = None
+            discovery_runner = None
+            seo_assignments = {}
 
             async def assign(slots: int) -> None:
-                nonlocal discovery_lease, seo_assignment
-                if seo_assignment:
-                    return
+                nonlocal discovery_lease, discovery_runner
                 if not is_cache_ready:
                     return
                 if security:
@@ -2473,30 +2472,46 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                             reported_command_sequence, reported_applied_state):
                         return
                 can_discover = client_id in discovery.agents or client_id in discovery.fleet.machines
-                if slots and (client_id in seo_cli.online or can_discover) and not discovery_lease:
+                dual = discovery.fleet.machines.get(client_id, {}).get("dual") and maximum_slots >= 2
+                occupied = {entry["runner"] for entry in seo_assignments.values()}
+                if discovery_lease:
+                    occupied.add(discovery_runner)
+                if occupied and not dual:
+                    return
+                slots = min(slots, maximum_slots - len(occupied))
+                if slots > 0 and (client_id in seo_cli.online or can_discover):
                     gate = await asyncio.to_thread(store.get_global_admission_gate)
-                    if gate['state'] != 'STOPPED':
+                    while slots > 0 and gate['state'] == 'OPEN':
                         if client_id in seo_cli.online:
-                            seo_work, changed_batch = await asyncio.to_thread(seo_cli.claim_and_report, client_id)
+                            seo_work, changed_batch = await asyncio.to_thread(seo_cli.claim_and_report, client_id, occupied)
                             if seo_work:
-                                seo_assignment = seo_work["id"]
+                                seo_assignments[seo_work["id"]] = {"runner": seo_work["runner"], "ticket": seo_work["ticket"]}
+                                occupied.add(seo_work["runner"])
                                 await websocket.send_json(seo_work)
-                                return
+                                if not dual:
+                                    return
+                                slots -= 1
+                                continue
                             if changed_batch:
                                 await notify_cli_activity(client_id, seo_cli.activity, changed_batch)
                                 await manager.send_to_client(client_id, {"type": "work_available"})
                                 return
-                        work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id)
-                                             if can_discover else (None, None))
+                        work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id, occupied)
+                                             if can_discover and not discovery_lease else (None, None))
                         if work:
-                            discovery_lease = work['lease']
+                            discovery_lease, discovery_runner = work['lease'], work["runner"]
+                            occupied.add(discovery_runner)
                             await websocket.send_json(work)
-                            return
+                            if not dual:
+                                return
+                            slots -= 1
+                            continue
                         if changed_run:
                             await notify_cli_activity(client_id, discovery.activity, changed_run)
                             await manager.send_to_client(client_id, {"type": "work_available"})
                             return
-                if discovery_lease:
+                        break
+                if slots <= 0:
                     return
                 leases = await asyncio.to_thread(store.lease_tasks, client_id, slots, client_id in discovery.fleet.machines)
                 await manager.reserve_tasks(client_id, len(leases))
@@ -2518,15 +2533,17 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     message = require_message(await websocket.receive_json())
                 message_type = message["type"]
                 if message_type == "seo_cli_result":
-                    if seo_assignment and message.get("id") == seo_assignment:
+                    batch_id = message.get("id")
+                    tracked = seo_assignments.get(batch_id)
+                    if tracked and tracked["ticket"] == message.get("ticket"):
                         await asyncio.to_thread(seo_cli.receive, client_id, message)
-                        await notify_cli_activity(client_id, seo_cli.activity, seo_assignment)
-                        seo_assignment = None
+                        await notify_cli_activity(client_id, seo_cli.activity, batch_id)
+                        del seo_assignments[batch_id]
                         await manager.send_to_client(client_id, {"type": "work_available"})
                     continue
                 if message_type == "discovery_result":
                     if discovery_lease and message.get("lease") == discovery_lease:
-                        discovery_lease = None
+                        discovery_lease = discovery_runner = None
                         lease = await asyncio.to_thread(discovery.receive, client_id, message)
                         await notify_cli_activity(client_id, discovery.activity, message["id"])
                         if lease:
@@ -2538,9 +2555,10 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     continue
                 if message_type == "heartbeat":
                     available = max(0, int(message.get("availableSlots") or 0))
-                    accepting = (is_cache_ready and message.get("status") in ("busy", "online") and
-                                 message.get("appliedExecutionState") == "RUNNING" and not message.get("cliOccupied"))
                     report = message.get("machineCli")
+                    accepting = (is_cache_ready and message.get("status") in ("busy", "online") and
+                                 message.get("appliedExecutionState") == "RUNNING" and
+                                 (not message.get("cliOccupied") or isinstance(report, dict) and report.get("maxSeoRunners") == 2))
                     if isinstance(report, dict) and not (message.get("capabilities") or {}).get("amazon"):
                         runners = report.get("runners")
                         if isinstance(runners, dict):

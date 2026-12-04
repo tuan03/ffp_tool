@@ -23,6 +23,57 @@ import { createTestEnqueue } from "./seo-v2-fixtures";
 const databaseUrl = process.env.SEO_QUEUE_TEST_DATABASE_URL;
 const integrationTest = databaseUrl ? test : test.skip;
 
+integrationTest("MCP waits for an in-flight allocation before leasing, without blocking the allocator's candidate read", async () => {
+  assert.ok(databaseUrl);
+  const schema = "seo_alloc_" + randomUUID().replaceAll("-", "");
+  const boundedUrl = new URL(databaseUrl);
+  boundedUrl.searchParams.set("options", "-cstatement_timeout=5000");
+  const pool = new Pool({ connectionString: databaseUrl });
+  const queue = new PostgresCustomGptQueue({ databaseUrl: boundedUrl.toString(), schema });
+  const allocator = await pool.connect();
+  try {
+    await queue.initialize();
+    await queue.workers.enableStoreRaw("sample");
+    const { token } = await queue.workers.issueToken({ storeId: "sample", workerId: "direct", createdBy: "test" });
+    const { sessionId } = await queue.workers.register(token, "session");
+    const run = await queue.workers.startRun(token, sessionId, 1, "run");
+    await allocator.query(`SET search_path TO "${schema}";
+      CREATE TABLE seo_cli_reservations(store text,job_id text,batch_id text,PRIMARY KEY(store,job_id));
+      CREATE TABLE seo_cli_batches(id text,store text,agent text,active_agent text,status text,state jsonb);
+      CREATE TABLE seo_cli_grants(agent text,token_id text);
+      CREATE TABLE seo_cli_credentials(agent text,runner text,token_id text);
+      INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider)
+        VALUES ('first','sample','first','PENDING','{}',1,'codex_mcp'),('second','sample','second','PENDING','{}',2,'codex_mcp');
+      INSERT INTO seo_worker_jobs(job_id,store_id,product_key,state,updated_at)
+        VALUES ('first','sample','first','READY',1),('second','sample','second','READY',1);`);
+    await allocator.query("BEGIN");
+    await allocator.query("SELECT pg_advisory_xact_lock(hashtextextended('seo-reserve:sample',0))");
+    const claim = queue.workers.claim(token, sessionId, run.id, "claim");
+    // Wait until Postgres reports that the claim is queued on our exact store lock.
+    try {
+      for (let attempt = 0; ; attempt++) {
+        const { rowCount } = await allocator.query(`SELECT 1 FROM pg_locks owner JOIN pg_locks waiter
+          USING(locktype,database,classid,objid,objsubid)
+          WHERE owner.pid=pg_backend_pid() AND owner.locktype='advisory' AND owner.granted AND NOT waiter.granted`);
+        if (rowCount) break;
+        assert.ok(attempt < 100, "MCP did not wait for the pending allocation");
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      assert.deepEqual(await queue.workers.cliCandidates("sample", "waiting", "", "", 1), ["first"]);
+      await allocator.query("INSERT INTO seo_cli_reservations VALUES ('sample','first','batch')");
+    } finally {
+      await allocator.query("COMMIT");
+    }
+    assert.equal((await claim).lease?.jobId, "second");
+  } finally {
+    await allocator.query("ROLLBACK");
+    allocator.release();
+    await queue.close();
+    await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await pool.end();
+  }
+});
+
 integrationTest("Amazon enqueue serializes exact ASIN reservations across changing families and stores", async () => {
   assert.ok(databaseUrl);
   const schema = `seo_queue_test_${randomUUID().replaceAll("-", "")}`;

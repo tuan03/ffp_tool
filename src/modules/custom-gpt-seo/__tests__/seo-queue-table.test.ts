@@ -7,6 +7,23 @@ import { mockJobs } from "../mocks/data";
 import { QueueJobsTable } from "../ui/components/QueueJobsTable";
 import { canProcessCliJob } from "../ui/seo-queue-view-model";
 
+test("the next runner can select only the free rows when six of thirteen products are assigned", () => {
+  const jobs = Array.from({length: 13}, (_, i) => ({
+    ...mockJobs[0], id: String(i), status: "PENDING" as const,
+    settings: { ...mockJobs[0].settings, provider: "codex_mcp" as const },
+  }));
+  const assignments = new Map(jobs.slice(0, 6).map(job => [job.id, {owner: "Codex · Test", phase: "paused" as const}]));
+  const html = renderToStaticMarkup(createElement(QueueJobsTable, {
+    jobs, assignments, isBusy: false, canSelectJob: canProcessCliJob, selectedJobIds: new Set(["1"]),
+    onToggleSelection: () => undefined, onTogglePage: () => undefined, onProcessJob: () => undefined,
+    onOpenJob: () => undefined, onRetryJob: () => undefined,
+  }));
+  assert.equal((html.match(/<input[^>]+type="checkbox"[^>]*disabled/g) ?? []).length, 6);
+  assert.equal((html.match(/>Xử lý bằng CLI</g) ?? []).length, 7);
+  assert.equal((html.match(/Đã giao Codex · Test/g) ?? []).length, 6);
+  assert.doesNotMatch(html, /checked=""/);
+});
+
 test("queue numbers later pages and keeps waiting rows selectable while the CLI is occupied", () => {
   const seed = mockJobs[0];
   assert.ok(seed);

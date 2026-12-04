@@ -1,17 +1,22 @@
-"""One immutable job list and one in-flight product per operator-selected machine."""
+"""Reserve an operator-selected list and process one leased product per CLI."""
 import hashlib
 import hmac
 import secrets
 import time
 import uuid
+from collections import defaultdict
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from .seo_cli_gateway import GatewayError, PRODUCT_BLOCKERS, SeoGateway
 from .cli_fleet import CliFleet
-from .machine_cli import REASONS
-from .seo_cli_models import SeoCliBatch as Batch, SeoCliGrant as Grant
+from .coordinator_models import ClientRecord
+from .machine_cli import REASONS, RUNNERS
+from .seo_cli_models import SeoCliBatch as Batch, SeoCliCredential, SeoCliGrant as Grant, SeoCliReservation, active_slot_key
+
+
+AUTO_RECHECK = {"AGENT_DISCONNECTED", "LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"}
 
 
 def public_batch(batch):
@@ -19,21 +24,26 @@ def public_batch(batch):
     return {"id": batch.id, "agent": batch.agent, "status": batch.status,
             "agentName": state.get("agentName", ""), "total": len(state["jobIds"]), "current": state["jobIds"][state["cursor"]] if state["cursor"] < len(state["jobIds"]) else None,
             "pausing": bool(state.get("pauseRequested")) and batch.status == "running",
+            "autoResume": batch.status == "paused" and state.get("reason") in AUTO_RECHECK and not state.get("pauseRequested"),
             "outcomes": state["outcomes"], "reason": state.get("reason", ""),
             **{key: state[key] for key in ("runner", "model", "effort")}}
 
 
-def apply_outcome(batch, outcome, reason):
+def apply_outcome(batch, outcome, reason, db=None):
     state = dict(batch.state)
     state.pop("ticketHash", None)
     state["reason"] = reason
     if outcome == "pause":
         batch.status = "paused"
+        if reason in AUTO_RECHECK and "deadline" in state:
+            state["secondsLeft"] = max(0, int(state.pop("deadline") - time.time()))
     else:
         job = state["jobIds"][state["cursor"]]
+        if db is not None:
+            db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id, SeoCliReservation.job_id == job))
         state["outcomes"] = [*state["outcomes"], {"jobId": job, "status": outcome, "reason": reason}]
         state["cursor"] += 1
-        for key in ("run", "lease", "claimKey", "blocker", "productLabel"):
+        for key in ("run", "lease", "claimKey", "blocker", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -52,19 +62,45 @@ class SeoCli:
 
     def snapshot(self, store):
         with self.sessions() as db:
+            if db.get_bind().dialect.name == "postgresql":
+                # Read batch state and reservations at the same commit boundary.
+                db.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             grants = dict(db.execute(select(Grant.agent, Grant.public_key)).all())
-            occupied = dict(db.execute(select(Batch.active_agent, Batch.store).where(Batch.active_agent.is_not(None))).all())
-            runs = db.scalars(select(Batch).where(Batch.store == store).order_by(Batch.created.desc(), Batch.id.desc()).limit(15))
-            return {"machines": [{**{k: info[k] for k in ("name", "models", "efforts")}, "id": agent,
-                                  "profile": self._machine_profile(agent), "busyStore": occupied.get(agent), "granted": agent in grants, "enabled": grants.get(agent) == info["key"]}
-                                 for agent, info in list(self.online.items())],
-                    "batches": [public_batch(r) for r in runs]}
+            owners = db.execute(select(Batch.agent, Batch.state["runner"].as_string(), Batch.store)
+                                .where(Batch.active_agent.is_not(None))).all()
+            active = db.scalars(select(Batch).where(Batch.store == store, Batch.active_agent.is_not(None))
+                                .order_by(Batch.created.desc(), Batch.id)).all()
+            reservations = defaultdict(list)
+            for batch_id, job_id in db.execute(select(SeoCliReservation.batch_id, SeoCliReservation.job_id)
+                                               .where(SeoCliReservation.store == store)):
+                reservations[batch_id].append(job_id)
+            recent = db.scalars(select(Batch).where(Batch.store == store, Batch.active_agent.is_(None))
+                                .order_by(Batch.created.desc(), Batch.id.desc()).limit(15))
+            machines = []
+            for agent, info in list(self.online.items()):
+                busy = {runner: s for owner, runner, s in owners if owner == agent}
+                machine = self.fleet.machines.get(agent)
+                lanes = []
+                if machine:
+                    record = db.get(ClientRecord, agent)
+                    dual = bool(record and record.max_concurrent_inputs >= 2 and machine["dual"])
+                    for runner in RUNNERS if dual else [machine["seoDefault"]]:
+                        lane = self._machine_profile(agent, runner)
+                        reason = lane["reason"] or self.fleet.capacity_reason(db, agent, machine, record, "seo", runner)
+                        if not reason and (machine["slots"] <= 0 or machine["expires"] <= time.monotonic()):
+                            reason = "Máy đang bận hoặc tạm ngừng nhận việc."
+                        lanes.append({**lane, "reason": reason, "busyStore": busy.get(runner)})
+                machines.append({**{k: info[k] for k in ("name", "models", "efforts")}, "id": agent,
+                                 "profile": self._machine_profile(agent), "lanes": lanes, "busyStore": next(iter(busy.values()), None),
+                                 "granted": agent in grants, "enabled": grants.get(agent) == info["key"]})
+            return {"machines": machines, "batches": [
+                {**public_batch(b), "reservedJobIds": reservations[b.id]} for b in [*active, *recent]]}
 
-    def _machine_profile(self, agent):
+    def _machine_profile(self, agent, runner=None):
         machine = self.fleet.machines.get(agent)
         if not machine:
             return None
-        runner = machine["seoDefault"]
+        runner = runner or machine["seoDefault"]
         config = machine["runners"].get(runner, {})
         return {"runner": runner or "", "model": config.get("model", ""), "effort": config.get("effort"),
                 "reason": config.get("seo", "CLI_NOT_CONFIGURED")}
@@ -93,8 +129,11 @@ class SeoCli:
             grant = db.get(Grant, agent, with_for_update=True)
             if not grant:
                 return
-            if db.scalar(select(Batch.id).where(Batch.active_agent == agent)):
+            if db.scalar(select(Batch.id).where(Batch.agent == agent, Batch.active_agent.is_not(None))):
                 raise HTTPException(409, "Hãy kết thúc lô đang gắn với máy trước khi thu hồi quyền.")
+            for credential in db.scalars(select(SeoCliCredential).where(SeoCliCredential.agent == agent)):
+                self.gateway.admin("revoke", credential.issued_store, {"tokenId": credential.token_id})
+                db.delete(credential)
             self.gateway.admin("revoke", grant.issued_store, {"tokenId": grant.token_id})
             db.delete(grant)
 
@@ -105,6 +144,8 @@ class SeoCli:
                 body.effort not in agent.get("efforts", {}).get(body.runner, {}).get(body.model, {}).get("levels", []))):
             raise HTTPException(409, "Máy, model hoặc mức suy luận chưa sẵn sàng.")
         with self.fleet.lock, self.sessions.begin() as db:
+            if db.get_bind().dialect.name == "sqlite":
+                db.execute(text("BEGIN IMMEDIATE"))
             grant = db.get(Grant, body.agent, with_for_update=True)
             if not grant or grant.public_key != agent.get("key"):
                 raise HTTPException(403, "Hãy bật quyền SEO cho máy.")
@@ -113,18 +154,28 @@ class SeoCli:
                 store, body.agent, body.runner, body.model, body.effort, body.mode, body.query, body.jobId]
             if body.mode == "selected":
                 selection.append([[job.id, job.mode] for job in body.jobs])
+            if managed and body.runner:
+                selection.append(body.runner)
+            if body.quantity is not None:
+                selection.append({"quantity": body.quantity})
             if previous:
                 if previous.state.get("selection") != selection:
                     raise HTTPException(409, "Mã yêu cầu đã thuộc một lựa chọn khác.")
                 return previous.id
-            if db.scalar(select(Batch.id).where(Batch.active_agent == body.agent)):
-                raise HTTPException(409, "Máy đang có lô SEO. Hãy tiếp tục hoặc kết thúc lô đó.")
             execution = {"runner": body.runner, "model": body.model, "effort": body.effort, "agentName": agent.get("name", "")}
             if managed:
-                _, execution = self.fleet.choose(db, "seo", agent=body.agent)
+                _, execution = self.fleet.choose(db, "seo", runner=body.runner, agent=body.agent)
+            elif db.scalar(select(Batch.id).where(Batch.agent == body.agent, Batch.active_agent.is_not(None))):
+                raise HTTPException(409, "Máy đang có lô SEO.")
+            if db.get_bind().dialect.name == "postgresql":
+                db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "seo-reserve:" + store})
+            reserved = set(db.scalars(select(SeoCliReservation.job_id).where(SeoCliReservation.store == store)))
             retry_ids = []
             if body.mode == "selected":
                 jobs = [job.id for job in body.jobs]
+                overlap = [job for job in jobs if job in reserved]
+                if overlap:
+                    raise HTTPException(409, f"{len(overlap)} sản phẩm đã thuộc lô khác (job {overlap[0]}). Hãy kiểm tra các dòng còn trống.")
                 for mode in ("waiting", "attention"):
                     expected = [job.id for job in body.jobs if job.mode == mode]
                     if not expected:
@@ -136,18 +187,37 @@ class SeoCli:
                     if mode == "attention":
                         retry_ids = expected
             else:
-                jobs = self.gateway.admin("cli-candidates", store, mode=body.mode, query=body.query, jobId=body.jobId)["jobIds"]
+                filters = {"quantity": body.quantity} if body.quantity is not None else {}
+                found = self.gateway.admin("cli-candidates", store, mode=body.mode, query=body.query, jobId=body.jobId, **filters)["jobIds"]
+                jobs = [job for job in dict.fromkeys(found) if job not in reserved]
+                if body.quantity is not None:
+                    jobs = jobs[:body.quantity]
             if not jobs:
                 raise HTTPException(409, "Không còn sản phẩm phù hợp với lựa chọn này.")
-            batch = Batch(id=str(body.requestId), agent=body.agent, active_agent=body.agent, store=store,
+            runner = execution["runner"]
+            separate = managed and self.fleet.machines[body.agent]["dual"]
+            batch = Batch(id=str(body.requestId), agent=body.agent, active_agent=active_slot_key(body.agent, runner), store=store,
                           status="queued", created=int(time.time()), state={"selection": selection, "jobIds": jobs, "cursor": 0, "outcomes": [],
-                          **execution, "mode": body.mode, "retryIds": retry_ids})
+                          **execution, "mode": body.mode, "retryIds": retry_ids, "runnerCredential": separate})
             db.add(batch)
             try:
                 db.flush()
+                db.add_all(SeoCliReservation(store=store, job_id=job, batch_id=batch.id) for job in jobs)
+                db.flush()
             except IntegrityError:
                 raise HTTPException(409, "Máy đã nhận lô khác.") from None
-            return batch.id
+            if separate and not db.get(SeoCliCredential, (body.agent, runner)):
+                cipher = self.gateway.cipher()
+                worker = "windows-" + hashlib.sha256(body.agent.encode()).hexdigest()[:32] + "-" + runner
+                issued = self.gateway.admin("tokens", store, {"workerId": worker})
+                try:
+                    db.add(SeoCliCredential(agent=body.agent, runner=runner, issued_store=store, token_id=issued["tokenId"],
+                                            protected_token=cipher.encrypt(issued["token"].encode()).decode()))
+                    db.commit()
+                except Exception:
+                    self.gateway.admin("revoke", store, {"tokenId": issued["tokenId"]})
+                    raise
+            return str(body.requestId)
 
     def action(self, store, batch_id, action):
         with self.fleet.lock, self.sessions.begin() as db:
@@ -156,20 +226,32 @@ class SeoCli:
                 raise HTTPException(404, "Không tìm thấy lô SEO.")
             if action == "pause" and batch.status == "running":
                 batch.state = {**batch.state, "pauseRequested": True}
-            elif action == "pause" and batch.status == "queued":
+            elif action == "pause" and (batch.status == "queued" or batch.status == "paused" and batch.state.get("reason") in AUTO_RECHECK):
                 batch.status = "paused"
+                batch.state = {**batch.state, "reason": "", "pauseRequested": True}
             elif action == "resume" and batch.status == "paused":
                 if batch.agent not in self.online:
                     raise HTTPException(409, "Máy đang ngoại tuyến.")
                 if batch.agent in self.fleet.machines:
-                    self.fleet.choose(db, "seo", runner=batch.state["runner"], agent=batch.agent, expected=batch.state)
+                    self.fleet.choose(db, "seo", runner=batch.state["runner"], agent=batch.agent, expected=batch.state, exclude=batch.id)
                 batch.status = "queued"
-                batch.state = {**batch.state, "pauseRequested": False, "reason": ""}
+                state = {**batch.state, "pauseRequested": False, "reason": ""}
+                state.pop("turnProgress", None)
+                state.pop("deadline", None)
+                state.pop("secondsLeft", None)
+                batch.state = state
             elif action == "stop" and batch.status in ("paused", "queued"):
                 if batch.state.get("run"):
-                    self.gateway.tool(self.token(db, batch), "run_finish", sessionId=batch.state["session"],
-                                      runId=batch.state["run"], requestId="stop-" + batch.id)
-                batch.status, batch.active_agent = "stopped", None
+                    token = self.token(db, batch)
+                    run = self.gateway.tool(token, "run_status", runId=batch.state["run"])
+                    if run["successful"] == 1:
+                        apply_outcome(batch, "delivered", "", db)
+                    else:
+                        self.gateway.tool(token, "run_finish", sessionId=batch.state["session"],
+                                          runId=batch.state["run"], requestId="stop-" + batch.id)
+                if batch.status != "done":
+                    batch.status, batch.active_agent = "stopped", None
+                db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id))
             else:
                 raise HTTPException(409, "Trạng thái lô SEO đã thay đổi.")
 
@@ -183,7 +265,8 @@ class SeoCli:
                         "productLabel": batch.state.get("productLabel", ""), "processed": batch.state["cursor"]}
 
     def token(self, db, batch):
-        grant = db.get(Grant, batch.agent)
+        grant = (db.get(SeoCliCredential, (batch.agent, batch.state["runner"]))
+                 if batch.state.get("runnerCredential") else db.get(Grant, batch.agent))
         if not grant:
             raise GatewayError("SEO_ACCESS_REVOKED")
         return self.gateway.cipher().decrypt(grant.protected_token.encode()).decode()
@@ -194,14 +277,31 @@ class SeoCli:
             if agent:
                 query = query.where(Batch.agent == agent)
             for batch in db.scalars(query.with_for_update()):
-                apply_outcome(batch, "pause", "AGENT_DISCONNECTED")
+                apply_outcome(batch, "pause", "OPERATOR_PAUSED" if batch.state.get("pauseRequested") else "AGENT_DISCONNECTED")
 
     def claim(self, agent):
         return self.claim_and_report(agent)[0]
 
-    def claim_and_report(self, agent):
-        with self.sessions.begin() as db:
-            batch = db.scalar(select(Batch).where(Batch.active_agent == agent, Batch.status == "queued").with_for_update(skip_locked=True))
+    def claim_and_report(self, agent, occupied=()):
+        with self.fleet.lock, self.sessions.begin() as db:
+            candidates = db.scalars(select(Batch).where(Batch.agent == agent, Batch.status.in_(("queued", "paused")))
+                                    .order_by(Batch.created, Batch.id).with_for_update(skip_locked=True))
+            batch = None
+            for row in candidates:
+                state = row.state
+                if state["runner"] in occupied:
+                    continue
+                if row.status == "paused":
+                    if (state.get("pauseRequested") or state.get("reason") not in AUTO_RECHECK
+                            or state.get("recheckAfter", 0) > time.time()):
+                        continue
+                    if agent in self.fleet.machines:
+                        try:
+                            self.fleet.choose(db, "seo", runner=state["runner"], agent=agent, expected=state, exclude=row.id)
+                        except HTTPException:
+                            continue
+                batch = row
+                break
             if not batch:
                 return None, None
             try:
@@ -212,12 +312,18 @@ class SeoCli:
                 if machine:
                     state = batch.state
                     spec = machine["runners"].get(state["runner"], {})
+                    record = db.get(ClientRecord, agent)
+                    if (not machine["dual"] or record is None or record.max_concurrent_inputs < 2) and state["runner"] != machine["seoDefault"]:
+                        apply_outcome(batch, "pause", "CLI_CAPACITY_CHANGED")
+                        return None, batch.id
                     if spec.get("seo") or (spec.get("model"), spec.get("effort")) != (state["model"], state.get("effort")):
                         apply_outcome(batch, "pause", spec.get("seo") or "CLI_CONFIG_CHANGED")
                         return None, batch.id
                 return self.prepare(db, batch), batch.id
             except GatewayError as error:
                 apply_outcome(batch, "pause", str(error))
+                if str(error) in ("LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"):
+                    batch.state = {**batch.state, "recheckAfter": time.time() + 15}
                 return None, batch.id
 
     def prepare(self, db, batch):
@@ -225,6 +331,11 @@ class SeoCli:
         state = dict(batch.state)
         job = state["jobIds"][state["cursor"]]
         base = batch.id + "-" + str(state["cursor"])
+        reservation = db.get(SeoCliReservation, (batch.store, job))
+        if (not reservation or reservation.batch_id != batch.id) and not state.get("run"):
+            # Before reservations existed, different machines could select the same queued job.
+            apply_outcome(batch, "skipped", "JOB_RESERVED_BY_OTHER", db)
+            return
         def call(name, **args):
             return self.gateway.tool(token, name, **args)
         if "session" not in state:
@@ -238,7 +349,7 @@ class SeoCli:
             state["run"] = call("run_start", sessionId=state["session"], targetCount=1, requestId=base)["id"]
         batch.state = dict(state)
         if call("run_status", runId=state["run"])["successful"] == 1:
-            apply_outcome(batch, "delivered", "")
+            apply_outcome(batch, "delivered", "", db)
             return
         if state.get("lease"):
             try:
@@ -252,9 +363,12 @@ class SeoCli:
                 if observed["state"] != "READY":
                     if observed["runId"] == state["run"] and observed["state"] in ("LEASED", "PROCESSING", "SUBMITTING", "RETRY_WAIT"):
                         raise GatewayError("LEASE_RECOVERY_PENDING")
+                    if call("run_status", runId=state["run"])["successful"] == 1:
+                        apply_outcome(batch, "delivered", "", db)
+                        return
                     call("run_finish", sessionId=state["session"], runId=state["run"], requestId="recover-" + base)
                     failed = observed["state"] in ("FAILED_FINAL", "BLOCKED") and observed["runId"] == state["run"]
-                    apply_outcome(batch, "failed" if failed else "skipped", "CLI_PRODUCT_FAILED" if failed else "JOB_UNAVAILABLE")
+                    apply_outcome(batch, "failed" if failed else "skipped", "CLI_PRODUCT_FAILED" if failed else "JOB_UNAVAILABLE", db)
                     return
                 state.pop("lease")
                 state["claimKey"] = uuid.uuid4().hex
@@ -264,7 +378,7 @@ class SeoCli:
                            jobId=job, requestId=state.get("claimKey", base))
             if not claimed["lease"]:
                 call("run_finish", sessionId=state["session"], runId=state["run"], requestId="skip-" + base)
-                apply_outcome(batch, "skipped", claimed.get("stopReason", "JOB_UNAVAILABLE"))
+                apply_outcome(batch, "skipped", claimed.get("stopReason", "JOB_UNAVAILABLE"), db)
                 return
             state["lease"] = claimed["lease"]
         product_status = call("job_status", jobId=job)
@@ -272,10 +386,14 @@ class SeoCli:
         state["productLabel"] = str(product_status.get("sourceIdentity") or job)[:200]
         ticket = secrets.token_urlsafe(32)
         state["ticketHash"] = hashlib.sha256(ticket.encode()).hexdigest()
+        deadline = state.setdefault("deadline", int(time.time()) + state.pop("secondsLeft", 45 * 60))
+        if deadline <= time.time():
+            raise GatewayError("CHECK_DELIVERY" if job_status in ("VALIDATING", "REVIEW_READY") else "CLI_TIMEOUT")
+        state["reason"] = ""
         batch.state, batch.status = state, "running"
         return {"type": "seo_cli_assignment", "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
                 "productLabel": state["productLabel"], "processed": state["cursor"], "total": len(state["jobIds"]),
-                "awaitDelivery": job_status in ("VALIDATING", "REVIEW_READY"),
+                "awaitDelivery": job_status in ("VALIDATING", "REVIEW_READY"), "secondsLeft": max(1, int(deadline - time.time())),
                 **{k: state[k] for k in ("runner", "model", "effort")}}
 
     @staticmethod
@@ -299,6 +417,24 @@ class SeoCli:
                 raise HTTPException(403)
             batch.state = {**batch.state, "blocker": code}
 
+    def turn_progress(self, batch_id, ticket, status, completed_turn=None):
+        with self.sessions.begin() as db:
+            batch = db.get(Batch, batch_id, with_for_update=True)
+            if not self.authorized(batch, ticket):
+                raise HTTPException(403)
+            state = batch.state
+            marker = [status.get("checkpoint"), status.get("repairCount", 0)]
+            turns = dict(state.get("turnProgress") or {})
+            if not turns:
+                turns = {"marker": marker, "stalled": 0}
+                batch.state = {**state, "turnProgress": turns}
+            if completed_turn and turns.get("lastTurn") != completed_turn:
+                stalled = turns["stalled"] + 1 if turns.get("lastTurn") and turns["marker"] == marker else 0
+                turns = {"marker": marker, "stalled": stalled, "lastTurn": completed_turn}
+                batch.state = {**state, "turnProgress": turns}
+            return {"delivered": False, "status": status["status"], "blocker": state.get("blocker"),
+                    "repairCount": status.get("repairCount", 0), "canContinue": turns["stalled"] < 2}
+
     def receive(self, agent, body):
         with self.sessions.begin() as db:
             batch = db.get(Batch, body.get("id"), with_for_update=True)
@@ -308,9 +444,11 @@ class SeoCli:
             try:
                 status = self.gateway.tool(token, "run_status", runId=state["run"])
                 if status["successful"] == 1:
-                    apply_outcome(batch, "delivered", "")
+                    apply_outcome(batch, "delivered", "", db)
                     return
                 reason = body.get("reason")
+                if reason == "CLI_TIMEOUT" and self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])["status"] in ("VALIDATING", "REVIEW_READY"):
+                    reason = "CHECK_DELIVERY"
                 if reason == "PRODUCT_FAILED":
                     status = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])["status"]
                     if status not in ("VALIDATING", "REVIEW_READY") and (state.get("blocker") or status == "NEEDS_CHANGES"):
@@ -319,10 +457,12 @@ class SeoCli:
                                           retryable=False, requestId="failed-" + state["lease"]["leaseId"])
                         self.gateway.tool(token, "run_finish", sessionId=state["session"], runId=state["run"],
                                           requestId="finish-" + state["lease"]["leaseId"])
-                        apply_outcome(batch, "failed", code)
+                        apply_outcome(batch, "failed", code, db)
                         return
                     reason = "CHECK_DELIVERY" if status in ("VALIDATING", "REVIEW_READY") else "CLI_NO_DRAFT"
                 apply_outcome(batch, "pause", reason if isinstance(reason, str) and (reason in REASONS or reason in ("CLI_AUTH", "CLI_QUOTA", "CLI_UNAVAILABLE",
-                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "AGENT_BUSY")) else "CHECK_DELIVERY")
+                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "CLI_NO_PROGRESS", "AGENT_BUSY")) else "CHECK_DELIVERY")
+                if batch.state["reason"] == "CHECK_DELIVERY":
+                    batch.state = {**batch.state, "recheckAfter": time.time() + 15}
             except GatewayError as error:
                 apply_outcome(batch, "pause", str(error))

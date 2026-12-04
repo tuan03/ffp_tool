@@ -45,7 +45,7 @@ from .coordinator_models import (
     UploadReceipt,
     CrawlTelemetryEvent,
 )
-from .cli_fleet import has_cli_assignment
+from .cli_fleet import cli_slot_count
 from .etsy_auth_store import EtsyAuthStore
 from .operator_authorization import OperatorAudit
 from .protocol import payload_checksum, settings_fingerprint, utc_iso, utc_now
@@ -2411,7 +2411,7 @@ class CoordinatorStore(CoordinatorObservability):
                     CrawlTask.status.in_(["leased", "running", "cancelling"]),
                 )
             ) or 0
-            reserved = int(reserve_cli_slot and has_cli_assignment(session, client_id))
+            reserved = cli_slot_count(session, client_id) if reserve_cli_slot else 0
             count = min(count, max(0, client.max_concurrent_inputs - int(active_count) - reserved))
             if count == 0:
                 return []

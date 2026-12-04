@@ -87,11 +87,15 @@ export async function handleSeoAgentHttp(req: IncomingMessage, res: ServerRespon
       const jobId = z.string().min(1).max(200).parse(url.searchParams.get("jobId"));
       send(res, 200, await repository.cliJobState(storeId, jobId)); return;
     }
-    if (url.pathname === "/api/seo-agent/cli-candidates" && req.method === "GET") {
+    if (["/api/seo-agent/cli-candidates", "/api/seo-agent/cli-availability"].includes(url.pathname) && req.method === "GET") {
       const mode = z.enum(["waiting","attention"]).parse(url.searchParams.get("mode"));
       const query = z.string().max(250).parse(url.searchParams.get("query") ?? "");
+      if (url.pathname.endsWith("/cli-availability")) {
+        send(res, 200, await repository.cliAvailability(storeId, mode, query)); return;
+      }
       const jobId = z.string().max(200).parse(url.searchParams.get("jobId") ?? "");
-      send(res, 200, { jobIds: await repository.cliCandidates(storeId, mode, query, jobId) }); return;
+      const quantity = z.coerce.number().int().positive().max(2147483647).optional().parse(url.searchParams.get("quantity") ?? undefined);
+      send(res, 200, { jobIds: await repository.cliCandidates(storeId, mode, query, jobId, quantity) }); return;
     }
     if (url.pathname === "/api/seo-agent/cli-retry" && req.method === "POST" && options.retryCliJob) {
       const input = z.object({ jobId: z.string().min(1).max(200), requestId: z.string().uuid() }).strict().parse(await readBody(req));
