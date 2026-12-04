@@ -761,6 +761,25 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     def list_jobs(limit: int = 100) -> list[dict[str, Any]]:
         return [attach_pipeline_health(snapshot, file=os.environ.get("FFP_PIPELINE_HEALTH_FILE")) for snapshot in store.list_jobs(limit)]
 
+    @app.get("/api/v1/crawl-jobs/history")
+    def job_history(storeId: str | None = None, offset: int = Query(0, ge=0),
+                    limit: int = Query(10, ge=1, le=50)) -> dict[str, Any]:
+        return store.job_history(store_id=storeId, offset=offset, limit=limit)
+
+    @app.get("/api/v1/crawl-jobs/monitor")
+    def crawl_monitor(storeId: str, platform: str = "amazon", jobId: str | None = None,
+                      known: str | None = None) -> dict[str, Any]:
+        monitor = store.crawl_monitor(store_id=storeId, platform=platform, job_id=jobId, known_revision=known)
+        monitor["jobs"] = [attach_pipeline_health(job, file=os.environ.get("FFP_PIPELINE_HEALTH_FILE")) for job in monitor["jobs"]]
+        return monitor
+
+    @app.get("/api/v1/crawl-jobs/{job_id}/inputs")
+    def get_job_inputs(job_id: str) -> list[str]:
+        inputs = store.job_inputs(job_id)
+        if inputs is None:
+            raise HTTPException(status_code=404, detail="Crawl job was not found.")
+        return inputs
+
     @app.get("/api/v1/crawl-jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, Any]:
         snapshot = store.get_job(job_id)

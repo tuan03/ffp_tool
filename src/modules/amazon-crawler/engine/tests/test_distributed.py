@@ -1890,6 +1890,42 @@ class CoordinatorStoreTests(unittest.TestCase):
         self.assertEqual(client["observability"]["workerHealth"]["effectiveConcurrency"], 4)
         self.assertNotIn("secret", client["observability"]["workerHealth"])
 
+    def test_monitor_and_history_do_not_rebuild_30_old_jobs_for_a_100_link_crawl(self) -> None:
+        from sqlalchemy import event
+        with self.sessions.begin() as session:
+            for index in range(30):
+                session.add(CrawlJob(id=f"old-{index:02}", status="completed",
+                                     settings={"storeId": "north" if index < 25 else "south"},
+                                     requested_inputs=0, accepted_inputs=0, rejected_inputs=0))
+        job = self.store.create_job({"storeId": "north", "sequentialBatch": True,
+                                     "urls": [f"B0{index:08}" for index in range(100)]})
+        queries = []
+        def record(conn, cursor, statement, params, context, many):
+            queries.append(statement.lower())
+        event.listen(self.engine, "before_cursor_execute", record)
+        try:
+            page = self.store.job_history(store_id="north", offset=0, limit=10)
+            self.assertEqual((page["total"], len(page["jobs"])), (26, 10))
+            self.assertEqual(page["jobs"][0]["id"], job["id"])
+            self.assertEqual(page["jobs"][0]["progress"]["total"], 100)
+            self.assertNotIn("inputs", page["jobs"][0])
+            self.assertLessEqual(len(queries), 8)
+            second = self.store.job_history(store_id="north", offset=10, limit=10)
+            self.assertFalse({row["id"] for row in page["jobs"]} & {row["id"] for row in second["jobs"]})
+            monitored = self.store.crawl_monitor(store_id="north", platform="amazon")
+            self.assertEqual(monitored["activeJobId"], job["id"])
+            self.assertEqual([row["id"] for row in monitored["jobs"]], [job["id"]])
+            self.assertFalse(monitored["jobs"][0]["progress"].get("items"))
+            idle = self.store.crawl_monitor(store_id="south", platform="amazon")
+            self.assertEqual(idle["activeJobId"], job["id"])
+            revision = idle["jobs"][0]["resultRevision"]
+            self.assertEqual(self.store.crawl_monitor(store_id="south", platform="amazon",
+                             known_revision=revision)["unchangedJobId"], idle["jobs"][0]["id"])
+            self.assertFalse(any("task_results" in sql or "raw_payload" in sql or
+                                 "normalized_payload" in sql or sql.startswith("update ") for sql in queries))
+        finally:
+            event.remove(self.engine, "before_cursor_execute", record)
+
     def _create_four_task_job(self) -> dict[str, object]:
         return self.store.create_job({
             "urls": ["B0FR4MSS2H", "B0HG4NRG98", "B0GVDXGVVB", "B0GQ33XWW7"],

@@ -2,6 +2,9 @@ import { useSyncExternalStore } from "react";
 
 import type {
   AmazonCrawlerHydratedJob,
+  AmazonCrawlerJobController,
+  AmazonCrawlerJobSnapshot,
+  AmazonCrawlerSeoQueueHandoffSummary,
   AmazonCrawlerOutput,
   AmazonCrawlerProduct,
   AmazonCrawlerProgress,
@@ -11,6 +14,7 @@ import type {
 } from "../types";
 import { DEFAULT_AMAZON_CRAWLER_SETTINGS } from "../types";
 import { firstProductMediaUrl, resolveSelectedProduct } from "./product-selection";
+import { watchCrawlerMonitor } from "./crawler-monitor";
 import { summarizeInputStops } from "./crawl-status";
 import { resolveCrawlerSeoHandoffSummary, resolveInlineCrawlerHandoff } from "./pipeline-status";
 import { notifyUser } from "../../../shared/utils";
@@ -273,6 +277,7 @@ export function toggleCrawlerBatchJsonOpen(): void {
 }
 
 export interface StartCrawlerJobOptions {
+  managedJobs?: AmazonCrawlerJobController;
   existingShopifyListingIds?: readonly string[];
   runAmazonCrawler: AmazonCrawlerRunner;
   urls: readonly string[];
@@ -283,7 +288,60 @@ export interface StartCrawlerJobOptions {
   onProducts?: (products: readonly AmazonCrawlerProduct[]) => void;
 }
 
+function notifyCrawlCompletion(jobId: string, status: AmazonCrawlerJobSnapshot["status"], storeId: string | undefined,
+  summary: AmazonCrawlerSeoQueueHandoffSummary, errorCount: number): void {
+  if (status === "cancelled") return;
+  const completion = resolveInlineCrawlerHandoff({
+    completedJobId: jobId, dismissedJobId: null, isBusy: false,
+    storeId: storeId || "capozen", resultStoreId: storeId || "capozen",
+    summary,
+  });
+  const stops = summarizeInputStops(sessionState.progress);
+  const hasWarnings = Boolean(stops.title) || completion?.tone !== "success" || errorCount > 0;
+  const batch = sessionState.progress?.batch;
+  const batchMessage = batch ? `Đã kiểm tra ${sessionState.progress?.completed}/${sessionState.progress?.total} link · ${batch.skippedShopify} link đã có Shopify · ${batch.skippedPipeline} link đang trong Queue/Review · ${batch.covered} link lấy qua link khác${batch.attention ? ` · ${batch.attention} link cần kiểm tra` : ""}. ` : "";
+  notifyUser({
+    title: stops.title ?? (summary.pending > 0 ? "⚡ Distributed Crawler: Đã nhận dữ liệu, đang bàn giao" : hasWarnings ? "⚡ Distributed Crawler: Phiên cào đã kết thúc" : summary.totalProducts > 0
+      ? "⚡ Distributed Crawler: Đã bàn giao SEO Queue" : "⚡ Distributed Crawler: Đã kiểm tra ASIN"),
+    message: `${batchMessage}${completion?.label ?? "Phiên cào đã kết thúc."}${errorCount > 0 ? ` · ${errorCount} lỗi crawl` : ""}`,
+    type: hasWarnings ? "warning" : "success",
+    sound: "chime",
+    url: "/amazon-crawler",
+    tag: `crawler-finished-${jobId}`,
+  });
+}
+
+function waitForManagedCrawl(jobs: AmazonCrawlerJobController, jobId: string, settings: AmazonCrawlerSettings,
+  signal: AbortSignal, onProgress: (progress: AmazonCrawlerProgress) => void): Promise<AmazonCrawlerJobSnapshot> {
+  return new Promise((resolve, reject) => {
+    let stop: (() => void) | undefined;
+    function cleanup(): void {
+      stop?.();
+      signal.removeEventListener("abort", abort);
+    }
+    function abort(): void {
+      cleanup();
+      reject(new DOMException("Crawl monitoring stopped.", "AbortError"));
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) { abort(); return; }
+    stop = watchCrawlerMonitor(jobs, { storeId: settings.storeId || "capozen", platform: settings.sourcePlatform ?? "amazon", jobId }, response => {
+      if (!response) return;
+      const job = response.jobs.find(row => row.jobId === jobId);
+      if (!job) {
+        reject(new Error("Phiên cào không còn trên coordinator."));
+      } else {
+        onProgress(job.progress);
+        if (["queued", "running", "waiting_captcha", "cancelling"].includes(job.status)) return;
+        resolve(job);
+      }
+      queueMicrotask(cleanup);
+    });
+  });
+}
+
 export async function startCrawlerJob({
+  managedJobs,
   existingShopifyListingIds,
   runAmazonCrawler,
   urls,
@@ -331,23 +389,46 @@ export async function startCrawlerJob({
   let didAlertCaptcha = false;
 
   try {
+    const onProgress = (nextProgress: AmazonCrawlerProgress): void => {
+      sessionState = { ...sessionState, progress: nextProgress };
+      if (nextProgress.phase === "captcha" && !didAlertCaptcha) {
+        didAlertCaptcha = true;
+        notifyUser({
+          title: "⚠️ Amazon Crawler: Cần giải CAPTCHA!",
+          message: "Amazon yêu cầu giải CAPTCHA để tiếp tục cào. Vui lòng mở crawler agent để giải.",
+          type: "warning",
+          sound: "alert",
+          url: "/amazon-crawler",
+          tag: "amazon-captcha",
+        });
+      }
+      notifyListeners();
+    };
+    const onJobCreated = (jobId: string): void => {
+      sessionState = { ...sessionState, activeJobId: jobId,
+        settings: { ...sessionState.settings, priceAddition: 0, discountPercent: 0 } };
+      persistSession(sessionState);
+      notifyListeners();
+    };
+    const input = { ...jobSettings, urls, existingShopifyAsins, existingShopifyListingIds, refreshFamilyAsins, batchSkippedInputs };
+    if (managedJobs?.submit) {
+      const jobId = await managedJobs.submit(input, controller.signal);
+      onJobCreated(jobId);
+      let finished: AmazonCrawlerJobSnapshot;
+      try {
+        finished = await waitForManagedCrawl(managedJobs, jobId, jobSettings, controller.signal, onProgress);
+      } catch (error) {
+        if (controller.signal.aborted && controller.signal.reason !== "coordinator-confirmed") await managedJobs.cancel(jobId);
+        throw error;
+      }
+      updateCrawlerSession({ lastJobId: jobId, activeJobId: null, isRunning: false,
+        progress: finished.progress, error: finished.error });
+      notifyCrawlCompletion(jobId, finished.status, jobSettings.storeId,
+        resolveCrawlerSeoHandoffSummary([], finished.seoQueueHandoff), finished.progress.errors ?? 0);
+      return null;
+    }
     const crawlerOutput = await runAmazonCrawler({
-      input: { ...jobSettings, urls, existingShopifyAsins, existingShopifyListingIds, refreshFamilyAsins, batchSkippedInputs },
-      onProgress: (nextProgress) => {
-        sessionState = { ...sessionState, progress: nextProgress };
-        if (nextProgress.phase === "captcha" && !didAlertCaptcha) {
-          didAlertCaptcha = true;
-          notifyUser({
-            title: "⚠️ Amazon Crawler: Cần giải CAPTCHA!",
-            message: "Amazon yêu cầu giải CAPTCHA để tiếp tục cào. Vui lòng mở crawler agent để giải.",
-            type: "warning",
-            sound: "alert",
-            url: "/amazon-crawler",
-            tag: "amazon-captcha",
-          });
-        }
-        notifyListeners();
-      },
+      input, onProgress, onJobCreated,
       onProducts: (products) => {
         const firstProduct = products[0] ?? null;
         const hasSelectedProduct = sessionState.selectedProductId
@@ -363,12 +444,6 @@ export async function startCrawlerJob({
             ? sessionState.selectedMediaUrl
             : firstProductMediaUrl(firstProduct),
         };
-        persistSession(sessionState);
-        notifyListeners();
-      },
-      onJobCreated: (jobId) => {
-        sessionState = { ...sessionState, activeJobId: jobId,
-          settings: { ...sessionState.settings, priceAddition: 0, discountPercent: 0 } };
         persistSession(sessionState);
         notifyListeners();
       },
@@ -392,27 +467,8 @@ export async function startCrawlerJob({
     persistSession(sessionState);
     notifyListeners();
 
-    if (crawlerOutput.status !== "cancelled") {
-      const summary = resolveCrawlerSeoHandoffSummary(crawlerOutput.products, crawlerOutput.seoQueueHandoff);
-      const completion = resolveInlineCrawlerHandoff({
-        completedJobId: crawlerOutput.jobId, dismissedJobId: null, isBusy: false,
-        storeId: crawlerOutput.settings.storeId || "capozen", resultStoreId: crawlerOutput.settings.storeId || "capozen",
-        summary,
-      });
-      const stops = summarizeInputStops(sessionState.progress);
-      const hasWarnings = Boolean(stops.title) || completion?.tone !== "success" || crawlerOutput.errors.length > 0;
-      const batch = sessionState.progress?.batch;
-      const batchMessage = batch ? `Đã kiểm tra ${sessionState.progress?.completed}/${sessionState.progress?.total} link · ${batch.skippedShopify} link đã có Shopify · ${batch.skippedPipeline} link đang trong Queue/Review · ${batch.covered} link lấy qua link khác${batch.attention ? ` · ${batch.attention} link cần kiểm tra` : ""}. ` : "";
-      notifyUser({
-        title: stops.title ?? (summary.pending > 0 ? "⚡ Distributed Crawler: Đã nhận dữ liệu, đang bàn giao" : hasWarnings ? "⚡ Distributed Crawler: Phiên cào đã kết thúc" : summary.totalProducts > 0
-          ? "⚡ Distributed Crawler: Đã bàn giao SEO Queue" : "⚡ Distributed Crawler: Đã kiểm tra ASIN"),
-        message: `${batchMessage}${completion?.label ?? "Phiên cào đã kết thúc."}${crawlerOutput.errors.length > 0 ? ` · ${crawlerOutput.errors.length} lỗi crawl` : ""}`,
-        type: hasWarnings ? "warning" : "success",
-        sound: "chime",
-        url: "/amazon-crawler",
-        tag: `crawler-finished-${crawlerOutput.jobId}`,
-      });
-    }
+    notifyCrawlCompletion(crawlerOutput.jobId, crawlerOutput.status, crawlerOutput.settings.storeId,
+      resolveCrawlerSeoHandoffSummary(crawlerOutput.products, crawlerOutput.seoQueueHandoff), crawlerOutput.errors.length);
 
     return crawlerOutput;
   } catch (caught: unknown) {
@@ -453,7 +509,7 @@ export async function startCrawlerJob({
   }
 }
 
-export function abortCrawlerJob(): void {
+export function abortCrawlerJob(serverConfirmed = false): void {
   if (activeController) {
     sessionState = {
       ...sessionState,
@@ -462,7 +518,7 @@ export function abortCrawlerJob(): void {
         : sessionState.progress,
     };
     notifyListeners();
-    activeController.abort();
+    activeController.abort(serverConfirmed ? "coordinator-confirmed" : undefined);
     activeController = null;
   }
 }

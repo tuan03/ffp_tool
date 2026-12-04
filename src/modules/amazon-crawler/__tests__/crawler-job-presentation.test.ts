@@ -64,6 +64,15 @@ test("durable queue handoff hides crawler pause and cancel controls", () => {
   assert.equal(presentation.canCancel, false);
 });
 
+test("already handed-over products do not hide stop while other inputs are still crawling", () => {
+  const presentation = resolveCrawlerJobPresentation(job({
+    progress: { phase: "product", completed: 18, total: 100, message: "Working" },
+    seoQueueHandoff: { totalProducts: 18, handedOver: 18, pending: 0, notHandedOver: 0 },
+  }));
+  assert.equal(presentation.canCancel, true);
+  assert.equal(presentation.canPause, true);
+});
+
 test("mixed handoff outcome is presented as partial", () => {
   const presentation = resolveCrawlerJobPresentation(job({
     status: "review_pending",

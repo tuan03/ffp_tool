@@ -78,6 +78,7 @@ import {
   useAmazonCrawlerSession,
 } from "./crawler-session";
 import { clearCrawlerCacheAndOutput } from "./cache-clear";
+import { refreshCrawlerMonitor, startVisiblePolling, watchCrawlerMonitor } from "./crawler-monitor";
 import { firstProductMediaUrl, resolveSelectedProduct } from "./product-selection";
 import {
   describeJobCancellation,
@@ -227,10 +228,6 @@ function isActiveCrawlJob(job: AmazonCrawlerJobSnapshot): boolean {
   return ["queued", "running", "waiting_captcha", "cancelling"].includes(job.status);
 }
 
-function isNotFoundError(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "status" in value && value.status === 404;
-}
-
 export function AmazonCrawlerPage({
   etsyClient = defaultEtsyClient,
   discoveryClient = defaultDiscoveryClient,
@@ -264,9 +261,9 @@ export function AmazonCrawlerPage({
     isAdvancedOpen,
     isRunning,
     activeJobId,
-    progress,
-    output,
-    liveProducts,
+    progress: sessionProgress,
+    output: sessionOutput,
+    liveProducts: sessionProducts,
     lastJobId,
     error,
     activeTab,
@@ -325,6 +322,17 @@ export function AmazonCrawlerPage({
   const [agentReleaseError, setAgentReleaseError] = useState<string | null>(null);
   const [isLoadingAgentRelease, setIsLoadingAgentRelease] = useState(true);
   const [jobs, setJobs] = useState<readonly AmazonCrawlerJobSnapshot[]>([]);
+  const [trackedJobId, setTrackedJobId] = useState<string | null>(null);
+  const [lastMonitorAt, setLastMonitorAt] = useState<number | null>(null);
+  const [globalActiveId, setGlobalActiveId] = useState<string | null>(null);
+  const [inspectedJobId, setInspectedJobId] = useState<string | null>(null);
+  const [historyRows, setHistoryRows] = useState<readonly AmazonCrawlerJobSnapshot[]>([]);
+  const [historyTotal, setHistoryTotal] = useState(0);
+  const [historyError, setHistoryError] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [historyClientId, setHistoryClientId] = useState<string | null>(null);
+  const [detailProgress, setDetailProgress] = useState<{ id: string; value: AmazonCrawlerProgress } | null>(null);
+  const loadedDetail = useRef<{ id: string; revision?: string } | null>(null);
   const [hasLoadedJobs, setHasLoadedJobs] = useState(false);
   const [isJobSnapshotStale, setIsJobSnapshotStale] = useState(false);
   const [lastJobRefreshAt, setLastJobRefreshAt] = useState<number | null>(null);
@@ -333,7 +341,7 @@ export function AmazonCrawlerPage({
   const [jobControlTone, setJobControlTone] = useState<JobControlTone>("info");
   const [controlledJobId, setControlledJobId] = useState<string | null>(null);
   const [controlledTaskId, setControlledTaskId] = useState<string | null>(null);
-  const taskStopRequest = useRef({ version: 0, inFlight: false });
+  const stoppingTask = useRef(false);
   const [finishedBeforeStop, setFinishedBeforeStop] = useState<{ jobId: string; asin: string } | null>(null);
   const [cancellationJobId, setCancellationJobId] = useState<string | null>(null);
   const [imageProfiles, setImageProfiles] = useState<ImageProcessingProfile[]>([]);
@@ -421,8 +429,16 @@ export function AmazonCrawlerPage({
     [urlText],
   );
   const inputAnalysis = useMemo(() => analyzeCrawlerInput(urlText, sourcePlatform), [urlText, sourcePlatform]);
+  const viewJobId = workspaceSection === "results" ? inspectedJobId ?? trackedJobId : trackedJobId;
+  const output = !amazonCrawlerJobs || sessionOutput?.jobId === viewJobId ? sessionOutput : null;
+  const liveProducts = sessionOutput && !output ? [] : sessionProducts;
   const resultProducts = output?.products ?? liveProducts;
-  const summaryJobId = activeJobId ?? (isRunning ? null : lastJobId);
+  const trackedJob = jobs.find(job => job.jobId === trackedJobId);
+  const detailJob = inspectedJobId ? jobs.find(job => job.jobId === inspectedJobId) : trackedJob;
+  const progress = workspaceSection === "results" && detailProgress && detailProgress.id === viewJobId
+    ? { ...(detailJob?.progress ?? detailProgress.value), items: detailProgress.value.items }
+    : sessionProgress;
+  const summaryJobId = activeJobId ?? (isRunning ? null : trackedJobId ?? lastJobId);
   const durableSeoHandoffSummary = summaryJobId
     ? jobs.find((job) => job.jobId === summaryJobId)?.seoQueueHandoff ?? (isRunning ? undefined : output?.seoQueueHandoff)
     : isRunning ? undefined : output?.seoQueueHandoff;
@@ -449,15 +465,16 @@ export function AmazonCrawlerPage({
   const clientPageCount = Math.max(1, Math.ceil(filteredClients.length / CLIENTS_PER_PAGE));
   const visibleClientPage = Math.min(clientPage, clientPageCount - 1);
   const visibleClients = filteredClients.slice(visibleClientPage * CLIENTS_PER_PAGE, (visibleClientPage + 1) * CLIENTS_PER_PAGE);
-  const historyJobs = isHistoryAllStores ? jobs : jobs.filter((job) =>
-    (job.settings?.storeId || "capozen").toLowerCase() === (settings.storeId || "capozen").toLowerCase());
-  const jobPageCount = Math.max(1, Math.ceil(historyJobs.length / JOBS_PER_PAGE));
+  const visibleJobs = historyRows.map(row => {
+    const live = jobs.find(job => job.jobId === row.jobId) ?? row;
+    return detailProgress?.id === row.jobId && detailProgress.value.items
+      ? { ...live, progress: { ...live.progress, items: detailProgress.value.items } } : live;
+  });
+  const jobPageCount = Math.max(1, Math.ceil(historyTotal / JOBS_PER_PAGE));
   const visibleJobPage = Math.min(jobPage, jobPageCount - 1);
-  const visibleJobs = isHistoryExpanded
-    ? historyJobs.slice(visibleJobPage * JOBS_PER_PAGE, (visibleJobPage + 1) * JOBS_PER_PAGE)
-    : historyJobs.slice(0, 5);
   const activeManagedJob = activeJobId ? jobs.find((job) => job.jobId === activeJobId) : undefined;
-  const coordinatorActiveJob = jobs.find(isActiveCrawlJob);
+  const coordinatorActiveJob = globalActiveId ?? undefined;
+  const isHistoryClientVisible = visibleClients.some(client => client.id === historyClientId);
   const storeJobs = jobs.filter(job => (job.settings.storeId || "capozen").toLowerCase() === (settings.storeId || "capozen").toLowerCase()
     && (job.settings.sourcePlatform ?? "amazon") === sourcePlatform && (!job.settings.channel || job.settings.channel === sourcePlatform));
   const storeActiveJob = storeJobs.find(job => job.jobId === activeJobId && isActiveCrawlJob(job)) ?? storeJobs.find(isActiveCrawlJob);
@@ -504,11 +521,10 @@ export function AmazonCrawlerPage({
         if (isMounted) setIsLoadingClients(false);
       }
     }
-    void refreshClients();
-    const intervalId = window.setInterval(() => void refreshClients(), 5_000);
+    const stop = startVisiblePolling(async () => { await refreshClients(); return 10_000; });
     return () => {
       isMounted = false;
-      window.clearInterval(intervalId);
+      stop();
     };
   }, [loadAmazonCrawlerClients, amazonCrawlerCommands, amazonCrawlerAdmissionGate]);
 
@@ -793,217 +809,125 @@ export function AmazonCrawlerPage({
   }, [loadAmazonCrawlerAgentRelease]);
 
   useEffect(() => {
-    if (workspaceSection !== "agents" || !amazonCrawlerCommands || clients.length === 0 || isClientSnapshotStale) return;
-    let isActive = true;
-    const refreshCommandHistory = async (): Promise<void> => {
-      const histories = await Promise.all(clients.map(async (client) => {
-        try {
-          return { clientId: client.id, history: await amazonCrawlerCommands.history(client.id), failed: false } as const;
-        } catch {
-          return { clientId: client.id, history: null, failed: true } as const;
-        }
-      }));
-      if (!isActive) return;
-      setCommandHistories((current) => {
-        const next = { ...current };
-        for (const entry of histories) if (entry.history) next[entry.clientId] = entry.history;
-        return next;
-      });
-      setCommandHistoryErrors((current) => {
-        const next = { ...current };
-        for (const entry of histories) {
-          if (entry.failed) next[entry.clientId] = true;
-          else delete next[entry.clientId];
-        }
-        return next;
-      });
-    };
-    void refreshCommandHistory();
-    const interval = window.setInterval(() => void refreshCommandHistory(), 3000);
-    return () => {
-      isActive = false;
-      window.clearInterval(interval);
-    };
-  }, [workspaceSection, amazonCrawlerCommands, clients, isClientSnapshotStale]);
-
-  // 1. Fetch recent jobs list from coordinator
-  useEffect(() => {
-    if (!loadAmazonCrawlerJob) return;
-    let isMounted = true;
-    void loadAmazonCrawlerJob.listRecentJobs(10).then((jobs) => {
-      if (isMounted) setRecentJobs(jobs);
-    }).catch(() => {
-      // ignore
-    });
-    return () => {
-      isMounted = false;
-    };
-  }, [loadAmazonCrawlerJob]);
-
-  // 2. Auto-hydrate on mount if currently no products (e.g. F5 or page reload)
-  useEffect(() => {
-    if (!loadAmazonCrawlerJob) return;
-    if (resultProducts.length > 0) return; // already restored from localStorage/session
-
-    let isMounted = true;
-    setIsHydratingJob(true);
-    setHydrateMessage("Đang kiểm tra và khôi phục phiên cào gần nhất từ Coordinator...");
-
-    void loadAmazonCrawlerJob.loadJob(lastJobId ?? undefined).then((hydrated) => {
-      if (!isMounted) return;
-      setIsHydratingJob(false);
-      if (hydrated) {
-        hydrateCrawlerSessionFromJob(hydrated);
-        setHydrateMessage(
-          hydrated.products.length > 0
-            ? `Đã khôi phục thành công ${hydrated.products.length} sản phẩm.`
-            : `Đã kết nối lại phiên cào ${hydrated.jobId.slice(0, 8)}.`,
-        );
-        setTimeout(() => setHydrateMessage(null), 3000);
-      } else {
-        setHydrateMessage(null);
-      }
-    }).catch(() => {
-      if (isMounted) {
-        setIsHydratingJob(false);
-        setHydrateMessage(null);
-      }
-    });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [loadAmazonCrawlerJob]);
-
-  // 3. Keep the selected job authoritative through review and Shopify sync.
-  // Session snapshots can otherwise retain pending SEO/image state after an F5.
-  useEffect(() => {
-    if (!loadAmazonCrawlerJob || !lastJobId) return;
-
-    let isMounted = true;
-    let intervalId: number | undefined;
-    const refreshSelectedJob = async (): Promise<void> => {
+    if (workspaceSection !== "agents" || !amazonCrawlerCommands || !historyClientId || !isHistoryClientVisible || isClientSnapshotStale) return;
+    return startVisiblePolling(async signal => {
       try {
-        const job = await loadAmazonCrawlerJob.loadJob(lastJobId);
-        if (!isMounted || !job) return;
-
-        hydrateCrawlerSessionFromJob(job);
-
-        if (["completed", "partial", "failed", "cancelled"].includes(job.status) && intervalId !== undefined) {
-          window.clearInterval(intervalId);
-          intervalId = undefined;
+        const history = await amazonCrawlerCommands.history(historyClientId);
+        if (!signal.aborted) {
+          setCommandHistories(current => ({ ...current, [historyClientId]: history }));
+          setCommandHistoryErrors(current => ({ ...current, [historyClientId]: false }));
         }
-      } catch {
-        // ignore polling error
+      } catch (error) {
+        if (!signal.aborted) setCommandHistoryErrors(current => ({ ...current, [historyClientId]: true }));
+        throw error;
       }
-    };
-    void refreshSelectedJob();
-    intervalId = window.setInterval(() => void refreshSelectedJob(), 2_000);
+      return 8_000;
+    });
+  }, [workspaceSection, amazonCrawlerCommands, historyClientId, isHistoryClientVisible, isClientSnapshotStale]);
 
-    return () => {
-      isMounted = false;
-      if (intervalId !== undefined) window.clearInterval(intervalId);
-    };
-  }, [loadAmazonCrawlerJob, lastJobId]);
-
-  async function handleSelectRecentJob(targetJobId: string): Promise<void> {
-    if (!loadAmazonCrawlerJob || !targetJobId) return;
-    setIsHydratingJob(true);
-    setHydrateMessage(`Đang tải dữ liệu phiên cào ${targetJobId.slice(0, 8)}...`);
-    try {
-      const job = await loadAmazonCrawlerJob.loadJob(targetJobId);
-      if (job) {
-        hydrateCrawlerSessionFromJob(job);
-        setHydrateMessage(`Đã nạp ${job.products.length} sản phẩm từ phiên cào.`);
-        setTimeout(() => setHydrateMessage(null), 3000);
-      }
-    } catch {
-      setHydrateMessage("Không thể tải phiên cào.");
-    } finally {
-      setIsHydratingJob(false);
-    }
-  }
-
+  const monitorStore = settings.storeId || "capozen";
+  const focusId = activeJobId ?? (workspaceSection === "results" ? inspectedJobId : null);
   useEffect(() => {
     if (!amazonCrawlerJobs) return;
-    const jobController = amazonCrawlerJobs;
-    let isMounted = true;
-    let requestNumber = 0;
-    let lastApplied = 0;
-    async function refreshJobs(): Promise<void> {
-      const revision = taskStopRequest.current.version;
-      if (taskStopRequest.current.inFlight) return;
-      const request = ++requestNumber;
-      const canApply = () => isMounted && revision === taskStopRequest.current.version && request > lastApplied;
-      try {
-        let nextJobs = await jobController.list(100);
-        if (activeJobId && !nextJobs.some((job) => job.jobId === activeJobId)) {
-          try {
-            const activeJob = await jobController.get(activeJobId);
-            nextJobs = [activeJob, ...nextJobs];
-          } catch (caught: unknown) {
-            if (!isNotFoundError(caught)) throw caught;
-            if (!canApply()) return;
-            resetCrawlerOutput();
-            updateCrawlerSession({ activeJobId: null, isRunning: false, error: null });
-            setJobControlTone("info");
-            setJobControlMessage("Job không còn trên coordinator; trạng thái chạy trên giao diện đã được đồng bộ lại.");
-          }
-        }
-        if (canApply()) {
-          lastApplied = request;
-          setJobs(nextJobs);
-          setIsJobSnapshotStale(false);
-          setLastJobRefreshAt(Date.now());
-          setHasLoadedJobs(true);
-        }
-      } catch (caught: unknown) {
-        if (canApply()) {
-          lastApplied = request;
-          setIsJobSnapshotStale(true);
-          setHasLoadedJobs(true);
-          setJobControlTone("error");
-          setJobControlMessage(caught instanceof Error ? caught.message : "Không tải được danh sách job.");
-        }
+    const query = { storeId: monitorStore, platform: sourcePlatform, jobId: focusId ?? undefined };
+    return watchCrawlerMonitor(amazonCrawlerJobs, query, (response) => {
+      if (stoppingTask.current) return;
+      setIsJobSnapshotStale(!response);
+      if (!response) return;
+      setLastMonitorAt(Date.now());
+      setGlobalActiveId(response.activeJobId);
+      setTrackedJobId(response.trackedJobId);
+      setJobs(response.jobs);
+      const current = getCrawlerSessionState();
+      if (!current.activeJobId || current.activeJobId !== focusId) return;
+      const job = response.jobs.find(row => row.jobId === current.activeJobId);
+      if (!job || !isActiveCrawlJob(job)) {
+        updateCrawlerSession({ activeJobId: null, lastJobId: job?.jobId ?? current.lastJobId,
+          isRunning: false, progress: job?.progress ?? null, error: job?.error ?? null });
       }
-    }
-    void refreshJobs();
-    const intervalId = window.setInterval(() => void refreshJobs(), 3_000);
-    return () => {
-      isMounted = false;
-      window.clearInterval(intervalId);
-    };
-  }, [activeJobId, amazonCrawlerJobs]);
+    });
+  }, [amazonCrawlerJobs, monitorStore, sourcePlatform, focusId]);
 
   useEffect(() => {
-    if (!activeJobId || !amazonCrawlerJobs) return;
-    const activeJob = jobs.find((job) => job.jobId === activeJobId);
-    if (!activeJob) return;
-    const isActive = ["queued", "running", "waiting_captcha", "cancelling"].includes(activeJob.status);
-    updateCrawlerSession(current => ({ progress: { ...activeJob.progress,
-      items: activeJob.progress.items ?? (current.progress?.batch ? current.progress.items : undefined),
-    }, isRunning: isActive }));
-    if (activeJob.status === "cancelling") {
-      return;
-    }
-    if (activeJob.status === "cancelled") {
-      updateCrawlerSession({ activeJobId: null, isRunning: false, error: null });
-      return;
-    }
-    if (isActive || !["completed", "partial", "review_pending"].includes(activeJob.status)) return;
-    void amazonCrawlerJobs.get(activeJobId).then((completedJob) => {
-      if (!completedJob.result) return;
-      updateCrawlerSession({
-        activeJobId: null,
-        output: completedJob.result,
-        liveProducts: [...completedJob.result.products],
-        isRunning: false,
-      });
-    }).catch((caught: unknown) => {
-      setJobControlTone("error");
-      setJobControlMessage(caught instanceof Error ? caught.message : "Không tải được kết quả job.");
+    if (workspaceSection !== "results" || !amazonCrawlerJobs) return;
+    setHasLoadedJobs(false);
+    setHistoryError(false);
+    setHistoryRows([]);
+    return startVisiblePolling(async signal => {
+      const limit = isHistoryExpanded ? JOBS_PER_PAGE : 5;
+      try {
+        const page = await amazonCrawlerJobs.history({ storeId: isHistoryAllStores ? undefined : monitorStore,
+          offset: jobPage * limit, limit, signal });
+        if (!signal.aborted) {
+          setHistoryTotal(page.total);
+          setHistoryRows(page.jobs);
+          setHasLoadedJobs(true);
+          setHistoryError(false);
+          setLastJobRefreshAt(Date.now());
+          if (jobPage > 0 && jobPage * limit >= page.total) setJobPage(Math.max(0, Math.ceil(page.total / limit) - 1));
+        }
+      } catch (error) {
+        if (!signal.aborted) { setHistoryError(true); setHasLoadedJobs(true); }
+        throw error;
+      }
+      return 30_000;
     });
-  }, [activeJobId, amazonCrawlerJobs, jobs]);
+  }, [workspaceSection, amazonCrawlerJobs, isHistoryAllStores, monitorStore, jobPage, isHistoryExpanded, historyVersion]);
+
+  // Only the open results pane needs product payloads. A revision arriving during a slow
+  // download is picked up after that download finishes, without overlapping requests.
+  const detailVersion = useRef<string | undefined>(undefined);
+  useEffect(() => { detailVersion.current = detailJob?.resultRevision; }, [detailJob?.resultRevision]);
+  const detailId = detailJob?.jobId;
+  useEffect(() => {
+    if (workspaceSection !== "results" || !loadAmazonCrawlerJob || !detailId) return;
+    return startVisiblePolling(async signal => {
+      const revision = detailVersion.current;
+      if (loadedDetail.current?.id === detailId && loadedDetail.current.revision === revision) return 2_000;
+      setIsHydratingJob(true);
+      setHydrateMessage("Đang tải kết quả phiên cào…");
+      try {
+        const hydrated = await loadAmazonCrawlerJob.loadJob(detailId, AbortSignal.any([signal, AbortSignal.timeout(60_000)]));
+        if (signal.aborted) return 2_000;
+        if (!hydrated) throw new Error("Không tải được kết quả phiên cào.");
+        loadedDetail.current = { id: detailId, revision };
+        updateCrawlerSession({ output: hydrated.output, liveProducts: [...hydrated.products] });
+        if (hydrated.progress) setDetailProgress({ id: detailId, value: hydrated.progress });
+        setHydrateMessage(null);
+      } catch (error) {
+        if (!signal.aborted) setHydrateMessage("Không tải được kết quả phiên cào. Đang thử lại.");
+        throw error;
+      } finally { if (!signal.aborted) setIsHydratingJob(false); }
+      return 2_000;
+    });
+  }, [workspaceSection, loadAmazonCrawlerJob, detailId]);
+
+  useEffect(() => {
+    if (workspaceSection !== "results" || amazonCrawlerJobs || !loadAmazonCrawlerJob) return;
+    const controller = new AbortController();
+    async function restore(): Promise<void> {
+      if (!loadAmazonCrawlerJob) return;
+      try {
+        const rows = await loadAmazonCrawlerJob.listRecentJobs(10);
+        if (controller.signal.aborted) return;
+        setRecentJobs(rows);
+        const current = getCrawlerSessionState();
+        if (current.isRunning || current.output || !rows.length) return;
+        const job = await loadAmazonCrawlerJob.loadJob(current.lastJobId ?? rows[0].id, controller.signal);
+        if (job && !controller.signal.aborted) hydrateCrawlerSessionFromJob(job);
+      } catch {
+        if (!controller.signal.aborted) setHydrateMessage("Không tải được lịch sử phiên cào.");
+      }
+    }
+    void restore();
+    return () => controller.abort();
+  }, [workspaceSection, amazonCrawlerJobs, loadAmazonCrawlerJob]);
+
+  async function handleSelectRecentJob(jobId: string): Promise<void> {
+    if (amazonCrawlerJobs) { setInspectedJobId(jobId); return; }
+    const hydrated = await loadAmazonCrawlerJob?.loadJob(jobId);
+    if (hydrated) hydrateCrawlerSessionFromJob(hydrated);
+  }
 
   useEffect(() => {
     if (!cancellationJobId) return;
@@ -1284,6 +1208,8 @@ export function AmazonCrawlerPage({
 
   function handleStoreChange(nextStore: string): void {
     setStoreConfig(null);
+    setInspectedJobId(null);
+    setJobPage(0);
     setAsinPreflightError(null);
     setAsinPreflightMatches([]);
     const nextStoreLower = nextStore.trim().toLowerCase();
@@ -1352,7 +1278,7 @@ export function AmazonCrawlerPage({
     if (preflightInFlight.current) return;
     preflightInFlight.current = true;
     setFinishedBeforeStop(null);
-    setDismissedHandoffJobId(lastJobId);
+    setDismissedHandoffJobId(trackedJobId ?? lastJobId);
     setHandoverError(null);
     setJobControlMessage(null);
     updateCrawlerSession({ error: null });
@@ -1446,8 +1372,10 @@ export function AmazonCrawlerPage({
       setSyncMessage(null);
       setCancellationJobId(null);
       setJobControlMessage(null);
+      setInspectedJobId(null);
+      loadedDetail.current = null;
       await startCrawlerJob({
-        runAmazonCrawler,
+        managedJobs: amazonCrawlerJobs, runAmazonCrawler,
         urls: allowedSources,
         settings: jobSettings,
         existingShopifyAsins,
@@ -1467,7 +1395,7 @@ export function AmazonCrawlerPage({
       try {
         const stopped = await amazonCrawlerJobs.cancel(activeJobId, { force: isForce });
         setJobs((current) => current.map((job) => job.jobId === stopped.jobId ? stopped : job));
-        abortCrawlerJob();
+        abortCrawlerJob(true);
         resetCrawlerOutput();
         updateCrawlerSession({ activeJobId: null, isRunning: false, error: null });
         setJobControlTone("info");
@@ -1481,6 +1409,7 @@ export function AmazonCrawlerPage({
         setJobControlTone("error");
         setJobControlMessage(caught instanceof Error ? caught.message : "Không gửi được yêu cầu dừng job.");
       } finally {
+        refreshCrawlerMonitor(amazonCrawlerJobs);
         setControlledJobId(null);
       }
       return;
@@ -1494,11 +1423,14 @@ export function AmazonCrawlerPage({
     try {
       await amazonCrawlerJobs.archive(jobId);
       setJobs((current) => current.filter((job) => job.jobId !== jobId));
+      setHistoryVersion(version => version + 1);
+      if (inspectedJobId === jobId) setInspectedJobId(null);
+      refreshCrawlerMonitor(amazonCrawlerJobs);
       if (cancellationJobId === jobId) setCancellationJobId(null);
       setJobControlTone("success");
       setJobControlMessage("Đã ẩn job khỏi Crawler. Pipeline SEO và xử lý ảnh vẫn được giữ nguyên.");
       if (activeJobId === jobId) {
-        abortCrawlerJob();
+        abortCrawlerJob(true);
         updateCrawlerSession({ activeJobId: null, isRunning: false });
       }
     } catch (caught: unknown) {
@@ -1569,7 +1501,7 @@ export function AmazonCrawlerPage({
     try {
       const stopped = await amazonCrawlerJobs.cancel(jobId, { force: isForce });
       setJobs((current) => current.map((job) => job.jobId === stopped.jobId ? stopped : job));
-      abortCrawlerJob();
+      abortCrawlerJob(true);
       resetCrawlerOutput();
       updateCrawlerSession({ activeJobId: null, isRunning: false, error: null });
       setJobControlTone("info");
@@ -1583,6 +1515,7 @@ export function AmazonCrawlerPage({
       setJobControlTone("error");
       setJobControlMessage(caught instanceof Error ? caught.message : "Không dừng được job.");
     } finally {
+      refreshCrawlerMonitor(amazonCrawlerJobs);
       setControlledJobId(null);
     }
   }
@@ -1607,13 +1540,14 @@ export function AmazonCrawlerPage({
       setJobControlTone("error");
       setJobControlMessage(caught instanceof Error ? caught.message : "Không thể cập nhật trạng thái tạm dừng job.");
     } finally {
+      refreshCrawlerMonitor(amazonCrawlerJobs);
       setControlledJobId(null);
     }
   }
 
   async function handleCancelTask(jobId: string, taskId: string, asin: string): Promise<void> {
-    if (!amazonCrawlerJobs || controlledJobId || isJobSnapshotStale || taskStopRequest.current.inFlight) return;
-    taskStopRequest.current = { version: taskStopRequest.current.version + 1, inFlight: true };
+    if (!amazonCrawlerJobs || controlledJobId || isJobSnapshotStale || stoppingTask.current) return;
+    stoppingTask.current = true;
     setControlledTaskId(taskId);
     setFinishedBeforeStop(null);
     setJobControlMessage(null);
@@ -1635,15 +1569,21 @@ export function AmazonCrawlerPage({
       setJobControlTone("error");
       setJobControlMessage(caught instanceof Error ? caught.message : `Chưa gửi được yêu cầu dừng ${asin}.`);
     } finally {
-      taskStopRequest.current.inFlight = false;
+      stoppingTask.current = false;
+      refreshCrawlerMonitor(amazonCrawlerJobs);
       setControlledTaskId(null);
     }
   }
 
   async function handleRunAgain(job: AmazonCrawlerJobSnapshot): Promise<void> {
     if (!amazonCrawlerJobs || controlledJobId || isCheckingAsins) return;
+    let inputs = job.inputs;
+    if (inputs.length === 0 && (urls.length === 0 || isEtsy || job.settings.sourcePlatform === "etsy")) {
+      try { inputs = await amazonCrawlerJobs.inputs(job.jobId); }
+      catch { setJobControlTone("error"); setJobControlMessage("Không tải được link của phiên đã chọn."); return; }
+    }
     if (isEtsy || job.settings.sourcePlatform === "etsy") {
-      updateCrawlerSession({ urlText: job.inputs.join("\n"), settings: { ...settings, sourcePlatform: job.settings.sourcePlatform ?? "amazon" } });
+      updateCrawlerSession({ urlText: inputs.join("\n"), settings: { ...settings, sourcePlatform: job.settings.sourcePlatform ?? "amazon" } });
       setWorkspaceSection("crawl");
       setJobControlMessage("Đã đưa link về ô cào. Kiểm tra cấu hình rồi bấm Bắt đầu cào để kiểm tra trùng lại.");
       return;
@@ -1653,7 +1593,7 @@ export function AmazonCrawlerPage({
       setJobControlMessage("Tải và lưu cấu hình store trước khi chạy lại.");
       return;
     }
-    const sources = urls.length > 0 ? [...urls] : [...job.inputs];
+    const sources = urls.length > 0 ? [...urls] : [...inputs];
     await checkBeforeCrawl(sources, settings.storeId || "capozen", async (
       allowedSources,
       existingShopifyAsins,
@@ -2006,7 +1946,11 @@ export function AmazonCrawlerPage({
                       {commandBusyClientId === client.id ? "Đang gửi…" : client.desiredExecutionState === "PAUSED" || client.desiredExecutionState === "DRAINED" ? "Tiếp tục nhận việc" : "Dừng nhận việc"}
                     </button>
                   </div>
-                  <details className="mt-3 space-y-2 rounded border border-slate-200 dark:border-slate-700 p-3">
+                  <details open={historyClientId === client.id}
+                    onToggle={event => {
+                      const open = event.currentTarget.open;
+                      setHistoryClientId(previous => open ? client.id : previous === client.id ? null : previous);
+                    }} className="mt-3 space-y-2 rounded border border-slate-200 dark:border-slate-700 p-3">
                     <summary className="cursor-pointer text-sm text-slate-600 dark:text-slate-400">Quản trị nâng cao</summary>
                     <label className="block text-xs text-slate-700 dark:text-slate-300" htmlFor={`pending-purge-tasks-${client.id}`}>
                       Purge assignment chưa chạy (nhập task ID, cách nhau bằng dấu phẩy hoặc dòng mới)
@@ -2156,8 +2100,8 @@ export function AmazonCrawlerPage({
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">Chọn phiên để xem kết quả. Ẩn khỏi Crawler không xóa SEO Queue hay xử lý ảnh.</p>
             </div>
             <div className="text-right text-xs text-slate-500 dark:text-slate-400">
-              <p>Tự cập nhật · tối đa 100 phiên gần nhất</p>
-              {lastJobRefreshAt !== null ? <p>{isJobSnapshotStale ? "Snapshot cũ; trạng thái hiện chưa xác minh" : "Cập nhật"} lúc {new Date(lastJobRefreshAt).toLocaleTimeString()}</p> : null}
+              <p>Tự cập nhật khi mở lịch sử</p>
+              {lastJobRefreshAt !== null ? <p>{historyError ? "Đang kết nối lại · Cập nhật lần cuối" : "Cập nhật"} lúc {new Date(lastJobRefreshAt).toLocaleTimeString()}</p> : null}
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2166,9 +2110,9 @@ export function AmazonCrawlerPage({
                 <option value="current">Store đang chọn</option><option value="all">Tất cả store</option>
               </select>
             </label>
-            {historyJobs.length > 5 ? <button type="button" onClick={() => { setIsHistoryExpanded((expanded) => !expanded); setJobPage(0); }} className="text-sm text-blue-700 dark:text-blue-300">{isHistoryExpanded ? "Thu gọn" : `Xem tất cả (${historyJobs.length})`}</button> : null}
+            {historyTotal > 5 ? <button type="button" onClick={() => { setIsHistoryExpanded((expanded) => !expanded); setJobPage(0); }} className="text-sm text-blue-700 dark:text-blue-300">{isHistoryExpanded ? "Thu gọn" : `Xem tất cả (${historyTotal})`}</button> : null}
           </div>
-          {historyJobs.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">{!hasLoadedJobs ? "Đang tải danh sách phiên cào…" : isJobSnapshotStale ? "Chưa thể xác minh danh sách phiên do lỗi kết nối." : "Chưa có phiên cào trong phạm vi đã chọn."}</p> : (
+          {visibleJobs.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">{!hasLoadedJobs ? "Đang tải danh sách phiên cào…" : historyError ? "Chưa tải được lịch sử. Đang thử lại." : "Chưa có phiên cào trong phạm vi đã chọn."}</p> : (
             <div className="grid gap-2">
               {visibleJobs.map((job) => {
                 const presentation = resolveCrawlerJobPresentation(job);
@@ -2181,7 +2125,7 @@ export function AmazonCrawlerPage({
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2" key={job.jobId}>
                     <div className="min-w-0">
-                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className="text-left text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60">{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.inputs.length} link</button>
+                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className="text-left text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60">{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.progress.total} link</button>
                       <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"><span className="font-mono" title={job.jobId}>#{job.jobId.slice(0, 8)}</span><button type="button" aria-label={`Sao chép ID phiên ${job.jobId}`} onClick={() => void handleCopyJobId(job.jobId)} className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100">Sao chép ID</button></div>
                       <p className={`text-sm ${presentation.tone === "success" ? "text-emerald-700 dark:text-emerald-300" : presentation.tone === "warning" ? "text-amber-700 dark:text-amber-300" : presentation.tone === "error" ? "text-rose-700 dark:text-rose-300" : presentation.tone === "active" ? "text-blue-700 dark:text-blue-300" : "text-slate-700 dark:text-slate-300"}`}>
                         {presentation.label}
@@ -2275,9 +2219,9 @@ export function AmazonCrawlerPage({
               })}
             </div>
           )}
-          {isHistoryExpanded && historyJobs.length > JOBS_PER_PAGE ? <div className="flex items-center justify-end gap-3 text-xs text-slate-600 dark:text-slate-400">
+          {isHistoryExpanded && historyTotal > JOBS_PER_PAGE ? <div className="flex items-center justify-end gap-3 text-xs text-slate-600 dark:text-slate-400">
             <button type="button" disabled={visibleJobPage === 0} onClick={() => setJobPage(visibleJobPage - 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Job trước</button>
-            <span>{visibleJobPage * JOBS_PER_PAGE + 1}–{Math.min((visibleJobPage + 1) * JOBS_PER_PAGE, historyJobs.length)} / {historyJobs.length}</span>
+            <span>{visibleJobPage * JOBS_PER_PAGE + 1}–{Math.min((visibleJobPage + 1) * JOBS_PER_PAGE, historyTotal)} / {historyTotal}</span>
             <button type="button" disabled={visibleJobPage + 1 >= jobPageCount} onClick={() => setJobPage(visibleJobPage + 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Job tiếp</button>
           </div> : null}
           {shouldShowStandaloneJobControlMessage(jobControlTone, jobControlMessage) ? (
@@ -2480,14 +2424,18 @@ export function AmazonCrawlerPage({
 
   const isStartDisabled = !hasSavedStoreConfig || urls.length === 0 || inputAnalysis.invalidEntries.length > 0 || isRunning || isCheckingAsins || isJobSnapshotStale
     || inputAnalysis.validCount > 200 || (isEtsy && !connectedClients.some(client => client.capabilities?.etsy))
-    || coordinatorActiveJob !== undefined || admissionGate?.state === "STOPPED"
+    || coordinatorActiveJob !== undefined || (amazonCrawlerJobs !== undefined && lastMonitorAt === null) || admissionGate?.state === "STOPPED"
     || (amazonCrawlerJobs !== undefined && (isClientSnapshotStale || isLoadingClients || connectedClients.length === 0));
+  const finishedTrackedJob = trackedJob && !isActiveCrawlJob(trackedJob)
+    && trackedJob.jobId !== dismissedHandoffJobId && (trackedJob.settings.storeId || "capozen").toLowerCase() === activeStoreId.toLowerCase()
+    && (trackedJob.settings.sourcePlatform ?? "amazon") === sourcePlatform ? trackedJob : undefined;
   const inlineHandoff = resolveInlineCrawlerHandoff({
-    completedJobId: output && output.status !== "cancelled" ? lastJobId : null,
+    completedJobId: finishedTrackedJob ? (finishedTrackedJob.status === "cancelled" ? null : finishedTrackedJob.jobId)
+      : output && output.status !== "cancelled" ? output.jobId : null,
     dismissedJobId: dismissedHandoffJobId,
     isBusy: isRunning || isCheckingAsins || activeJobId !== null,
     storeId: activeStoreId,
-    resultStoreId: output?.settings.storeId || "capozen",
+    resultStoreId: finishedTrackedJob?.settings.storeId || output?.settings.storeId || "capozen",
     summary: seoHandoffSummary,
   });
   const startBlockers = [
@@ -2507,13 +2455,13 @@ export function AmazonCrawlerPage({
   const recentStoreJob = storeJobs[0];
   const stoppedJob = !isCheckingAsins && !isRunning && recentStoreJob?.jobId !== dismissedHandoffJobId
     && recentStoreJob?.progress.taskControls?.some(task => task.state !== "running") ? recentStoreJob : undefined;
-  const statusJob = storeActiveJob ?? stoppedJob;
+  const statusJob = storeActiveJob ?? stoppedJob ?? finishedTrackedJob;
   const taskControls = statusJob && statusJob.status !== "cancelling" && statusJob.status !== "cancelled" ? statusJob.progress.taskControls ?? [] : [];
   const stoppedControls = taskControls.filter(task => task.state === "stopped");
   const stickyTaskControls = [...taskControls.filter(task => task.state !== "stopped"), ...stoppedControls.slice(-1)];
-  const isCurrentResult = output !== null && (output.settings.storeId || "capozen").toLowerCase() === activeStoreId.toLowerCase() && lastJobId !== dismissedHandoffJobId;
+  const isCurrentResult = output !== null && (!trackedJob || output.jobId === trackedJob.jobId) && (output.settings.storeId || "capozen").toLowerCase() === activeStoreId.toLowerCase() && lastJobId !== dismissedHandoffJobId;
   const statusErrors = [...new Set([
-    error, asinPreflightError, handoverError, jobControlTone === "error" && !isJobSnapshotStale ? jobControlMessage : null,
+    statusJob?.error, error, asinPreflightError, handoverError, jobControlTone === "error" && !isJobSnapshotStale ? jobControlMessage : null,
     ...(isCurrentResult ? (output?.errors ?? []).filter(crawlError => !(["PRODUCT_UNAVAILABLE", "NOT_FOUND", "CAPTCHA_SKIPPED"].includes(crawlError.code))).map(crawlError => `${crawlError.source}: ${crawlError.message}`) : []),
     ...(isCurrentResult || isRunning ? resultProducts : []).filter(product => crawlerSeoHandoffState(product.pipeline) === "not_handed_over")
       .map(product => `${product.asin}: ${product.pipeline?.seo.error || "Chưa bàn giao SEO Queue. Mở Phiên & kết quả để kiểm tra."}`),
@@ -2585,7 +2533,7 @@ export function AmazonCrawlerPage({
           </label>
           <DiscoveryPanel key={activeStoreId} store={activeStoreId} client={discoveryClient} />
         </div>}
-        onSectionChange={(section) => { setWorkspaceSection(section); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); }}
+        onSectionChange={(section) => { setWorkspaceSection(section); setHistoryClientId(null); setIsHydratingJob(false); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); }}
         summary={<>
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm shadow-xs">

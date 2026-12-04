@@ -534,6 +534,7 @@ export interface AmazonCrawlerSyncRetrier {
 
 export interface AmazonCrawlerJobSnapshot {
   jobId: string;
+  resultRevision?: string;
   status: AmazonCrawlerJobStatus;
   executionState: AmazonCrawlerJobExecutionState;
   progress: AmazonCrawlerProgress;
@@ -627,6 +628,10 @@ export interface AmazonCrawlerStoreVendorManager {
 }
 
 export interface AmazonCrawlerJobController {
+  submit?(input: AmazonCrawlerInput, signal?: AbortSignal): Promise<string>;
+  monitor(input: CrawlerMonitorQuery & { known?: string; signal?: AbortSignal }): Promise<CrawlerMonitorResponse>;
+  history(input: { storeId?: string; offset: number; limit: number; signal?: AbortSignal }): Promise<{ jobs: readonly AmazonCrawlerJobSnapshot[]; total: number }>;
+  inputs(jobId: string): Promise<readonly string[]>;
   storeCrawlSettings?: AmazonCrawlerStoreCrawlSettingsManager;
   storeVendors?: AmazonCrawlerStoreVendorManager;
   metrics?(jobId?: string): Promise<AmazonCrawlerMetrics>;
@@ -651,6 +656,19 @@ export interface AmazonCrawlerJobController {
   listDeadLetterTasks?(options?: { jobId?: string; errorCode?: string; limit?: number; offset?: number }): Promise<AmazonCrawlerDeadLetterPage>;
   listTaskAttempts?(taskId: string): Promise<readonly AmazonCrawlerTaskAttempt[]>;
   applyDeadLetterAction?(input: AmazonCrawlerDeadLetterActionInput): Promise<AmazonCrawlerDeadLetterActionResult>;
+}
+
+export interface CrawlerMonitorQuery {
+  storeId: string;
+  platform: "amazon" | "etsy";
+  jobId?: string;
+}
+
+export interface CrawlerMonitorResponse {
+  jobs: readonly AmazonCrawlerJobSnapshot[];
+  activeJobId: string | null;
+  trackedJobId: string | null;
+  unchangedJobId: string | null;
 }
 
 export interface AmazonCrawlerDeadLetterTask {
@@ -1067,7 +1085,7 @@ export interface AmazonCrawlerHydratedJob {
 }
 
 export interface AmazonCrawlerJobLoader {
-  loadJob(jobId?: string): Promise<AmazonCrawlerHydratedJob | null>;
+  loadJob(jobId?: string, signal?: AbortSignal): Promise<AmazonCrawlerHydratedJob | null>;
   listRecentJobs(limit?: number): Promise<AmazonCrawlerJobSummary[]>;
 }
 

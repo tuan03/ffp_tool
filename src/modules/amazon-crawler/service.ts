@@ -574,7 +574,8 @@ function readJobSnapshot(value: unknown): AmazonCrawlerJobSnapshot {
     executionState: core.executionState,
     progress: core.progress,
     result: null,
-    error: null,
+    error: typeof value.error === "string" ? value.error : null,
+    resultRevision: typeof value.resultRevision === "string" ? value.resultRevision : undefined,
     inputs: Array.isArray(value.inputs) ? value.inputs.filter((input): input is string => typeof input === "string") : [],
     settings: isRecord(value.settings)
       ? { ...DEFAULT_AMAZON_CRAWLER_SETTINGS, ...value.settings } as AmazonCrawlerJobSnapshot["settings"]
@@ -776,7 +777,7 @@ export function createAmazonCrawlerCommandController({
       await readJson(response);
     },
     async history(agentId) {
-      const response = await fetchImplementation(`${baseUrl}/api/v1/clients/${encodeURIComponent(agentId)}/commands?limit=20`);
+      const response = await fetchImplementation(`${baseUrl}/api/v1/clients/${encodeURIComponent(agentId)}/commands?limit=20`, { signal: AbortSignal.timeout(10_000) });
       const payload: unknown = await readJson(response);
       if (!isRecord(payload) || !Array.isArray(payload.commands)) {
         throw new AmazonCrawlerServiceError("Coordinator returned an invalid command history.", "INVALID_ENGINE_RESPONSE");
@@ -841,7 +842,7 @@ export function createAmazonCrawlerAdmissionGateController({
   const baseUrl = normalizeEngineUrl(engineUrl);
   return {
     async load() {
-      const response = await fetchImplementation(`${baseUrl}/api/v1/admission-gate`, { cache: "no-store" });
+      const response = await fetchImplementation(`${baseUrl}/api/v1/admission-gate`, { cache: "no-store", signal: AbortSignal.timeout(10_000) });
       return readAdmissionGate(await readJson(response));
     },
     async setState(state, reason) {
@@ -948,6 +949,39 @@ function wait(milliseconds: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+async function submitCrawlerJob(baseUrl: string, fetchImplementation: typeof fetch,
+  input: AmazonCrawlerInput, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw new DOMException("The crawler job was cancelled.", "AbortError");
+  const clientsResponse = await fetchImplementation(`${baseUrl}/api/v1/clients`, { signal }).catch((error: unknown) => {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new AmazonCrawlerServiceError("Không kết nối được coordinator. Hãy chạy npm run dev.", "COORDINATOR_OFFLINE");
+  });
+  const clients = readClients(await readJson(clientsResponse));
+  if (input.sourcePlatform === "etsy" && !clients.some(client => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status) && client.capabilities?.etsy)) {
+    throw new AmazonCrawlerServiceError("Chưa có Agent hỗ trợ Etsy đang kết nối. Cập nhật Agent rồi kết nối lại.", "NO_ETSY_AGENT_AVAILABLE");
+  }
+  if (!clients.some((client) => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status))) {
+    throw new AmazonCrawlerServiceError("Chưa có máy crawler nào đang online. Hãy mở FFP Amazon Crawler Agent.", "NO_CLIENT_AVAILABLE");
+  }
+  let createResponse: Response;
+  try {
+    createResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+  } catch (error: unknown) {
+    if (error instanceof DOMException && error.name === "AbortError") throw error;
+    throw new AmazonCrawlerServiceError(
+      "Không kết nối được coordinator. Hãy chạy npm run dev.",
+      "COORDINATOR_OFFLINE",
+    );
+  }
+
+  const created = readJobCreated(await readJson(createResponse));
+  return created.jobId;
+}
+
 export function createAmazonCrawlerRunner({
   engineUrl,
   fetchImplementation = fetch,
@@ -981,35 +1015,7 @@ export function createAmazonCrawlerRunner({
     signal?.addEventListener("abort", handleAbort, { once: true });
 
     try {
-      if (signal?.aborted) throw new DOMException("The crawler job was cancelled.", "AbortError");
-      const clientsResponse = await fetchImplementation(`${baseUrl}/api/v1/clients`, { signal }).catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "AbortError") throw error;
-        throw new AmazonCrawlerServiceError("Không kết nối được coordinator. Hãy chạy npm run dev.", "COORDINATOR_OFFLINE");
-      });
-      const clients = readClients(await readJson(clientsResponse));
-      if (input.sourcePlatform === "etsy" && !clients.some(client => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status) && client.capabilities?.etsy)) {
-        throw new AmazonCrawlerServiceError("Chưa có Agent hỗ trợ Etsy đang kết nối. Cập nhật Agent rồi kết nối lại.", "NO_ETSY_AGENT_AVAILABLE");
-      }
-      if (!clients.some((client) => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status))) {
-        throw new AmazonCrawlerServiceError("Chưa có máy crawler nào đang online. Hãy mở FFP Amazon Crawler Agent.", "NO_CLIENT_AVAILABLE");
-      }
-      let createResponse: Response;
-      try {
-        createResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(input),
-        });
-      } catch (error: unknown) {
-        if (error instanceof DOMException && error.name === "AbortError") throw error;
-        throw new AmazonCrawlerServiceError(
-          "Không kết nối được coordinator. Hãy chạy npm run dev.",
-          "COORDINATOR_OFFLINE",
-        );
-      }
-
-      const created = readJobCreated(await readJson(createResponse));
-      jobId = created.jobId;
+      jobId = await submitCrawlerJob(baseUrl, fetchImplementation, input, signal);
       onJobCreated?.(jobId);
 
       for (;;) {
@@ -1118,6 +1124,40 @@ export function createAmazonCrawlerJobController({
       const payload = await readJson(await fetchImplementation(`${jobUrl(jobId)}/traces/${encodeURIComponent(requestId)}${query}`, { signal: AbortSignal.timeout(10_000) }));
       try { return readCrawlerTrace(payload); }
       catch (cause: unknown) { throw new AmazonCrawlerServiceError("Coordinator returned an invalid crawler trace.", "INVALID_ENGINE_RESPONSE", undefined, { cause }); }
+    },
+    submit: (input, signal) => submitCrawlerJob(baseUrl, fetchImplementation, input, signal),
+    async monitor({ storeId, platform, jobId, known, signal }) {
+      const query = new URLSearchParams({ storeId, platform });
+      if (jobId) query.set("jobId", jobId);
+      if (known) query.set("known", known);
+      const payload = await readJson(await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/monitor?${query}`, {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000), cache: "no-store",
+      }));
+      if (!isRecord(payload) || !Array.isArray(payload.jobs)
+          || ![payload.activeJobId, payload.trackedJobId, payload.unchangedJobId].every(id => id === null || typeof id === "string")) {
+        throw new AmazonCrawlerServiceError("Invalid crawl monitor response.", "INVALID_ENGINE_RESPONSE");
+      }
+      return { jobs: payload.jobs.map(readJobSnapshot), activeJobId: typeof payload.activeJobId === "string" ? payload.activeJobId : null,
+        trackedJobId: typeof payload.trackedJobId === "string" ? payload.trackedJobId : null,
+        unchangedJobId: typeof payload.unchangedJobId === "string" ? payload.unchangedJobId : null };
+    },
+    async history({ storeId, limit, offset, signal }) {
+      const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+      if (storeId) query.set("storeId", storeId);
+      const payload = await readJson(await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/history?${query}`, {
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000), cache: "no-store",
+      }));
+      if (!isRecord(payload) || !Array.isArray(payload.jobs) || typeof payload.total !== "number") {
+        throw new AmazonCrawlerServiceError("Invalid crawl history response.", "INVALID_ENGINE_RESPONSE");
+      }
+      return { jobs: payload.jobs.map(readJobSnapshot), total: payload.total };
+    },
+    async inputs(jobId) {
+      const sources = await readJson(await fetchImplementation(`${jobUrl(jobId)}/inputs`));
+      if (!Array.isArray(sources) || !sources.every((source): source is string => typeof source === "string")) {
+        throw new AmazonCrawlerServiceError("Invalid crawl inputs.", "INVALID_ENGINE_RESPONSE");
+      }
+      return sources;
     },
     async list(limit = 50) {
       const payload = await readJson(await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs?limit=${Math.max(1, Math.min(500, limit))}`));
@@ -1335,7 +1375,7 @@ export function createAmazonCrawlerClientsLoader({
   const baseUrl = normalizeEngineUrl(engineUrl);
   return async () => {
     try {
-      const response = await fetchImplementation(`${baseUrl}/api/v1/clients`);
+      const response = await fetchImplementation(`${baseUrl}/api/v1/clients`, { signal: AbortSignal.timeout(10_000) });
       return readClients(await readJson(response));
     } catch (error: unknown) {
       if (error instanceof AmazonCrawlerServiceError) throw error;
@@ -1623,14 +1663,14 @@ export function createAmazonCrawlerJobLoader({
   const productStatusCache = new Map<string, Map<string, string>>();
   const settingsCache = new Map<string, AmazonCrawlerSettings>();
   return {
-    async loadJob(jobId?: string): Promise<AmazonCrawlerHydratedJob | null> {
+    async loadJob(jobId?: string, signal?: AbortSignal): Promise<AmazonCrawlerHydratedJob | null> {
       try {
         let targetJobId = jobId;
         let jobSnapshot: CoordinatorSnapshot | null = null;
         let jobSettings: AmazonCrawlerSettings | undefined = undefined;
 
         if (!targetJobId) {
-          const recentResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs?limit=5`);
+          const recentResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs?limit=5`, { signal });
           const recentJobs = await readJson(recentResponse);
           if (Array.isArray(recentJobs) && recentJobs.length > 0) {
             const candidate = recentJobs.find((j: unknown) => isRecord(j) && typeof j.id === "string") as Record<string, unknown> | undefined;
@@ -1645,7 +1685,7 @@ export function createAmazonCrawlerJobLoader({
 
         if (!targetJobId) return null;
 
-        const snapshotResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/summary`);
+        const snapshotResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/summary`, { signal });
         if (!snapshotResponse.ok) return null;
         const snapshotRaw = await readJson(snapshotResponse);
         if (!isRecord(snapshotRaw)) return null;
@@ -1664,7 +1704,7 @@ export function createAmazonCrawlerJobLoader({
           productStatusCache.clear();
           settingsCache.clear();
           const metadata = await readJson(await fetchImplementation(
-            `${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/metadata`,
+            `${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/metadata`, { signal },
           ));
           if (!isRecord(metadata) || !isRecord(metadata.settings)) {
             throw new AmazonCrawlerServiceError("Coordinator returned invalid job metadata.", "INVALID_ENGINE_RESPONSE");
@@ -1676,12 +1716,13 @@ export function createAmazonCrawlerJobLoader({
         let output: AmazonCrawlerOutput | null = null;
         if (jobSnapshot.status === "review_pending" || jobSnapshot.status === "completed" || jobSnapshot.status === "partial") {
           try {
-            const resultsResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/results`);
-            if (resultsResponse.ok) {
+            const resultsResponse = await fetchImplementation(`${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(targetJobId)}/results`, { signal });
+            if (resultsResponse.ok || signal) {
               output = await readJson(resultsResponse) as AmazonCrawlerOutput;
             }
-          } catch {
-            // ignore results failure
+          } catch (error) {
+            if (signal) throw error;
+            // Older standalone callers can still use the product pages.
           }
         }
 
@@ -1698,8 +1739,9 @@ export function createAmazonCrawlerJobLoader({
             productStatusCache.set(targetJobId, knownStatuses);
           }
           try {
-            await loadPagedJobProducts({ baseUrl, jobId: targetJobId, fetchImplementation, knownProducts, knownStatuses });
-          } catch {
+            await loadPagedJobProducts({ baseUrl, jobId: targetJobId, fetchImplementation, knownProducts, knownStatuses, signal });
+          } catch (error) {
+            if (signal) throw error;
             // Keep products already loaded if the coordinator is temporarily unavailable.
           }
           products = [...knownProducts.values()];

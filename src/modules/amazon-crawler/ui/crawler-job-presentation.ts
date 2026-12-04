@@ -55,7 +55,7 @@ export function resolveCrawlerJobPresentation(job: PresentableJob): CrawlerJobPr
     return { label: `Đã kiểm tra · bỏ qua ${handoff.skippedExistingShopify} sản phẩm đã có trên Shopify`,
       tone: "success", canPause: false, canCancel: false, hasReachedSeoQueue: false };
   }
-  if (handoff && handoff.totalProducts > 0 && handoff.pending === 0) {
+  if ((!isBackendActive || hasFinishedCrawling) && handoff && handoff.totalProducts > 0 && handoff.pending === 0) {
     if (handoff.handedOver === handoff.totalProducts) {
       return {
         label: `Đã bàn giao SEO Queue${countLabel(handoff.handedOver, handoff.totalProducts)}`,
@@ -71,6 +71,10 @@ export function resolveCrawlerJobPresentation(job: PresentableJob): CrawlerJobPr
     return { label: "Thất bại trước khi bàn giao", tone: "error", canPause: false, canCancel: false, hasReachedSeoQueue: false };
   }
   if (job.status === "review_pending" || job.status === "completed") {
+    if (handoff && handoff.pending > 0) {
+      return { label: `Đang bàn giao SEO Queue${countLabel(handoff.handedOver, handoff.totalProducts)}`,
+        tone: "active", canPause: false, canCancel: false, hasReachedSeoQueue: handoff.handedOver > 0 };
+    }
     return { label: "Đã bàn giao SEO Queue", tone: "success", canPause: false, canCancel: false, hasReachedSeoQueue: true };
   }
   if (job.status === "partial") {

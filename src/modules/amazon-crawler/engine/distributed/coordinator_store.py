@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from sqlalchemy import case, delete, func, inspect, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import selectinload
 
@@ -1350,54 +1351,46 @@ class CoordinatorStore(CoordinatorObservability):
 
     @staticmethod
     def _seo_queue_handoff_summary(session, job_id: str) -> dict[str, int]:
-        rows = session.execute(select(
-            CrawlProductItem.status,
-            CrawlProductItem.shopify_result,
-        ).where(CrawlProductItem.job_id == job_id)).all()
-        handed_over = 0
-        pending = 0
-        not_handed_over = 0
-        for status, raw_result in rows:
-            pipeline_result = raw_result if isinstance(raw_result, dict) else {}
-            if pipeline_result.get("skippedExistingShopify") or pipeline_result.get("skippedExistingPipeline"):
-                continue
-            external_seo = pipeline_result.get("externalSeo")
-            has_external_job = (
-                isinstance(external_seo, dict)
-                and isinstance(external_seo.get("jobId"), str)
-                and bool(external_seo["jobId"].strip())
-            )
-            if has_external_job or status in SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES:
-                handed_over += 1
-            elif status in {"failed", "cancelled"}:
-                not_handed_over += 1
-            else:
-                pending += 1
-        summary = {
-            "totalProducts": handed_over + pending + not_handed_over,
-            "handedOver": handed_over,
-            "pending": pending,
-            "notHandedOver": not_handed_over,
-        }
-        # Streamed uploads and the final result can report the same skipped
-        # product repeatedly (including new leases). Count stable identities.
-        skipped_sources = set(session.scalars(select(JobEvent.payload["sourceKey"].as_string()).where(
-            JobEvent.job_id == job_id, JobEvent.event_type == "product_skipped_existing_shopify",
-        )).all()) - {None, ""}
-        accepted_sources = set(session.scalars(select(CrawlProductItem.source_key).where(
-            CrawlProductItem.job_id == job_id,
-            func.coalesce(CrawlProductItem.shopify_result["skippedExistingShopify"].as_boolean(), False) == False,
-            func.coalesce(CrawlProductItem.shopify_result["skippedExistingPipeline"].as_boolean(), False) == False,
-        )).all())
-        skipped_count = len(skipped_sources - accepted_sources)
-        protected_sources = set(session.scalars(select(JobEvent.payload["sourceKey"].as_string()).where(
-            JobEvent.job_id == job_id, JobEvent.event_type == "product_skipped_existing_pipeline",
-        )).all()) - {None, ""} - accepted_sources - skipped_sources
-        if skipped_count or protected_sources:
-            summary.update({"skippedExistingShopify": skipped_count,
-                            "skippedExistingPipeline": len(protected_sources),
-                            "totalDetected": summary["totalProducts"] + skipped_count + len(protected_sources)})
-        return summary
+        return CoordinatorStore._page_handoffs(session, [job_id])[job_id]
+
+    @staticmethod
+    def _page_handoffs(session, job_ids: list[str]) -> dict[str, dict[str, int]]:
+        summaries = {key: {"totalProducts": 0, "handedOver": 0, "pending": 0, "notHandedOver": 0} for key in job_ids}
+        if not job_ids:
+            return summaries
+        result = CrawlProductItem.shopify_result
+        accepted = (
+            func.coalesce(result["skippedExistingShopify"].as_boolean(), False).is_(False),
+            func.coalesce(result["skippedExistingPipeline"].as_boolean(), False).is_(False),
+        )
+        external_id = result["externalSeo"]["jobId"]
+        is_text = (func.jsonb_typeof(external_id) == "string" if isinstance(session.get_bind().dialect, PGDialect)
+                   else func.json_type(result, "$.externalSeo.jobId") == "text")
+        has_external_job = is_text & (func.length(func.trim(external_id.as_string())) > 0)
+        handed = or_(CrawlProductItem.status.in_(SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES), has_external_job)
+        failed = CrawlProductItem.status.in_(("failed", "cancelled"))
+        for key, total, delivered, undelivered in session.execute(select(
+            CrawlProductItem.job_id, func.count(), func.count().filter(handed),
+            func.count().filter(failed, ~func.coalesce(handed, False)),
+        ).where(CrawlProductItem.job_id.in_(job_ids), *accepted).group_by(CrawlProductItem.job_id)):
+            summaries[key].update(totalProducts=total, handedOver=delivered, notHandedOver=undelivered,
+                                  pending=total - delivered - undelivered)
+
+        # A streamed result can repeat the same skip. An accepted item wins, then a Shopify skip.
+        source = JobEvent.payload["sourceKey"].as_string()
+        shopify_skip = "product_skipped_existing_shopify"
+        already_accepted = select(CrawlProductItem.id).where(
+            CrawlProductItem.job_id == JobEvent.job_id, CrawlProductItem.source_key == source, *accepted,
+        ).exists()
+        skips = select(JobEvent.job_id.label("job"), source.label("source"),
+                       func.max(case((JobEvent.event_type == shopify_skip, 1), else_=0)).label("shopify")).where(
+            JobEvent.job_id.in_(job_ids), JobEvent.event_type.in_((shopify_skip, "product_skipped_existing_pipeline")),
+            source != "", ~already_accepted,
+        ).group_by(JobEvent.job_id, source).subquery()
+        for key, skipped, shopify in session.execute(select(skips.c.job, func.count(), func.sum(skips.c.shopify)).group_by(skips.c.job)):
+            summaries[key].update(skippedExistingShopify=shopify, skippedExistingPipeline=skipped - shopify,
+                                  totalDetected=summaries[key]["totalProducts"] + skipped)
+        return summaries
 
     @staticmethod
     def _refresh_job(session, job_id: str) -> None:
@@ -5925,9 +5918,10 @@ class CoordinatorStore(CoordinatorObservability):
             message = f"Đã xử lý {completed}/{job.accepted_inputs} link."
         batch_progress = {}
         if (job.settings or {}).get("sequentialBatch"):
-            skip_counts = Counter(session.scalars(select(JobEvent.payload["reason"].as_string()).where(
+            skip_reason = JobEvent.payload["reason"].as_string()
+            skip_counts = Counter(dict(session.execute(select(skip_reason, func.count()).where(
                 JobEvent.job_id == job.id, JobEvent.event_type == "batch_input_skipped",
-            )))
+            ).group_by(skip_reason)).all()))
             batch_progress = {"batch": {
                 "skippedShopify": skip_counts["existing_shopify"],
                 "skippedPipeline": skip_counts["existing_pipeline"],
@@ -5987,6 +5981,94 @@ class CoordinatorStore(CoordinatorObservability):
             "startedAt": utc_iso(job.started_at) if job.started_at else None,
             "completedAt": utc_iso(job.completed_at) if job.completed_at else None,
         }
+
+    def job_history(self, *, store_id: str | None, offset: int, limit: int) -> dict[str, Any]:
+        store = func.coalesce(func.nullif(CrawlJob.settings["storeId"].as_string(), ""), "capozen")
+        filters = [CrawlJob.archived_at.is_(None)]
+        if store_id:
+            filters.append(func.lower(store) == store_id.strip().lower())
+        with self.sessions() as session:
+            total = session.scalar(select(func.count()).select_from(CrawlJob).where(*filters))
+            rows = session.execute(select(
+                CrawlJob.id, CrawlJob.status, CrawlJob.created_at, CrawlJob.accepted_inputs,
+                store.label("store"), CrawlJob.settings["sourcePlatform"].as_string().label("platform"),
+                CrawlJob.settings["channel"].as_string().label("channel"), CrawlJobControl.state,
+            ).outerjoin(CrawlJobControl, CrawlJob.id == CrawlJobControl.job_id).where(*filters)
+                .order_by(CrawlJob.created_at.desc(), CrawlJob.id.desc()).offset(offset).limit(limit)).all()
+            ids = [row.id for row in rows]
+            handoffs = self._page_handoffs(session, ids)
+            completed = dict(session.execute(select(CrawlTask.job_id, func.count()).where(
+                CrawlTask.job_id.in_(ids), CrawlTask.status.in_(TERMINAL_TASK_STATUSES),
+            ).group_by(CrawlTask.job_id)).all()) if ids else {}
+            return {"total": total, "jobs": [{
+                "id": row.id, "status": row.status, "createdAt": utc_iso(row.created_at),
+                "settings": {"storeId": row.store, "sourcePlatform": row.platform or "amazon", "channel": row.channel},
+                "executionState": row.state or "active", "seoQueueHandoff": handoffs[row.id],
+                "progress": {"completed": completed.get(row.id, 0), "total": row.accepted_inputs},
+            } for row in rows]}
+
+    def crawl_monitor(self, *, store_id: str, platform: str, job_id: str | None = None,
+                      known_revision: str | None = None) -> dict[str, Any]:
+        with self.sessions() as session:
+            active = session.scalar(select(CrawlJob).where(CrawlJob.status.in_(ACTIVE_JOB_STATUSES))
+                                    .order_by(CrawlJob.created_at).limit(1))
+            def matches(job):
+                return (str(job.settings.get("storeId") or "capozen").lower() == store_id.lower()
+                        and (job.settings.get("channel") or job.settings.get("sourcePlatform") or "amazon") == platform)
+            tracked = session.get(CrawlJob, job_id) if job_id else None
+            if tracked and tracked.archived_at:
+                tracked = None
+            if not job_id:
+                if active and matches(active):
+                    tracked = active
+                else:
+                    store = func.coalesce(func.nullif(CrawlJob.settings["storeId"].as_string(), ""), "capozen")
+                    channel = func.coalesce(CrawlJob.settings["channel"].as_string(),
+                                            CrawlJob.settings["sourcePlatform"].as_string(), "amazon")
+                    tracked = session.scalar(select(CrawlJob).where(CrawlJob.archived_at.is_(None),
+                        func.lower(store) == store_id.lower(), channel == platform)
+                        .order_by(CrawlJob.created_at.desc(), CrawlJob.id.desc()).limit(1))
+            jobs = []
+            unchanged = None
+            for job in dict.fromkeys([tracked, active if active and matches(active) else None]):
+                if job is None:
+                    continue
+                # Product/review writes and task outcomes emit durable events. Heartbeats and
+                # transient ASIN progress must not invalidate an unchanged product gallery.
+                event_id = session.scalar(select(func.max(JobEvent.id)).where(
+                    JobEvent.job_id == job.id, JobEvent.event_type != "task_progress"))
+                revision = f"{job.id}/{job.status}/{event_id or 0}"
+                if job is tracked and job.status not in ACTIVE_JOB_STATUSES and revision == known_revision:
+                    unchanged = job.id
+                    continue
+                snap = (self._job_snapshot(session, job, include_task_details=False) if job.status == "cancelling"
+                        else self._job_summary(session, job, include_batch_inputs=False))
+                snap["settings"] = {"storeId": job.settings.get("storeId") or "capozen",
+                                    "sourcePlatform": job.settings.get("sourcePlatform") or "amazon",
+                                    "channel": job.settings.get("channel")}
+                snap["resultRevision"] = revision
+                if snap.get("errors"):
+                    problem = session.scalar(select(CrawlTask.last_error).where(
+                        CrawlTask.job_id == job.id, CrawlTask.status.in_(("failed", "dead_letter", "dead_letter_deleted")),
+                        CrawlTask.last_error.is_not(None), func.coalesce(CrawlTask.last_error["errorCode"].as_string(), "").not_in(
+                            ("PRODUCT_UNAVAILABLE", "NOT_FOUND", "CAPTCHA_SKIPPED")),
+                    ).order_by(CrawlTask.ordinal.desc()).limit(1))
+                    if not isinstance(problem, dict):
+                        problem = session.scalar(select(CrawlProductItem.last_error).where(
+                            CrawlProductItem.job_id == job.id, CrawlProductItem.status.in_(("failed", "reconciliation_required"))
+                        ).limit(1))
+                    if isinstance(problem, dict):
+                        snap["error"] = redact(str(problem.get("message") or ""))[:300]
+                jobs.append(snap)
+            return {"jobs": jobs, "activeJobId": active.id if active else None,
+                    "trackedJobId": tracked.id if tracked else None, "unchangedJobId": unchanged}
+
+    def job_inputs(self, job_id: str) -> list[str] | None:
+        with self.sessions() as session:
+            if session.get(CrawlJob, job_id) is None:
+                return None
+            return list(session.scalars(select(CrawlTask.source).where(CrawlTask.job_id == job_id)
+                                        .order_by(CrawlTask.ordinal)))
 
     def list_jobs(self, limit: int = 100) -> list[dict[str, Any]]:
         with self.sessions.begin() as session:
