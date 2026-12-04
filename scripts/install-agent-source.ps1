@@ -229,6 +229,7 @@ $agentShortcutTargets = @(
 foreach ($shortcutPath in $agentShortcutTargets) {
     $shortcut = $shortcutShell.CreateShortcut($shortcutPath)
     $shortcut.TargetPath = $VenvPythonWindow
+    $shortcut.IconLocation = (Join-Path $AgentRoot "public\favicon.ico") + ",0"
     $shortcut.Arguments = 'scripts\amazon-crawler-agent.py --project-root .'
     $shortcut.WorkingDirectory = $AgentRoot
     $shortcut.Description = "Khoi dong FFP Crawler Agent"

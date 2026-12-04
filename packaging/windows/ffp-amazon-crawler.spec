@@ -7,12 +7,18 @@ from pathlib import Path
 repository_root = Path(SPECPATH).parents[1]
 amazon_root = repository_root / "src" / "modules" / "amazon-crawler"
 browser_root = Path(os.environ["PLAYWRIGHT_BROWSERS_PATH"])
+brand_assets = repository_root / "public"
 
 analysis = Analysis(
     [str(repository_root / "scripts" / "amazon-crawler-agent.py")],
     pathex=[str(amazon_root)],
     binaries=[],
-    datas=[(str(browser_root), "ms-playwright"), (str(repository_root / "tools/seo-agent-pack/skill/SKILL.md"), ".")],
+    datas=[
+        (str(browser_root), "ms-playwright"),
+        (str(repository_root / "tools/seo-agent-pack/skill/SKILL.md"), "."),
+        (str(brand_assets / "ffp-logo.png"), "public"),
+        (str(brand_assets / "favicon.ico"), "public"),
+    ],
     hiddenimports=["engine.distributed.client_main", "engine.distributed.client_dashboard_window", "tkinter", "pystray._win32"],
     hookspath=[],
     hooksconfig={},
@@ -29,6 +35,7 @@ executable = EXE(
     [],
     exclude_binaries=True,
     name="FFPAmazonCrawlerAgent",
+    icon=str(brand_assets / "favicon.ico"),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

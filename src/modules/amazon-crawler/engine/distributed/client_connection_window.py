@@ -9,6 +9,9 @@ from tkinter import filedialog, ttk
 from collections.abc import Callable, Mapping
 from queue import Empty, Queue
 
+from PIL import ImageTk
+
+from .client_branding import load_agent_logo, set_agent_window_icon
 from .client_setup import build_setup_payload
 from .instance_lock import AgentAlreadyRunningError
 
@@ -36,6 +39,7 @@ class AgentConnectionWindow:
         self._results: Queue[tuple[dict[str, object] | None, str]] = Queue()
         self._busy = False
         self.root = tk.Tk()
+        set_agent_window_icon(self.root)
         self.root.title("FFP Agent — Kết nối")
         self.root.geometry("590x550")
         self.root.minsize(540, 510)
@@ -48,7 +52,11 @@ class AgentConnectionWindow:
         shell = ttk.Frame(self.root, padding=24)
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
-        ttk.Label(shell, text="FFP Agent", style="SetupTitle.TLabel", font=("Segoe UI", 20, "bold")).grid(row=0, column=0, sticky="w")
+        heading = ttk.Frame(shell)
+        heading.grid(row=0, column=0, sticky="w")
+        self._logo = ImageTk.PhotoImage(load_agent_logo(round(36 * self.root.winfo_fpixels("1i") / 96)), master=self.root)
+        ttk.Label(heading, image=self._logo).pack(side="left", padx=(0, 10))
+        ttk.Label(heading, text="FFP Agent", style="SetupTitle.TLabel").pack(side="left")
         ttk.Label(shell, text="Kết nối máy này với server để nhận công việc.").grid(row=1, column=0, sticky="w", pady=(4, 16))
         configured_url = str(original.get("serverUrl") or "")
         self.server = tk.StringVar(value="" if configured_url == "https://crawler.example.com" else configured_url)

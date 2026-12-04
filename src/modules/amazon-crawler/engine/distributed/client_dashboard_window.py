@@ -6,8 +6,10 @@ import tkinter as tk
 import os
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-from tkinter import messagebox, ttk
+from tkinter import font as tkfont, messagebox, ttk
+from urllib.parse import urlsplit
 
+from .client_dashboard_style import AMBER, BLUE, GREEN, LINE, MUTED, PAGE, RED, DashboardStyle
 from .client_storage_pressure import storage_warning_text
 
 STATE_LABELS = {
@@ -76,6 +78,28 @@ def browser_mode_text(snapshot: Mapping[str, object]) -> str:
     return "Chưa xác định"
 
 
+def _operating_status(snapshot: Mapping[str, object]) -> tuple[str, str]:
+    if snapshot.get("agentStopped"):
+        return "Agent đã dừng", "Error"
+    if snapshot.get("connection") == "NEED_REAUTH":
+        return "Cần xác thực lại", "Error"
+    if not snapshot.get("isConnected"):
+        return "Đang kết nối lại", "Wait"
+    if _mapping(snapshot.get("storage")).get("blocked"):
+        return "Tạm ngưng do lưu trữ", "Wait"
+    if snapshot.get("isPaused"):
+        return ("Đang trả việc" if snapshot.get("releasingTasks") else "Đã tạm ngưng"), "Wait"
+    if snapshot.get("appliedExecutionState") in {"DRAINING", "DRAINED"}:
+        return "Tạm ngưng nhận việc", "Wait"
+    if snapshot.get("waitingCaptcha"):
+        return "Chờ giải CAPTCHA", "Wait"
+    if snapshot.get("activeTasks"):
+        return "Đang làm việc", "Busy"
+    if snapshot.get("availableSlots") == 0:
+        return "Đang chờ slot", "Wait"
+    return "Sẵn sàng nhận việc", "Ready"
+
+
 class AgentDashboardWindow:
     def __init__(self, snapshot: Callable[[], Mapping[str, object]], action: Callable[[str], None], *, start_minimized: bool = False) -> None:
         self._snapshot = snapshot
@@ -94,45 +118,23 @@ class AgentDashboardWindow:
                 user32.SetProcessDPIAware()
         self.root = tk.Tk()
         self.root.withdraw()
-        self.root.title("FFP Agent — Công việc và trạng thái")
-        self.root.geometry("1000x700")
-        self.root.minsize(860, 650)
+        scale = self.root.winfo_fpixels("1i") / 96
+        self.root.geometry(f"{min(round(960 * scale), self.root.winfo_screenwidth() - 40)}x"
+                           f"{min(round(610 * scale), self.root.winfo_screenheight() - 100)}")
+        self.root.minsize(780, 540)
         self.root.protocol("WM_DELETE_WINDOW", self.root.withdraw)
         self.root.bind("<Escape>", lambda _event: self.root.withdraw())
-        self.root.option_add("*Font", "{Segoe UI} 10")
-        style = ttk.Style(self.root)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Treeview", rowheight=28)
-        style.configure("Title.TLabel", font=("Segoe UI", 15, "bold"))
-        style.configure("Warning.TLabel", foreground="#9a3412")
-        style.configure("Metric.TLabel", font=("Segoe UI", 11, "bold"), foreground="#0e7490")
-
-        shell = ttk.Frame(self.root, padding=16)
+        self.appearance = DashboardStyle(self.root)
+        shell = ttk.Frame(self.root, style="Page.TFrame", padding=(22, 16, 22, 8))
         shell.pack(fill="both", expand=True)
         shell.columnconfigure(0, weight=1)
         shell.rowconfigure(4, weight=1)
-        self.title = ttk.Label(shell, text="FFP Agent", style="Title.TLabel", font=("Segoe UI", 15, "bold"))
-        self.title.grid(row=0, column=0, sticky="w")
-        self.connection = ttk.Label(shell, text="Đang khởi động…")
-        self.connection.grid(row=1, column=0, sticky="w", pady=(5, 3))
-        metrics = ttk.Frame(shell)
-        metrics.grid(row=2, column=0, sticky="ew", pady=(8, 12))
-        self.metrics = []
-        for column, caption in enumerate(("Công việc", "Chờ gửi", "Cách ly")):
-            metrics.columnconfigure(column, weight=1)
-            panel = ttk.LabelFrame(metrics, text=caption, padding=(12, 8))
-            panel.grid(row=0, column=column, sticky="ew", padx=(0, 8 if column < 2 else 0))
-            label = ttk.Label(panel, text="", style="Metric.TLabel", font=("Segoe UI", 11, "bold"))
-            label.pack(anchor="w")
-            self.metrics.append(label)
-        self.counters = self.metrics[0]
-        self.warning = ttk.Label(shell, style="Warning.TLabel", wraplength=1000)
-        self.warning.grid(row=3, column=0, sticky="w", pady=(0, 8))
-
-        self.notebook = ttk.Notebook(shell)
-        self.notebook.grid(row=4, column=0, sticky="nsew")
-        work = ttk.Frame(self.notebook, padding=10)
+        self._build_overview(shell)
+        workspace = ttk.Frame(shell, style="Card.TFrame", padding=(3, 3, 3, 4))
+        workspace.grid(row=4, column=0, sticky="nsew")
+        self.notebook = ttk.Notebook(workspace, style="Desk.TNotebook")
+        self.notebook.pack(fill="both", expand=True)
+        work = ttk.Frame(self.notebook)
         history = ttk.Frame(self.notebook, padding=10)
         info = ttk.Frame(self.notebook, padding=10)
         self.notebook.add(work, text="Công việc")
@@ -140,7 +142,7 @@ class AgentDashboardWindow:
         self.notebook.add(info, text="Cài đặt")
         history.columnconfigure(0, weight=1)
         history.rowconfigure(0, weight=1)
-        self.history_notebook = ttk.Notebook(history)
+        self.history_notebook = ttk.Notebook(history, style="Desk.TNotebook")
         self.history_notebook.grid(row=0, column=0, sticky="nsew")
         task_history = ttk.Frame(self.history_notebook, padding=8)
         activity_history = ttk.Frame(self.history_notebook, padding=8)
@@ -151,10 +153,21 @@ class AgentDashboardWindow:
             history_panel.rowconfigure(1, weight=1)
         info.columnconfigure(0, weight=1)
         info.rowconfigure(0, weight=1)
-        self.empty = ttk.Label(work, text="Chưa có công việc. Agent sẽ tự nhận việc khi server phân công.")
-        self.empty.pack(anchor="w", pady=(0, 8))
-        columns = ("Loại", "Store", "ASIN / Tác vụ", "Trạng thái", "Bước", "Tiến độ", "Thời gian", "Gửi kết quả")
+        columns = ("Loại tác vụ", "Store", "ASIN / Tác vụ", "Trạng thái", "Bước", "Tiến độ", "Thời gian")
         self.work_tree = self._tree(work, columns, height=9)
+        self.empty = ttk.Frame(self.work_tree)
+        center = ttk.Frame(self.empty)
+        center.place(relx=0.5, rely=0.5, anchor="center")
+        self.empty_icon = ttk.Label(center, image=self.appearance.inbox)
+        self.empty_icon.grid(row=0, column=0, pady=(0, 6))
+        self.empty_title = ttk.Label(center, font=("Segoe UI", 11, "bold"))
+        self.empty_title.grid(row=1, column=0)
+        self.empty_hint = ttk.Label(center, style="Small.TLabel")
+        self.empty_hint.grid(row=2, column=0, pady=(3, 8))
+        self.empty_status = ttk.Label(center, style="Small.TLabel")
+        self.empty_status.grid(row=3, column=0)
+        self.empty.bind("<Configure>", self._fit_empty)
+        self._heading_height = tkfont.Font(root=self.root, font=("Segoe UI", 9, "bold")).metrics("linespace") + 16
 
         filters = ttk.Frame(task_history)
         filters.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -188,15 +201,18 @@ class AgentDashboardWindow:
         ttk.Button(copy_buttons, text="Sao chép Task ID", command=lambda: self._copy_selected("taskId")).pack(side="left")
         ttk.Button(copy_buttons, text="Sao chép Job ID", command=lambda: self._copy_selected("jobId")).pack(side="left", padx=6)
         for tree in (self.work_tree, self.history_tree):
-            tree.bind("<<TreeviewSelect>>", lambda _event, selected_tree=tree: self._select(selected_tree))
+            tree.bind("<<TreeviewSelect>>", lambda _event: self._render_details())
+        for notebook in (self.notebook, self.history_notebook):
+            notebook.bind("<<NotebookTabChanged>>", lambda _event: self._render_details())
 
-        controls = ttk.Frame(shell)
-        controls.grid(row=6, column=0, sticky="ew", pady=(4, 0))
-        self.pause_button = ttk.Button(controls, text="Tạm ngưng nhận việc", command=lambda: self._action("pause"))
+        controls = ttk.Frame(shell, style="Page.TFrame")
+        controls.grid(row=6, column=0, sticky="ew", pady=(12, 0))
+        self.pause_button = ttk.Button(controls, style="Primary.TButton", compound="left", command=lambda: self._action("pause"))
         self.pause_button.pack(side="left")
-        ttk.Button(controls, text="Ngắt kết nối / Cài đặt", command=lambda: self._action("reconfigure")).pack(side="left", padx=8)
-        more = ttk.Menubutton(controls, text="Thao tác khác ▾")
-        menu = tk.Menu(more, tearoff=False)
+        ttk.Button(controls, text="Ngắt kết nối", style="Action.TButton",
+                   command=lambda: self._action("reconfigure")).pack(side="left", padx=8)
+        more = ttk.Menubutton(controls, text="Thao tác khác", style="Action.TMenubutton")
+        menu = tk.Menu(more, tearoff=False, font=("Segoe UI", 10))
         menu.add_command(label="Mở thư mục dữ liệu", command=lambda: self._action("folder"))
         menu.add_command(label="Kiểm tra cập nhật", command=lambda: self._action("check_update"))
         menu.add_command(label="Cập nhật và khởi động lại", command=lambda: self._action("update"))
@@ -204,12 +220,71 @@ class AgentDashboardWindow:
         menu.add_command(label="Dừng và loại bỏ việc local…", command=self.confirm_stop)
         more.configure(menu=menu)
         more.pack(side="left")
-        ttk.Button(controls, text="Thoát agent", command=lambda: self._action("exit")).pack(side="right")
-        ttk.Label(shell, text="Đóng bằng X để tiếp tục chạy trong khay hệ thống.").grid(row=7, column=0, sticky="w", pady=(8, 0))
+        ttk.Button(controls, text="Thoát agent", style="Exit.TButton", command=lambda: self._action("exit")).pack(side="right")
+        ttk.Label(shell, style="Subtitle.TLabel", text="Đóng cửa sổ để tiếp tục chạy trong khay hệ thống.").grid(
+            row=7, column=0, sticky="w", pady=(4, 0))
         self.root.bind("<Configure>", self._resize)
         self.render(snapshot())
         if not start_minimized:
             self.show()
+
+    def _build_overview(self, shell: ttk.Frame) -> None:
+        header = ttk.Frame(shell, style="Page.TFrame")
+        header.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        header.columnconfigure(1, weight=1)
+        ttk.Label(header, image=self.appearance.logo, background=PAGE).grid(row=0, column=0, rowspan=2, padx=(0, 12))
+        ttk.Label(header, text="FFP Agent", style="Title.TLabel").grid(row=0, column=1, sticky="sw")
+        self.subtitle = ttk.Label(header, style="Subtitle.TLabel")
+        self.subtitle.grid(row=1, column=1, sticky="nw")
+        self.status_badge = ttk.Label(header)
+        self.status_badge.grid(row=0, column=2, rowspan=2, sticky="e")
+
+        strip = ttk.Frame(shell, style="Card.TFrame", padding=(14, 10))
+        strip.grid(row=1, column=0, sticky="ew")
+        self.connection_dot = ttk.Label(strip, text="●", style="Small.TLabel")
+        self.connection_dot.pack(side="left", padx=(0, 5))
+        self.connection = ttk.Label(strip, style="Small.TLabel")
+        self.connection.pack(side="left")
+        tk.Frame(strip, width=1, background=LINE).pack(side="left", fill="y", padx=14)
+        self.address = ttk.Label(strip, style="Small.TLabel")
+        self.address.pack(side="left")
+        tk.Frame(strip, width=1, background=LINE).pack(side="left", fill="y", padx=14)
+        ttk.Label(strip, text="Trình duyệt Amazon", style="Small.TLabel").pack(side="left")
+        self.browser_mode = ttk.Label(strip, font=("Segoe UI", 9, "bold"))
+        self.browser_mode.pack(side="left", padx=8)
+        self.server_scope = ttk.Label(strip, style="Small.TLabel")
+        self.server_scope.pack(side="right")
+
+        cards = ttk.Frame(shell, style="Page.TFrame")
+        cards.grid(row=2, column=0, sticky="ew", pady=(12, 16))
+        self.metric_values = []
+        for column, (caption, detail, color) in enumerate((
+            ("Đang chạy", "", BLUE), ("Đang chờ", "Tác vụ trong hàng đợi", MUTED),
+            ("Chờ gửi", "", MUTED), ("Cách ly", "Bản ghi cần kiểm tra", MUTED),
+        )):
+            cards.columnconfigure(column, weight=1, uniform="metrics")
+            card = ttk.Frame(cards, style="Card.TFrame", padding=(14, 9))
+            card.grid(row=0, column=column, sticky="nsew", padx=(0 if column == 0 else 5, 0 if column == 3 else 5))
+            ttk.Label(card, text=caption, style="Small.TLabel").pack(anchor="w")
+            value = ttk.Label(card, style="Metric.TLabel", foreground=color)
+            value.pack(anchor="w", pady=(0, 4))
+            self.metric_values.append(value)
+            hint = ttk.Label(card, text=detail, style="Small.TLabel")
+            hint.pack(anchor="w")
+            if column == 0:
+                self.slot_hint = hint
+            elif column == 2:
+                self.delivery_hint = hint
+        self.warning = ttk.Label(shell, style="Warning.TLabel", wraplength=820)
+        self.warning.grid(row=3, column=0, sticky="ew", pady=(0, 10))
+
+    def _fit_empty(self, event: tk.Event) -> None:
+        # Prioritize the state text when a warning or a detail pane takes up space.
+        required = sum(label.winfo_reqheight() for label in (self.empty_icon, self.empty_title, self.empty_hint, self.empty_status))
+        if event.height >= required + 24:
+            self.empty_icon.grid()
+        else:
+            self.empty_icon.grid_remove()
 
     def _resize(self, event: tk.Event) -> None:
         if event.widget is not self.root:
@@ -217,7 +292,7 @@ class AgentDashboardWindow:
         self.details.configure(height=2 if event.height < 700 else (3 if event.height < 740 else 5))
         wraplength = max(360, event.width - 48)
         self.warning.configure(wraplength=wraplength)
-        self.counters.configure(wraplength=wraplength)
+        self.delivery_hint.configure(wraplength=max(130, (event.width - 44) // 4 - 44))
 
     def _tree(self, parent: ttk.Frame, columns: tuple[str, ...], *, height: int, grid_row: int | None = None) -> ttk.Treeview:
         frame = ttk.Frame(parent)
@@ -227,16 +302,27 @@ class AgentDashboardWindow:
             frame.grid(row=grid_row, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
-        tree = ttk.Treeview(frame, columns=columns, show="headings", height=height, selectmode="browse")
+        tree = ttk.Treeview(frame, columns=columns, show="headings", height=height, selectmode="browse", style="Desk.Treeview")
+        widths = {"Loại tác vụ": 100, "Store": 88, "ASIN / Tác vụ": 146, "Trạng thái": 128,
+                  "Bước": 110, "Tiến độ": 132, "Thời gian": 83}
         for column in columns:
-            tree.heading(column, text=column)
-            tree.column(column, width=135, minwidth=100, stretch=True)
+            tree.heading(column, text=column, anchor="w")
+            tree.column(column, width=widths.get(column, 110), minwidth=72, anchor="w", stretch=True)
         tree.grid(row=0, column=0, sticky="nsew")
         vertical = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
         horizontal.grid(row=1, column=0, sticky="ew")
-        tree.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+
+        def scroll(bar: ttk.Scrollbar, first: str, last: str) -> None:
+            bar.set(first, last)
+            needed = float(first) > 0 or float(last) < 1
+            if needed and not bar.winfo_manager():
+                bar.grid()
+            elif not needed and bar.winfo_manager():
+                bar.grid_remove()
+        tree.configure(yscrollcommand=lambda first, last: scroll(vertical, first, last),
+                       xscrollcommand=lambda first, last: scroll(horizontal, first, last))
         return tree
 
     def _text(self, parent: ttk.Frame, *, height: int, grid_row: int | None = None) -> tk.Text:
@@ -245,7 +331,8 @@ class AgentDashboardWindow:
             frame.pack(fill="both", expand=True)
         else:
             frame.grid(row=grid_row, column=0, sticky="nsew")
-        text = tk.Text(frame, height=height, wrap="word", relief="flat", background="#ffffff", padx=8, pady=6, state="disabled")
+        text = tk.Text(frame, height=height, wrap="word", relief="flat", background="#ffffff",
+                       font=("Segoe UI", 10), padx=8, pady=6, state="disabled")
         text.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(frame, command=text.yview)
         scroll.pack(side="right", fill="y")
@@ -275,13 +362,13 @@ class AgentDashboardWindow:
     def _copy_selected(self, field: str) -> None:
         self._copy(str(self._task_rows.get(self._selected_key, {}).get(field, "")))
 
-    def _select(self, tree: ttk.Treeview) -> None:
-        selected = tree.selection()
-        if selected:
-            self._selected_key = selected[0]
-            self._render_details()
-
     def _render_details(self) -> None:
+        selected = ()
+        if self.notebook.index("current") == 0:
+            selected = self.work_tree.selection()
+        elif self.notebook.index("current") == 1 and self.history_notebook.index("current") == 0:
+            selected = self.history_tree.selection()
+        self._selected_key = selected[0] if selected else ""
         task = self._task_rows.get(self._selected_key)
         if not task:
             self.details_panel.grid_remove()
@@ -312,25 +399,64 @@ class AgentDashboardWindow:
             else:
                 tree.insert("", index, iid=key, values=values)
 
+    def _render_overview(self, snapshot: Mapping[str, object], status: str, tone: str) -> None:
+        name = str(snapshot.get("displayName") or "")
+        self.root.title(f"FFP Agent — {name}" if name else "FFP Agent")
+        self.subtitle.configure(text=f"{name} · Quản lý tác vụ" if name else "Quản lý tác vụ")
+        self.status_badge.configure(style=tone + ".TLabel", text="●  " + status)
+        online = bool(snapshot.get("isConnected"))
+        self.connection_dot.configure(foreground=GREEN if online else AMBER)
+        self.connection.configure(text="Server đã kết nối" if online else "Mất kết nối")
+        try:
+            server = urlsplit(str(snapshot.get("serverUrl") or ""))
+            host = server.hostname or ""
+            address = f"[{host}]" if ":" in host else host
+            if server.port is not None:
+                address += f":{server.port}"
+        except ValueError:
+            host = address = ""
+        self.address.configure(text=address or "—")
+        headless = _mapping(snapshot.get("limits")).get("headless")
+        self.browser_mode.configure(text={True: "Headless", False: "Hiện Chrome"}.get(headless, "Chưa xác định"))
+        self.server_scope.configure(text="Local Agent" if host in {"127.0.0.1", "localhost", "::1"} else
+                                    f"Agent {snapshot.get('agentVersion') or ''}".strip())
+
+        products = int(snapshot.get("pendingProducts") or 0)
+        results = int(snapshot.get("pendingResults") or 0)
+        counts = (snapshot.get("runningTasks", 0), snapshot.get("queuedTasks", 0),
+                  snapshot.get("pendingUploads", products + results), snapshot.get("quarantinedUploads", 0))
+        for label, count in zip(self.metric_values, counts):
+            label.configure(text=str(count))
+        self.metric_values[3].configure(foreground=AMBER if counts[3] else MUTED)
+        self.slot_hint.configure(text=f"{snapshot.get('activeTasks', 0)}/{snapshot.get('maxConcurrentInputs', 0)} slot đang sử dụng")
+        self.delivery_hint.configure(text=f"{products} sản phẩm · {results} kết quả")
+
+    def _render_empty(self, snapshot: Mapping[str, object], status: str, tone: str) -> None:
+        title = "Chưa có công việc"
+        if snapshot.get("dashboardUnavailable"):
+            title = "Chưa tải được danh sách công việc"
+            hint = "Chi tiết sẽ xuất hiện khi agent đọc lại được lịch sử."
+        elif snapshot.get("activeTasks"):
+            title = "Đang cập nhật công việc"
+            hint = "Tiến độ sẽ xuất hiện khi có dữ liệu tác vụ."
+        elif not snapshot.get("isConnected"):
+            hint = "Agent cần kết nối với server để nhận tác vụ."
+        elif snapshot.get("isPaused"):
+            hint = "Bấm Tiếp tục nhận việc khi bạn sẵn sàng."
+        elif tone == "Ready":
+            hint = "Agent sẽ tự động nhận tác vụ khi server phân công."
+        else:
+            hint = ""
+        self.empty_title.configure(text=title)
+        self.empty_hint.configure(text=hint)
+        self.empty_status.configure(text="●  " + ("Đang chờ tác vụ" if tone == "Ready" else status),
+                                    foreground={"Ready": GREEN, "Busy": BLUE, "Wait": AMBER, "Error": RED}[tone])
+        self.empty.place(x=1, y=self._heading_height, relwidth=1, width=-2, relheight=1, height=-self._heading_height - 1)
+
     def render(self, snapshot: Mapping[str, object]) -> None:
         dashboard = _mapping(snapshot.get("dashboard"))
-        self.title.configure(text=f"FFP Agent — {snapshot.get('displayName', '')}")
-        connected = "Đã kết nối server" if snapshot.get("isConnected") else "Mất kết nối / đang kết nối lại"
-        if snapshot.get("isPaused"):
-            operating = (
-                "Đang trả việc chưa hoàn tất về hàng đợi"
-                if int(snapshot.get("releasingTasks") or 0) > 0
-                else "Đã tạm ngưng; không nhận việc"
-            )
-        else:
-            operating = "Đang làm việc" if snapshot.get("activeTasks") else "Sẵn sàng nhận việc"
-        if _mapping(snapshot.get("storage")).get("blocked"):
-            operating = "Tạm ngưng nhận việc do lưu trữ"
-        self.connection.configure(text=f"{connected}  •  {operating}\nTrình duyệt Amazon: {browser_mode_text(snapshot)} (đặt trên máy)\n{snapshot.get('serverUrl', '')}",
-                                  foreground="#047857" if snapshot.get("isConnected") else "#b45309")
-        self.counters.configure(text=f"{snapshot.get('runningTasks', 0)} chạy · {snapshot.get('queuedTasks', 0)} chờ · {snapshot.get('activeTasks', 0)}/{snapshot.get('maxConcurrentInputs', 0)} slot")
-        self.metrics[1].configure(text=f"{snapshot.get('pendingProducts', 0)} sản phẩm · {snapshot.get('pendingResults', 0)} kết quả")
-        self.metrics[2].configure(text=f"{snapshot.get('quarantinedUploads', 0)} bản ghi")
+        status, tone = _operating_status(snapshot)
+        self._render_overview(snapshot, status, tone)
         warnings = []
         if snapshot.get("updateMessage"):
             warnings.append(str(snapshot["updateMessage"]))
@@ -356,15 +482,25 @@ class AgentDashboardWindow:
             self.warning.grid()
         else:
             self.warning.grid_remove()
-        self.pause_button.configure(text="Tiếp tục nhận việc" if snapshot.get("isPaused") else "Tạm ngưng nhận việc")
+        paused = bool(snapshot.get("isPaused"))
+        self.pause_button.configure(text="  Tiếp tục nhận việc" if paused else "  Tạm ngưng nhận việc",
+                                    image=self.appearance.play if paused else self.appearance.pause)
         history = _rows(dashboard.get("history"))
-        self._task_rows = {f"{task.get('taskId')}/{task.get('leaseId')}": task for task in history}
         work = _rows(dashboard.get("tasks"))
-        self.empty.configure(text="Chưa có công việc. Agent sẽ tự nhận việc khi server phân công." if not work else "Chọn một dòng để xem chi tiết ASIN và các variants đang xử lý.")
-        self._update_tree(self.work_tree, [(f"{task.get('taskId')}/{task.get('leaseId')}", (
-            CHANNELS.get(task.get("channel"), "—"), task.get("store") or "—", task.get("currentAsin") or task.get("label", ""), STATE_LABELS.get(str(task.get("state")), "—"),
-            PHASE_LABELS.get(str(task.get("phase")), "Đang xử lý"), variant_progress(task), elapsed_time(task),
-            DELIVERY_LABELS.get(str(task.get("delivery")), "—"))) for task in work])
+        self._task_rows = {f"{task.get('taskId')}/{task.get('leaseId')}": task for task in history + work}
+        if work:
+            self.empty.place_forget()
+        else:
+            self._render_empty(snapshot, status, tone)
+        work_rows = []
+        for task in work:
+            state = STATE_LABELS.get(str(task.get("state")), "—")
+            delivery = DELIVERY_LABELS.get(str(task.get("delivery")), "—")
+            work_rows.append((f"{task.get('taskId')}/{task.get('leaseId')}", (
+                CHANNELS.get(task.get("channel"), "—"), task.get("store") or "—", task.get("currentAsin") or task.get("label", ""),
+                state if delivery == "—" else f"{state} · {delivery}", PHASE_LABELS.get(str(task.get("phase")), "Đang xử lý"),
+                variant_progress(task), elapsed_time(task))))
+        self._update_tree(self.work_tree, work_rows)
         selected_channel = self.channel_filter.get()
         selected_state = self.state_filter.get()
         filtered = [task for task in history if (selected_channel == "Tất cả" or CHANNELS.get(task.get("channel")) == selected_channel)

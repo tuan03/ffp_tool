@@ -29,6 +29,22 @@ def assignment(task_id: str = "task-a", lease_id: str = "lease-a", channel: str 
             "url": "https://amazon.com/dp/B012345678", "settingsFingerprint": "settings"}
 
 
+class AgentBrandTests(unittest.TestCase):
+    def test_source_and_packaged_agent_render_the_same_logo_as_the_web(self) -> None:
+        from PIL import Image
+        from engine.distributed.client_branding import load_agent_logo
+
+        asset = Path(__file__).resolve().parents[5] / "public" / "ffp-logo.png"
+        with Image.open(asset) as original, tempfile.TemporaryDirectory() as bundle:
+            expected = original.resize((44, 44), Image.Resampling.LANCZOS)
+            self.assertEqual(load_agent_logo(44).tobytes(), expected.tobytes())
+            packaged = Path(bundle) / "public" / asset.name
+            packaged.parent.mkdir()
+            packaged.write_bytes(asset.read_bytes())
+            with patch.object(sys, "_MEIPASS", bundle, create=True):
+                self.assertEqual(load_agent_logo(44).tobytes(), expected.tobytes())
+
+
 class BrowserModeLabelTests(unittest.TestCase):
     def test_reports_effective_local_browser_visibility(self) -> None:
         self.assertEqual(browser_mode_text({"limits": {"headless": True}}), "Chạy ẩn (headless)")
@@ -331,6 +347,60 @@ class DashboardWindowTests(unittest.TestCase):
         self.window.channel_filter.set("Pinterest")
         self.window.render(self.snapshot)
         self.assertEqual(self.window.history_tree.get_children(), ())
+
+    def test_overview_cards_show_running_waiting_and_the_full_delivery_spool(self) -> None:
+        self.snapshot.update(isConnected=True, isPaused=False, activeTasks=3, runningTasks=2, queuedTasks=1,
+                             maxConcurrentInputs=4, pendingProducts=5, pendingResults=3, pendingUploads=8,
+                             quarantinedUploads=7, serverUrl="http://127.0.0.1:3011", limits={"headless": True})
+        self.window.render(self.snapshot)
+        self.assertEqual([label.cget("text") for label in self.window.metric_values], ["2", "1", "8", "7"])
+        self.assertIn("3/4", self.window.slot_hint.cget("text"))
+        self.assertIn("5 sản phẩm · 3 kết quả", self.window.delivery_hint.cget("text"))
+        self.assertEqual(self.window.address.cget("text"), "127.0.0.1:3011")
+        self.assertIn("Đang làm việc", self.window.status_badge.cget("text"))
+
+    def test_empty_panel_tracks_readiness_without_covering_table_rows_or_headers(self) -> None:
+        self.snapshot.update(isConnected=True, isPaused=False, availableSlots=2)
+        self.snapshot["dashboard"]["tasks"] = []
+        self.window.show()
+        self.window.render(self.snapshot)
+        self.window.root.update()
+        self.assertTrue(self.window.empty.winfo_ismapped())
+        self.assertGreater(self.window.empty.winfo_rooty(), self.window.work_tree.winfo_rooty() + 20)
+        self.assertIn("Đang chờ tác vụ", self.window.empty_status.cget("text"))
+        self.snapshot["isPaused"] = True
+        self.window.render(self.snapshot)
+        self.assertIn("tạm ngưng", self.window.empty_status.cget("text").lower())
+        self.snapshot.update(isPaused=False, isConnected=False)
+        self.window.render(self.snapshot)
+        self.assertNotIn("Sẵn sàng", self.window.status_badge.cget("text"))
+        self.assertIn("kết nối", self.window.empty_status.cget("text"))
+        self.snapshot["dashboard"]["tasks"] = [self.task]
+        self.window.render(self.snapshot)
+        self.window.root.update()
+        self.assertFalse(self.window.empty.winfo_ismapped())
+        self.assertEqual(len(self.window.work_tree.get_children()), 1)
+
+    def test_concurrent_seo_rows_keep_their_own_progress_and_details_follow_the_visible_tab(self) -> None:
+        tasks = [{**self.task, "taskId": runner, "channel": "seo", "store": "demo", "state": "running",
+                  "phase": "seo", "progressText": f"{runner} {progress}", "delivery": delivery}
+                 for runner, progress, delivery in (("Codex", "2/5", "none"), ("AGY", "1/4", "pending"))]
+        self.snapshot["dashboard"].update(tasks=tasks, history=tasks)
+        self.window.render(self.snapshot)
+        self.window.show()
+        self.window.root.update()
+        tree = self.window.work_tree
+        self.assertEqual(len(tree.get_children()), 2)
+        self.assertEqual(tree.set("Codex/lease-a", "Tiến độ"), "Codex 2/5")
+        self.assertIn("Chờ gửi", tree.set("AGY/lease-a", "Trạng thái"))
+        tree.selection_set("AGY/lease-a")
+        self.window.root.update()
+        self.assertIn("AGY 1/4", self.window.details.get("1.0", "end"))
+        self.window.notebook.select(2)
+        self.window.root.update()
+        self.assertFalse(self.window.details_panel.winfo_ismapped())
+        self.window.pause_button.invoke()
+        self.assertEqual(self.actions, ["pause"])
 
     def test_stop_is_only_dispatched_after_confirmation(self) -> None:
         with patch("engine.distributed.client_dashboard_window.messagebox.askyesno", return_value=False):

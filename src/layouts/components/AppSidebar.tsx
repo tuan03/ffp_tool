@@ -44,7 +44,7 @@ export function AppSidebar({ activeStoreId, isCollapsed: isDesktopCollapsed, onT
   const sidebarRef = useDialogFocus<HTMLElement>({ isOpen: isMobileViewport && isMobileOpen, onClose: onMobileClose });
   return <aside ref={sidebarRef} tabIndex={-1} role={isMobileViewport ? "dialog" : undefined} aria-modal={isMobileViewport && isMobileOpen ? true : undefined} aria-label="Menu chính" className={`fixed inset-y-0 left-0 z-50 h-dvh shrink-0 flex-col border-r border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 md:sticky md:top-0 md:z-auto ${isMobileOpen ? "flex" : "hidden md:flex"} ${isCollapsed ? "w-16" : "w-[232px]"}`}>
     <NavLink to="/amazon-crawler" onClick={onMobileClose} aria-label="FFP Tool — Distributed Crawler" className="flex h-16 shrink-0 items-center gap-3 border-b border-slate-200 dark:border-slate-700 px-4">
-      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-xs font-semibold tracking-tight text-white">FP</span>
+      <img src="/ffp-logo.png" alt="" width={32} height={32} className="h-8 w-8 max-w-none shrink-0" />
       {!isCollapsed && <span className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">FFP Tool<span className="mt-0.5 block text-xs font-normal text-slate-500 dark:text-slate-400">Không gian vận hành</span></span>}
     </NavLink>
     <nav id="app-navigation" aria-label="Điều hướng ứng dụng" className="min-h-0 flex-1 overflow-y-auto px-2 py-5">

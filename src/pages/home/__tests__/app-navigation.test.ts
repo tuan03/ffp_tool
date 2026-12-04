@@ -14,6 +14,7 @@ test("sidebar keeps store context on SEO and advertising destinations", () => {
     assert.ok(html.includes(`href="/${path}?storeId=store-a"`), path);
   }
   assert.match(html, /aria-current="page"/);
+  assert.match(html, /<img[^>]*src="\/ffp-logo\.png"/);
   assert.match(html, /aria-label="Thu gọn menu"/);
 });
 
@@ -21,6 +22,7 @@ test("collapsed navigation retains every destination and accessible labels", () 
   const html = renderToStaticMarkup(createElement(MemoryRouter, null,
     createElement(AppSidebar, { activeStoreId: "", isCollapsed: true, onToggle: () => undefined })));
   assert.equal((html.match(/data-navigation-link/g) ?? []).length, 9);
+  assert.match(html, /<img[^>]*src="\/ffp-logo\.png"/);
   assert.match(html, /aria-label="Mở rộng menu"/);
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /SEO Queue/);

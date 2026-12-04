@@ -142,6 +142,10 @@ test("remote agent package contains runtime source and excludes local Pinterest 
     assert.equal(packageResult.status, 0, packageResult.stderr);
     const manifest = JSON.parse(await readFile(path.join(outputRoot, "agent-package-manifest.json"), "utf8"));
     const packagedPaths = manifest.files.map((file) => file.path);
+    for (const asset of ["public/ffp-logo.png", "public/favicon.ico"]) {
+      assert.ok(packagedPaths.includes(asset), asset);
+      assert.deepEqual(await readFile(path.join(outputRoot, asset)), await readFile(asset));
+    }
     assert.ok(packagedPaths.includes("scripts/amazon-crawler-agent.py"));
     assert.ok(packagedPaths.includes("src/modules/amazon-crawler/engine/distributed/client_agent.py"));
     assert.ok(packagedPaths.includes("src/modules/pinterest-pod/server/pinterest_pod_bridge.py"));

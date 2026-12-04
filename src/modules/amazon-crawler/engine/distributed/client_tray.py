@@ -21,6 +21,7 @@ from typing import Any
 
 from . import AGENT_VERSION
 from .client_agent import DistributedCrawlerAgent
+from .client_branding import load_agent_logo
 from .client_storage_pressure import storage_warning_text
 from .update_diagnostics import safe_update_error, update_failure_message, UPDATE_STAGE_LABELS
 
@@ -555,18 +556,6 @@ class TrayApplication:
             self._last_render = time.monotonic()
         self._window.root.after(100, self._poll_ui)
 
-    @staticmethod
-    def _create_icon_image() -> Any:
-        from PIL import Image, ImageDraw
-
-        image = Image.new("RGBA", (64, 64), (13, 22, 42, 255))
-        draw = ImageDraw.Draw(image)
-        draw.rounded_rectangle((7, 7, 57, 57), radius=12, fill=(6, 182, 212, 255))
-        draw.rectangle((19, 20, 45, 25), fill=(255, 255, 255, 255))
-        draw.rectangle((19, 31, 40, 36), fill=(255, 255, 255, 255))
-        draw.rectangle((19, 42, 34, 47), fill=(255, 255, 255, 255))
-        return image
-
     def run(self) -> None:
         import pystray
 
@@ -604,7 +593,7 @@ class TrayApplication:
         )
         self._icon = pystray.Icon(
             "ffp-crawler-agent",
-            self._create_icon_image(),
+            load_agent_logo(64),
             f"FFP Crawler Agent — {self.status_text}"[:127],
             menu,
         )

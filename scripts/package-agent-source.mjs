@@ -24,6 +24,8 @@ const blockedNames = new Set([
 
 const sourceEntries = [
   "config/amazon-crawler-agent.example.json",
+  "public/ffp-logo.png",
+  "public/favicon.ico",
   "tools/seo-agent-pack/skill/SKILL.md",
   "dang-nhap-pinterest.bat",
   "scripts/amazon-crawler-agent.py",

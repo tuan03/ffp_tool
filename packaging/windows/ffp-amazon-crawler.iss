@@ -20,6 +20,8 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
+SetupIconFile=..\..\public\favicon.ico
+UninstallDisplayIcon={app}\{#AppExeName}
 
 [Files]
 Source: "..\..\artifacts\windows\FFPAmazonCrawlerAgent\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

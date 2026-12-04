@@ -261,7 +261,7 @@ export function sendDesktopNotification(
   try {
     const notification = new Notification(title, {
       body: message,
-      icon: "/favicon.ico",
+      icon: "/ffp-logo.png",
       tag: options.tag,
     });
 
