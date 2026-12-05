@@ -1,3 +1,4 @@
+import { describeCliReason } from "../cli-queue";
 import type { GptJobStatus, GptSeoJob, SeoProvider } from "../types";
 
 export type QueueStatusGroup = "all" | "waiting" | "processing" | "attention" | "ready" | "cancelled";
@@ -222,6 +223,13 @@ export function getJobProgressPresentation(job: GptSeoJob, hasDetails = true): {
 
 export function getJobIssueSummary(job: GptSeoJob): string | null {
   if (!canRetryJob(job)) return null;
+  if (job.error?.startsWith("CLASSIFICATION_")) {
+    const explanation = describeCliReason(job.error);
+    if (explanation !== job.error) {
+      const titles = job.classificationCollectionTitles?.map(title => `“${title}”`).join(", ");
+      return titles ? `${explanation} Collection liên quan gồm ${titles}.` : explanation;
+    }
+  }
   const issue = job.error?.toLowerCase() ?? "";
   if (/quota|rate.limit|resource.exhausted|429/.test(issue)) return "Máy xử lý đã chạm giới hạn quota. Kiểm tra tài khoản trước khi thử lại.";
   if (/token.expired|unauthori[sz]ed|invalid.token|authentication/.test(issue)) return "Quyền truy cập đã hết hạn hoặc không hợp lệ. Kiểm tra kết nối máy.";

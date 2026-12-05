@@ -1,6 +1,7 @@
 """Reserve an operator-selected list and process one leased product per CLI."""
 import hashlib
 import hmac
+import re
 import secrets
 import time
 import uuid
@@ -43,7 +44,7 @@ def apply_outcome(batch, outcome, reason, db=None):
             db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id, SeoCliReservation.job_id == job))
         state["outcomes"] = [*state["outcomes"], {"jobId": job, "status": outcome, "reason": reason}]
         state["cursor"] += 1
-        for key in ("run", "lease", "claimKey", "blocker", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft"):
+        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -408,14 +409,25 @@ class SeoCli:
                 raise HTTPException(403, "Phiên xử lý đã kết thúc.")
             return self.token(db, batch), batch.state["lease"]
 
-    def record_blocker(self, batch_id, ticket, code):
+    def record_blocker(self, batch_id, ticket, code, collection_ids=None):
         if not isinstance(code, str) or code not in PRODUCT_BLOCKERS:
             raise HTTPException(422, "Mã lỗi sản phẩm không hợp lệ.")
+        if collection_ids is not None:
+            if not code.startswith("CLASSIFICATION_") or not isinstance(collection_ids, list) or len(collection_ids) > 3:
+                raise HTTPException(422, "Danh sách collection cần kiểm tra không hợp lệ.")
+            if any(not isinstance(value, str) or len(value) > 100 or not re.fullmatch(r"gid://shopify/Collection/[0-9]+", value)
+                   for value in collection_ids):
+                raise HTTPException(422, "ID collection cần kiểm tra không hợp lệ.")
+        distinct_ids = list(dict.fromkeys(collection_ids or []))
+        if code == "CLASSIFICATION_AMBIGUOUS" and len(distinct_ids) < 2:
+            raise HTTPException(422, "Cần ít nhất hai collection khác nhau để báo chưa phân biệt được.")
+        if code in ("CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED") and not distinct_ids:
+            raise HTTPException(422, "Cần chọn collection có điều kiện phải kiểm tra.")
         with self.sessions.begin() as db:
             batch = db.get(Batch, batch_id, with_for_update=True)
             if not self.authorized(batch, ticket):
                 raise HTTPException(403)
-            batch.state = {**batch.state, "blocker": code}
+            batch.state = {**batch.state, "blocker": code, "blockerCollectionIds": distinct_ids}
 
     def turn_progress(self, batch_id, ticket, status, completed_turn=None):
         with self.sessions.begin() as db:
@@ -453,8 +465,10 @@ class SeoCli:
                     status = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])["status"]
                     if status not in ("VALIDATING", "REVIEW_READY") and (state.get("blocker") or status == "NEEDS_CHANGES"):
                         code = state.get("blocker") or "VALIDATION_REPAIR_EXHAUSTED"
+                        collection_ids = state.get("blockerCollectionIds")
                         self.gateway.tool(token, "job_report_failure", lease=state["lease"], code=code,
-                                          retryable=False, requestId="failed-" + state["lease"]["leaseId"])
+                                          retryable=False, requestId="failed-" + state["lease"]["leaseId"],
+                                          **({"collectionIds": collection_ids} if collection_ids else {}))
                         self.gateway.tool(token, "run_finish", sessionId=state["session"], runId=state["run"],
                                           requestId="finish-" + state["lease"]["leaseId"])
                         apply_outcome(batch, "failed", code, db)

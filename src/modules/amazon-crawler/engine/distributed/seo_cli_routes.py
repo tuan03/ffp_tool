@@ -148,7 +148,15 @@ def install_seo_cli(app, service, notify, require_actor):
         params = message.get("params", {})
         if message.get("method") == "tools/call" and params.get("name") == "job_report_blocker":
             arguments = params.get("arguments", {})
-            await asyncio.to_thread(service.record_blocker, str(batch_id), auth[7:],
-                                    arguments.get("code") if isinstance(arguments, dict) else None)
+            if not isinstance(arguments, dict):
+                raise HTTPException(422, "Thông tin lỗi sản phẩm không hợp lệ.")
+            try:
+                await asyncio.to_thread(service.record_blocker, str(batch_id), auth[7:],
+                                        arguments.get("code"), arguments.get("collectionIds"))
+            except HTTPException as error:
+                if error.status_code != 422:
+                    raise
+                return {"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": [
+                    {"type": "text", "text": f"{error.detail} Use catalog collectionIds from this store."}]}}
             return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "Blocker recorded."}]}}
         return await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)

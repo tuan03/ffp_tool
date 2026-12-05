@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { setDefaultResultOrder } from "node:dns";
 import { hostname } from "node:os";
 
-import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, validateLiveProductClassification, validateProductClassification } from "../gateway/seo-worker/product-classification";
+import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, isAutomaticCollection, validateLiveProductClassification, validateProductClassification } from "../gateway/seo-worker/product-classification";
 import type { ProductClassification } from "../gateway/seo-worker/product-classification";
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
@@ -931,8 +931,8 @@ async function processClaim(
       } catch {
         classification = { status: "needs_review", reason: "Không tải được danh mục store. Kiểm tra phân loại trước khi sync." };
       }
-      // Rule-based collections populate from tags; never call collectionAddProducts on them.
-      collectionIds = classification.status === "ready" && classification.collectionId && !classification.collectionTags
+      // Shopify computes smart membership from the outgoing product fields.
+      collectionIds = classification.status === "ready" && classification.collectionId && !isAutomaticCollection(classification)
         ? [classification.collectionId] : [];
       customProductType = classification.productType;
       if (isSyncStage && classification.status !== "ready") {

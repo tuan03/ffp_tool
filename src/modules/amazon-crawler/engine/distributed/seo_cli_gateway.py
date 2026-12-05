@@ -17,7 +17,8 @@ JOB_TOOLS = frozenset(("job_get_context", "job_get_image", "job_search_taxonomy_
 
 
 PRODUCT_BLOCKERS = frozenset(("PRODUCT_IDENTITY_AMBIGUOUS", "IMAGE_UNUSABLE", "STALE_SOURCE",
-                              "VALIDATION_REPAIR_EXHAUSTED", "CLASSIFICATION_UNRESOLVED"))
+                              "VALIDATION_REPAIR_EXHAUSTED", "CLASSIFICATION_UNRESOLVED", "CLASSIFICATION_AMBIGUOUS",
+                              "CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED"))
 
 
 class GatewayError(RuntimeError):
@@ -89,9 +90,11 @@ def scoped_rpc(gateway, token, lease, message):
                 schema["properties"] = {k: v for k, v in schema.get("properties", {}).items() if k not in hidden}
                 schema["required"] = [k for k in schema.get("required", []) if k not in hidden]
                 permitted.append({**tool, "inputSchema": schema})
-        permitted.append({"name": "job_report_blocker", "description": "Record why this product cannot be completed after the permitted repairs. System, quota and connection failures are handled by the host.",
+        permitted.append({"name": "job_report_blocker", "description": "Record the product blocker after permitted repairs. For classification include up to three affected collectionIds from this store. Report equally plausible collections as CLASSIFICATION_AMBIGUOUS.",
                           "inputSchema": {"type": "object", "properties": {"code": {"type": "string",
-                              "enum": sorted(PRODUCT_BLOCKERS)}}, "required": ["code"], "additionalProperties": False}})
+                              "enum": sorted(PRODUCT_BLOCKERS)}, "collectionIds": {"type": "array", "maxItems": 3,
+                              "items": {"type": "string", "maxLength": 100, "pattern": "^gid://shopify/Collection/[0-9]+$"}}},
+                              "required": ["code"], "additionalProperties": False}})
         response["result"] = {"tools": permitted}
     elif method == "tools/call" and params.get("name") in JOB_TOOLS:
         name = params["name"]

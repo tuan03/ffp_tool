@@ -353,6 +353,19 @@ test("Jeminise classification always requires a live leaf category and preserves
   assert.deepEqual(saved, [{ ...draft, classification: { ...classification, categoryMetafields: categoryContext, taxonomyCategoryId: category.id, derivedSeoTags: classification.searchIntents.map(entry => entry.tag) } }]);
 });
 
+test("collection blocker labels come only from the authenticated store, including after a catalog lookup fails", async () => {
+  const repository = { identify: async () => ({ storeId: "current-store" }) } as unknown as SeoWorkerRepository;
+  const calls: string[] = [];
+  const workflow = createWorkerWorkflow(repository, { checkSource: async () => {}, classificationCatalog: async storeId => {
+    calls.push(storeId);
+    if (calls.length > 1) throw new Error("offline");
+    return { collections: [{ id: "local", title: "In this store", description: "" }], productTypes: [] };
+  } });
+  assert.deepEqual(await workflow.classificationCollectionTitles("token", ["other-store", "local"]), ["In this store"]);
+  assert.deepEqual(await workflow.classificationCollectionTitles("token", ["local"]), []);
+  assert.deepEqual(calls, ["current-store", "current-store"]);
+});
+
 test("non-Jeminise manual classification searches and validates Shopify taxonomy", async () => {
   const original = { crawlerClassificationMode: "manual" };
   const job = normalizePersisted({ ...enqueue, input: { ...enqueue.input, storeProfile: { ...enqueue.input.storeProfile, storeId: "capozen" } },

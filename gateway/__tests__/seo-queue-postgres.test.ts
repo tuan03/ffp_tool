@@ -313,7 +313,17 @@ integrationTest("blocked worker jobs are projected for operators and retry retur
     const run = await queue.workers.startRun(token, sessionId, 1, "start");
     const { lease } = await queue.workers.claim(token, sessionId, run.id, "claim");
     assert.ok(lease);
-    await queue.workers.release(token, lease, { code: "VALIDATION_NEEDS_OPERATOR_REVIEW", retryable: false, requestId: "block" });
+    const release = { code: "CLASSIFICATION_AMBIGUOUS", retryable: false, requestId: "block",
+      collectionIds: ["gid://shopify/Collection/11", "gid://shopify/Collection/12"] };
+    const titles = ["Botanical", "Florals"];
+    await queue.workers.release(token, lease, release, titles);
+    await queue.workers.release(token, lease, release, ["Changed after release"]);
+    const blocked = await queue.get("test-store", job.id);
+    assert.equal(blocked.error, release.code);
+    assert.deepEqual(blocked.classificationCollectionTitles, titles);
+    const [catalogJob] = await queue.listFiltered("test-store", { statuses: ["WAITING_INPUT"] });
+    assert.equal(catalogJob.error, release.code);
+    assert.deepEqual(catalogJob.classificationCollectionTitles, titles);
     await pool.query(`UPDATE "${schema}".gpt_jobs SET status='PENDING',
       payload=(payload::jsonb || '{"status":"PENDING"}'::jsonb)::text WHERE id=$1`, [job.id]);
 
@@ -324,7 +334,10 @@ integrationTest("blocked worker jobs are projected for operators and retry retur
     assert.equal((await queue.visibleCounts("test-store")).WAITING_INPUT, 1);
 
     await queue.retry("test-store", job.id);
-    assert.equal((await queue.get("test-store", job.id)).status, "PENDING");
+    const retried = await queue.get("test-store", job.id);
+    assert.equal(retried.status, "PENDING");
+    assert.equal(retried.classificationCollectionTitles, undefined);
+    assert.equal(retried.error, undefined);
     const worker = (await pool.query(`SELECT state,lease_version,last_error_code FROM "${schema}".seo_worker_jobs WHERE job_id=$1`, [job.id])).rows[0];
     assert.equal(worker.state, "READY");
     assert.equal(worker.lease_version, 1);

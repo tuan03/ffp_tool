@@ -39,9 +39,10 @@ function projectWorkerStatus(row: Record<string, unknown>): GptSeoJob {
     : workerState === "FAILED_FINAL" || workerState === "RETRY_WAIT"
       ? "FAILED"
       : job.status;
-  if (status === job.status) return job;
-  const errorCode = typeof row.worker_error_code === "string" ? row.worker_error_code : undefined;
-  return { ...job, status, error: job.error ?? errorCode };
+  const workerError = (status === "WAITING_INPUT" || status === "FAILED") && typeof row.worker_error_code === "string"
+    ? row.worker_error_code : undefined;
+  const error = workerError?.startsWith("CLASSIFICATION_") ? workerError : job.error ?? workerError;
+  return status === job.status && error === job.error ? job : { ...job, status, error };
 }
 
 const EFFECTIVE_STATUS_SQL = `CASE

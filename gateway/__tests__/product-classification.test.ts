@@ -162,6 +162,80 @@ test("complex rules are blocked instead of changing price or inventing membershi
   }
 });
 
+test("different variants and stores can select a visual theme or a verified product-type collection", async () => {
+  const condition = (column: string, value: string) => ({ column, relation: "EQUALS", condition: value });
+  for (const [storeId, type] of [["floor-decor", "Area Rug"], ["accessories", "Handbag"]]) {
+    const general = { id: "general-" + storeId, title: type, description: "All styles", ruleSet: {
+      appliedDisjunctively: true, rules: [condition("TYPE", "Other"), condition("TYPE", type)],
+    } };
+    const floral = { id: "floral-" + storeId, title: "Floral designs", description: "Items with flowers", ruleSet: null };
+    const store = { storeId, shopDomain: storeId + ".myshopify.com" } as StoreConfig;
+    const catalog = await createClassificationCatalogLoader({ query: async <T>(_store: StoreConfig, query: string) =>
+      (query.includes("ClassificationCollections")
+        ? { collections: { edges: [floral, general].map(node => ({ node })), pageInfo: { hasNextPage: false } } }
+        : { productTypes: { edges: [{ node: type }], pageInfo: { hasNextPage: false } } }) as T }, () => store)(storeId);
+    const candidate = (id: string, imageId: string, motif: string, alternative: string) => ({
+      status: "ready", collectionId: id, productType: type.toLowerCase(), taxonomyCategoryId: taxonomyCategory.id,
+      reason: motif, seoTagProfile: { product: type, theme: motif, audience: "", occasion: "", isPersonalized: false },
+      searchIntents: testSearchIntents(type, [imageId]),
+      evidence: { imageIds: [imageId], matchBasis: id === general.id ? "physical_product" : "visual_theme", visualTheme: motif, collectionTheme: motif,
+        alternatives: [{ collectionId: alternative, whyNotChosen: "Compared with this variant's image" }] },
+    });
+    const plain = candidate(general.id, "plain-front", "Abstract stripes", floral.id);
+    const patterned = candidate(floral.id, "floral-front", "Embroidered blossoms", general.id);
+    const selected = requireProductClassification(plain, catalog, { imageIds: ["plain-front"] });
+    const manual = requireProductClassification(patterned, catalog, { imageIds: ["floral-front"] });
+    assert.throws(() => requireProductClassification(plain, catalog, { imageIds: ["floral-front"] }));
+    assert.throws(() => requireProductClassification({ ...plain, productType: "Shoe" }, catalog), /CLASSIFICATION_RULES_NOT_MET/);
+    assert.equal(selected.productType, type);
+    assert.deepEqual(buildClassificationSyncFields({ classification: selected, collectionIds: [general.id], tags: [] }).collectionsToJoin, []);
+    assert.deepEqual(buildClassificationSyncFields({ classification: manual, collectionIds: [floral.id], tags: [] }).collectionsToJoin, [floral.id]);
+  }
+});
+
+test("live rule verification uses the outgoing type and tags and handles all and any conditions", async () => {
+  const id = catalog.collections[0].id;
+  const rule = (column: string, condition: string) => ({ column, relation: "EQUALS", condition });
+  const type = rule("TYPE", "Handbag"), tag = rule("TAG", "flowers"), unknown = rule("VENDOR", "Other");
+  async function check(anyRule: boolean, rules: readonly typeof type[], productType = "Handbag", tags: readonly string[] = []) {
+    return validateLiveProductClassification({ catalog, taxonomyCategory, candidate: { status: "ready", collectionId: id,
+      collectionTags: ["obsolete"], productType, derivedSeoTags: tags, taxonomyCategoryId: taxonomyCategory.id, reason: "Visible motif" },
+      store: { storeId: "two" } as StoreConfig, client: { query: async <T>() => ({
+        collection: { id, ruleSet: { appliedDisjunctively: anyRule, rules } },
+      }) as T } });
+  }
+  assert.equal((await check(false, [type, tag])).status, "needs_review");
+  const mixed = await check(false, [type, tag], "Handbag", ["flowers"]);
+  assert.equal(mixed.status, "ready");
+  assert.deepEqual(buildClassificationSyncFields({ classification: mixed, collectionIds: [id], tags: [] }).tags, ["flowers"]);
+  for (const blocked of [await check(false, [type, tag], "Wallet"), await check(false, [type, unknown]),
+    await check(false, [type, rule("TAG", "asin:private")]), await check(true, [tag, rule("TAG", "animals")])]) {
+    assert.equal(blocked.status, "needs_review");
+    assert.ok(blocked.reason.includes("Cats"));
+  }
+  for (const matched of [await check(true, [type, tag]), await check(true, [unknown, type]),
+    await check(true, [tag, rule("TAG", "animals")], "Handbag", ["Flowers"])]) {
+    assert.equal(matched.status, "ready");
+    const fields = buildClassificationSyncFields({ classification: matched, collectionIds: [id], tags: [] });
+    assert.deepEqual(fields.collectionsToJoin, []);
+    assert.ok(!fields.tags.includes("obsolete"));
+    assert.ok(!fields.tags.includes("animals"));
+  }
+});
+
+test("a physical-product fallback cannot introduce the missing seasonal tag of a smart collection", () => {
+  const smart = { ...catalog, collections: [{ ...catalog.collections[0], title: "Decorative bags",
+    assignment: { mode: "tags" as const, tags: ["holiday"] } }] };
+  const candidate = { status: "ready", collectionId: smart.collections[0].id, productType: "Handbag", reason: "The sold item is a bag",
+    evidence: { imageIds: ["plain"], matchBasis: "physical_product", visualTheme: "Solid color", collectionTheme: "Bags", alternatives: [] } };
+  assert.equal(validateProductClassification(candidate, smart).status, "needs_review");
+  assert.equal(validateProductClassification({ ...candidate, derivedSeoTags: ["holiday"] }, smart).status, "ready");
+  const submitted = { ...candidate, seoTagProfile: { product: "Bag", theme: "", occasion: "", audience: "", isPersonalized: false },
+    searchIntents: testSearchIntents("bag", ["plain"]) };
+  assert.throws(() => requireProductClassification({ ...submitted, evidence: { ...candidate.evidence, matchBasis: undefined } }, smart,
+    { imageIds: ["plain"] }), /CLASSIFICATION_EVIDENCE_REQUIRED/);
+});
+
 test("automatic classification requires image evidence and comparison, not just an available ID", () => {
   const twoCollections = { ...catalog, collections: [...catalog.collections, { id: "other", title: "Seasonal", description: "Seasonal theme" }] };
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Visible cat",
@@ -173,6 +247,28 @@ test("automatic classification requires image evidence and comparison, not just 
   assert.equal(requireProductClassification({ ...candidate, evidence }, twoCollections, options).status, "ready");
   assert.throws(() => requireProductClassification({ ...candidate, evidence: { ...evidence, imageIds: ["invented"] } }, twoCollections, options), /EVIDENCE_REQUIRED/);
   assert.throws(() => requireProductClassification({ ...candidate, evidence: { ...evidence, alternatives: [] } }, twoCollections, options), /EVIDENCE_REQUIRED/);
+});
+
+test("pre-write reads replace stale eligibility in either direction and drop previous smart membership instructions", async () => {
+  const id = catalog.collections[0].id;
+  const candidate = { status: "ready", productType: "Handbag", collectionId: id, taxonomyCategoryId: taxonomyCategory.id,
+    reason: "Verified product", collectionTags: ["old-tag"], collectionMembership: "automatic" };
+  const cached = { ...catalog, collections: [{ ...catalog.collections[0],
+    assignment: { mode: "unsupported" as const, reason: "Old rules" } }] };
+  async function recheck(ruleSet: unknown) {
+    return validateLiveProductClassification({ catalog: cached, candidate, taxonomyCategory,
+      store: { storeId: "local" } as StoreConfig, client: { query: async <T>() => ({
+        collection: { id, title: "Current collection", ruleSet },
+      }) as T } });
+  }
+  const manual = await recheck(null);
+  assert.equal(manual.status, "ready");
+  assert.deepEqual(buildClassificationSyncFields({ classification: manual, collectionIds: [id], tags: [] }),
+    { collectionsToJoin: [id], category: taxonomyCategory.id, tags: [] });
+  const changed = await recheck({ appliedDisjunctively: false, rules: [{ column: "TYPE", relation: "EQUALS", condition: "Wallet" }] });
+  assert.equal(changed.status, "needs_review");
+  assert.match(changed.reason, /Current collection/);
+  assert.throws(() => buildClassificationSyncFields({ classification: changed, collectionIds: [id], tags: [] }));
 });
 
 test("sync projection preserves base tags and never directly joins a tag-based collection", () => {

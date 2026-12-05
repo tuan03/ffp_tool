@@ -52,7 +52,9 @@ const submission = z.object({
     seoTagProfile: z.object({ product: z.string().min(1).max(80), theme: z.string().max(80),
       audience: z.string().max(80), occasion: z.string().max(80), isPersonalized: z.boolean() }).strict()
       .describe("Classification context only, no longer converted into prefixed tags. Use empty strings for theme, audience or occasion when no grounded value exists."),
-    evidence: z.object({ imageIds: z.array(z.string().min(1)).min(1), visualTheme: z.string().min(1).max(1000),
+    evidence: z.object({ imageIds: z.array(z.string().min(1)).min(1),
+      matchBasis: z.enum(["visual_theme", "physical_product"]).optional().describe("How the images justify this collection. Use physical_product for a general identity-based fallback."),
+      visualTheme: z.string().min(1).max(1000),
       collectionTheme: z.string().min(1).max(1000), alternatives: z.array(z.object({ collectionId: z.string().min(1),
         whyNotChosen: z.string().min(1).max(1000) }).strict()).max(3) }).strict().optional(),
   }).strict().optional()
@@ -110,9 +112,11 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CLASSIFICATION_SEO_TAGS_INVALID: "Supply 9-50 distinct searchIntents covering the supported buyer intents, with a concise natural English tag, intent, valid imageIds and a specific evidence reason. Remove technical prefixes, long phrases and unsupported personalization. Keep seoTagProfile consistent with audit; preserve draft and resubmit.",
       CLASSIFICATION_PERSONALIZATION_CONFLICT: "Set seoTagProfile.isPersonalized true only with verified_custom, and false with verified_static or error. Reassess the main image: one plausible buyer-specific name, initials, date or number can be sufficient evidence when its placement fits personalization.",
       CLASSIFICATION_CATALOG_UNAVAILABLE: "Keep all SEO work. Retry reading context later; do not invent a collection or claim completion. If unavailable after bounded retries, report this blocker for operator recovery.",
-      CLASSIFICATION_UNRESOLVED: "Compare the viewed product theme and identity with this store's collections. Select the best grounded match and submit ready with a new requestId. Preserve SEO. If no match is justified, report the blocker; never force a choice.",
-      CLASSIFICATION_RULES_UNSUPPORTED: "The selected collection has rules that cannot be safely fulfilled by tags alone. Report the blocker; do not substitute a semantically unrelated collection just to pass.",
-      CLASSIFICATION_EVIDENCE_REQUIRED: "Read context and compare all collections, including tag-based ones. Add evidence with valid imageIds, visualTheme, collectionTheme and a different catalog collectionId with whyNotChosen (unless only one collection exists). A shared product type is not proof of a shared theme. Keep SEO and resubmit with a new requestId.",
+      CLASSIFICATION_UNRESOLVED: "Compare this variant's images with all relevant catalog entries. Prefer a grounded thematic match, then a clearly applicable general collection for the physical product. Report unresolved or ambiguous choices with their collectionIds.",
+      CLASSIFICATION_RULES_UNSUPPORTED: "Refresh the store catalog. If membership still cannot be verified for an appropriate collection, report this code with its collectionId. Preserve the draft and the independently identified product type.",
+      CLASSIFICATION_RULES_NOT_MET: "Check the catalog's any/all rules against the true outgoing product type and grounded tags. Use another collection only when the image supports it. Otherwise report this code with the collectionId.",
+      CLASSIFICATION_CANDIDATES_REQUIRED: "Report two or three distinct catalog collectionIds for an ambiguous choice. Include the affected collectionId when its membership rules are not met.",
+      CLASSIFICATION_EVIDENCE_REQUIRED: "Use this variant's image IDs and state evidence.matchBasis (visual_theme or physical_product). Explain the chosen collection and compare a different catalog ID when alternatives exist. A physical-product fallback requires independently verified tags. Keep the draft and resubmit with a new requestId.",
       IMAGE_VIEW_REQUIRED: "Fetch every imageId with job_get_image under the current lease before analysis.",
       INVALID_ANALYSIS: "Read ffp://seo-worker/contracts analysis schema. Evidence must cover exactly all supplied imageIds; use only grounded observations.",
       PREAUREUM_OPTIONAL_WALLET_CONTENT: "Use walletPolicy in job context. Repair only the listed fields and reuse valid checkpoints. Focus keywords, title, copy and classification on the handbag. A wallet FAQ must use walletPolicy.allowedFaq verbatim when supplied.",
@@ -166,7 +170,20 @@ export function createWorkerMcpServer(repository: SeoWorkerRepository, workflow:
   server.registerTool("job_choose_keywords", { description: "Check same-store keyword conflicts before saving selection.", inputSchema: { ...mutation, keywords: z.array(z.string().min(1).max(120)).min(1).max(10), reason: z.string().min(1).max(4000) }, annotations: write }, input => safe(() => workflow.keywords(token, input.lease, input.requestId, input.keywords, input.reason)));
   server.registerTool("job_submit_draft", { description: "Check live source and submit to existing validators, without approval or publication.", inputSchema: { ...mutation, submission }, annotations: write }, input => safe(() => workflow.submit(token, input.lease, input.requestId, input.submission)));
   server.registerTool("job_status", { description: "Read result status of a job assigned to this machine.", inputSchema: { jobId: label }, annotations: read }, input => safe(() => repository.jobResult(token, input.jobId)));
-  for (const name of ["job_release", "job_report_failure"]) server.registerTool(name, { description: "Release work with a stable error code and explicit retry decision.", inputSchema: { ...mutation, code: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/), retryable: z.boolean() }, annotations: write }, input => safe(() => repository.release(token, input.lease, input)));
+  for (const name of ["job_release", "job_report_failure"]) server.registerTool(name, {
+    description: "Release work with a stable error code and explicit retry decision. For a classification blocker include the affected catalog collectionIds (up to three).",
+    inputSchema: { ...mutation, code: z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/), retryable: z.boolean(),
+      collectionIds: z.array(z.string().max(100).regex(/^gid:\/\/shopify\/Collection\/\d+$/)).max(3).optional() }, annotations: write,
+  }, input => safe(async () => {
+    const collectionIds = [...new Set(input.collectionIds)];
+    if (!input.retryable && ((input.code === "CLASSIFICATION_AMBIGUOUS" && collectionIds.length < 2)
+      || (input.code === "CLASSIFICATION_RULES_NOT_MET" && !collectionIds.length))) {
+      throw new SeoWorkerError("CLASSIFICATION_CANDIDATES_REQUIRED");
+    }
+    const titles = input.code.startsWith("CLASSIFICATION_") && !input.retryable && collectionIds.length
+      ? await workflow.classificationCollectionTitles(token, collectionIds) : [];
+    return repository.release(token, input.lease, input, titles);
+  }));
   registerPerformanceTools(server, "", "", performance, () => repository.identify(token));
   server.registerTool("worker_select_store", {
     description: "Select any store. Read worker_status first and pass its storeId as expectedStoreId. Finish any active run first; existing sessions are fenced. Register a fresh session for Queue work after switching. Always verify worker_status after selection. No approval or publication.",

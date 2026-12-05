@@ -165,6 +165,8 @@ export interface GptSeoJob extends GptSeoEnqueue {
   readonly checkpoints: Partial<Record<GptStage, unknown>>;
   readonly result?: unknown;
   readonly error?: string;
+  /** Titles resolved from this store's catalog when a worker reports a classification blocker. */
+  readonly classificationCollectionTitles?: readonly string[];
   readonly finalizeAttempts?: number;
   readonly nextAttemptAt?: number;
   readonly finalizerToken?: string;

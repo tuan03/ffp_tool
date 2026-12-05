@@ -101,6 +101,14 @@ test("presents safe batch owner labels without credentials", () => {
   assert.equal(getBatchOwnerLabel("future_worker"), "future worker");
 });
 
+test("queue explains collection blockers with the store's candidate titles and supports older jobs", () => {
+  const job = createJob({ id: "blocked", title: "Example", status: "WAITING_INPUT" });
+  const summary = getJobIssueSummary({ ...job, error: "CLASSIFICATION_AMBIGUOUS", classificationCollectionTitles: ["Florals", "Botanical"] });
+  assert.match(summary ?? "", /Florals.*Botanical/);
+  assert.match(getJobIssueSummary({ ...job, error: "CLASSIFICATION_RULES_NOT_MET" }) ?? "", /điều kiện/i);
+  assert.match(getJobIssueSummary({ ...job, error: "CLASSIFICATION_UNRESOLVED" }) ?? "", /collection/i);
+});
+
 test("falls back to readable values when the server introduces a new provider or status", () => {
   assert.deepEqual(getProviderPresentation("future_ai"), {
     label: "future ai",

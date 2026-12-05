@@ -187,6 +187,30 @@ class DurableBatchTests(unittest.TestCase):
         self.assertFalse(self.service.snapshot("store-a")["machines"][0]["enabled"])
         self.assertEqual(self.claimed, [])
 
+    def test_classification_blocker_forwards_only_this_products_collection_ids(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        ids = ["gid://shopify/Collection/11", "gid://shopify/Collection/12"]
+        with self.assertRaises(HTTPException):
+            s.record_blocker(batch, work["ticket"], "CLASSIFICATION_AMBIGUOUS", ["wrong id"])
+        with self.assertRaises(HTTPException):
+            s.record_blocker(batch, work["ticket"], "CLASSIFICATION_AMBIGUOUS", [ids[0], ids[0]])
+        with self.assertRaises(HTTPException):
+            s.record_blocker(batch, work["ticket"], "IMAGE_UNUSABLE", ids)
+        s.record_blocker(batch, work["ticket"], "CLASSIFICATION_AMBIGUOUS", ids)
+        s.receive("machine", {**work, "reason": "PRODUCT_FAILED"})
+        failures = [call.kwargs for call in s.gateway.tool.call_args_list if call.args[1] == "job_report_failure"]
+        self.assertEqual(failures[0]["collectionIds"], ids)
+        self.assertEqual(failures[0]["code"], "CLASSIFICATION_AMBIGUOUS")
+        second = s.claim("machine")
+        self.assertNotEqual(second["jobId"], work["jobId"])
+        s.record_blocker(batch, second["ticket"], "IMAGE_UNUSABLE")
+        s.receive("machine", {**second, "reason": "PRODUCT_FAILED"})
+        failures = [call.kwargs for call in s.gateway.tool.call_args_list if call.args[1] == "job_report_failure"]
+        self.assertEqual(len(failures), 2)
+        self.assertNotIn("collectionIds", failures[1])
+
     def test_only_saved_work_resets_continuations_and_reconnect_keeps_the_budget(self):
         s = self.service
         batch = s.start("store-a", self.body)
