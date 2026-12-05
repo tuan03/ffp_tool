@@ -12,6 +12,9 @@ from urllib.parse import urlsplit, urlunsplit
 from .client_config import server_data_scope
 
 
+DEFAULT_PUBLIC_SERVER_URL = "https://ffp.b6-team.com"
+
+
 def setup_config_path() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home())
     return Path(base) / "FFP Amazon Crawler" / "connection.json"
@@ -19,6 +22,24 @@ def setup_config_path() -> Path:
 
 def server_setup_config_path(server_url: str) -> Path:
     return setup_config_path().parent / "connections" / f"{server_data_scope(server_url)}.json"
+
+
+def public_server_migration(original: Mapping[str, object]) -> dict[str, object] | None:
+    old_url = str(original.get("serverUrl") or "").strip().lower().rstrip("/")
+    if old_url not in {"https://ffp.b6-team.site", "https://ffp.b6-team.site:443"}:
+        return None
+    try:
+        saved = read_setup_payload(server_setup_config_path(DEFAULT_PUBLIC_SERVER_URL))
+    except (OSError, ValueError):
+        saved = {}
+    target_url = str(saved.get("serverUrl") or "").strip().lower().rstrip("/")
+    if target_url in {DEFAULT_PUBLIC_SERVER_URL, DEFAULT_PUBLIC_SERVER_URL + ":443"}:
+        return saved
+    # Keep the old identity, credentials and outbox scoped to their original server.
+    portable_settings = ("displayName", "maxConcurrentInputs", "limits", "outbox", "autoConnect",
+                         "authMode", "proxyConfigPath", "trustedSignerThumbprints")
+    preferences = {key: original[key] for key in portable_settings if key in original}
+    return {**preferences, "serverUrl": DEFAULT_PUBLIC_SERVER_URL}
 
 
 def read_setup_payload(path: Path | None) -> dict[str, object]:

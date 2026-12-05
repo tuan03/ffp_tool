@@ -37,6 +37,7 @@ from ..review_engine import crawl_reviews_with_agent
 from ..observability import redact, safe_fields, write_log
 from ..runtime_resources import sample_resources
 from . import AGENT_VERSION
+from .client_tls import agent_tls_context, open_agent_url
 from .client_config import AgentConfig
 from .agent_runtime_config import AgentRuntimeConfig
 from .client_dashboard_state import DashboardState
@@ -1147,6 +1148,7 @@ class DistributedCrawlerAgent:
             try:
                 async with websockets.connect(
                     self.config.websocket_url,
+                    ssl=agent_tls_context() if self.config.websocket_url.startswith("wss://") else None,
                     **({"additional_headers": {"Authorization": "Bearer " + self._agent_key}} if self._agent_key else {}),
                     open_timeout=15,
                     ping_interval=20,
@@ -2069,7 +2071,7 @@ class DistributedCrawlerAgent:
                 raise ValueError("AGENT_ORIGIN_MISMATCH")
             request.add_header("Authorization", "Bearer " + self._agent_key)
             return credential_request(request)
-        return urllib.request.urlopen(request, timeout=60)
+        return open_agent_url(request, timeout=60)
 
     def _upload_asset(self, job_id: str, filename: str, data: bytes, assignment=None) -> None:
         safe_job_id = "".join(c for c in job_id if c.isalnum() or c in ("-", "_"))

@@ -10,6 +10,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import AGENT_VERSION
+from .client_tls import agent_tls_context
+
 
 def validate_secure_origin(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
@@ -65,7 +68,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def credential_request(request: urllib.request.Request):
-    return urllib.request.build_opener(_NoRedirect()).open(request, timeout=60)
+    request.add_header("User-Agent", f"FFP-Amazon-Crawler-Agent/{AGENT_VERSION}")
+    return urllib.request.build_opener(
+        _NoRedirect(), urllib.request.HTTPSHandler(context=agent_tls_context())
+    ).open(request, timeout=60)
 
 
 def store_credential(store, origin: str, key: str) -> str:

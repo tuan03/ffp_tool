@@ -57,7 +57,7 @@ begin
     'The client connects outbound to this address. No inbound Windows port is required.');
   ServerPage.Add('Server URL:', False);
   ServerPage.Add('Display name:', False);
-  ServerPage.Values[0] := ExpandConstant('{param:SERVERURL|}');
+  ServerPage.Values[0] := ExpandConstant('{param:SERVERURL|https://ffp.b6-team.com}');
   ServerPage.Values[1] := ExpandConstant('{param:DISPLAYNAME|}') ;
   if ServerPage.Values[1] = '' then
     ServerPage.Values[1] := GetComputerNameString();

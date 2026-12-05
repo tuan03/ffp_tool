@@ -151,6 +151,8 @@ def _is_temporary_download_error(error: BaseException) -> bool:
 
 def download_zip(manifest: dict, destination: Path, progress=lambda count, total: None,
                  *, on_retry=lambda attempt, error: None, on_stage=lambda stage: None) -> None:
+    from .client_tls import agent_tls_context
+
     part = destination.with_suffix(".part")
     try:
         on_stage('download')
@@ -159,7 +161,8 @@ def download_zip(manifest: dict, destination: Path, progress=lambda count, total
                 progress(0, manifest['size'])
                 request = urllib.request.Request(require_https(manifest['url']),
                     headers={'User-Agent': 'FFP-Agent-Updater', 'Accept': 'application/octet-stream'})
-                with urllib.request.build_opener(SecureRedirect()).open(request, timeout=30) as response:
+                opener = urllib.request.build_opener(SecureRedirect(), urllib.request.HTTPSHandler(context=agent_tls_context()))
+                with opener.open(request, timeout=30) as response:
                     with part.open("xb") as output:
                         count = 0
                         while chunk := response.read(1024 * 1024):

@@ -12,7 +12,7 @@ from queue import Empty, Queue
 from PIL import ImageTk
 
 from .client_branding import load_agent_logo, set_agent_window_icon
-from .client_setup import build_setup_payload
+from .client_setup import DEFAULT_PUBLIC_SERVER_URL, build_setup_payload
 from .instance_lock import AgentAlreadyRunningError
 
 
@@ -59,9 +59,10 @@ class AgentConnectionWindow:
         ttk.Label(heading, text="FFP Agent", style="SetupTitle.TLabel").pack(side="left")
         ttk.Label(shell, text="Kết nối máy này với server để nhận công việc.").grid(row=1, column=0, sticky="w", pady=(4, 16))
         configured_url = str(original.get("serverUrl") or "")
-        self.server = tk.StringVar(value="" if configured_url == "https://crawler.example.com" else configured_url)
+        is_new_profile = configured_url in {"", "https://crawler.example.com"}
+        self.server = tk.StringVar(value=DEFAULT_PUBLIC_SERVER_URL if is_new_profile else configured_url)
         self.name = tk.StringVar(value=str(original.get("displayName") or socket.gethostname()))
-        self.concurrency = tk.StringVar(value="1" if not self.server.get() else str(original.get("maxConcurrentInputs") or 1))
+        self.concurrency = tk.StringVar(value="1" if is_new_profile else str(original.get("maxConcurrentInputs") or 1))
         for row, label, variable in ((2, "Địa chỉ server", self.server), (4, "Tên agent", self.name)):
             ttk.Label(shell, text=label).grid(row=row, column=0, sticky="w")
             ttk.Entry(shell, textvariable=variable).grid(row=row + 1, column=0, sticky="ew", pady=(4, 12))

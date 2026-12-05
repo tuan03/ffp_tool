@@ -1,7 +1,7 @@
 {
-  "serverUrl": "https://crawler.example.com",
+  "serverUrl": "https://ffp.b6-team.com",
   "displayName": "",
-  "maxConcurrentInputs": 4,
+  "maxConcurrentInputs": 1,
   "outbox": {
     "maxBytes": 1073741824,
     "maxRecords": 10000,

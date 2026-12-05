@@ -13,7 +13,6 @@ import tempfile
 import threading
 import time
 from copy import deepcopy
-import urllib.request
 import uuid
 from pathlib import Path
 from queue import Empty, Queue
@@ -22,6 +21,7 @@ from typing import Any
 from . import AGENT_VERSION
 from .client_agent import DistributedCrawlerAgent
 from .client_branding import load_agent_logo
+from .client_tls import open_agent_url
 from .client_storage_pressure import storage_warning_text
 from .update_diagnostics import safe_update_error, update_failure_message, UPDATE_STAGE_LABELS
 
@@ -150,7 +150,7 @@ class TrayApplication:
             from .zip_release import build_release_catalog_request
             request = build_release_catalog_request(
                 f"{self.agent.config.server_url}/api/v1/agent-release", AGENT_VERSION)
-            with urllib.request.urlopen(request, timeout=15) as response:
+            with open_agent_url(request, timeout=15) as response:
                 payload = json.loads(response.read(65537).decode("utf-8"))
             from .zip_release import verify_release
             manifest = verify_release(payload.get("release"))

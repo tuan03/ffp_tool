@@ -92,8 +92,8 @@ def launch_agent_update(command_id: str, target_version: str, project_root: Path
     from .release_trust import TRUSTED_RELEASE_KEYS
     if TRUSTED_RELEASE_KEYS:
         import tempfile
-        import urllib.request
         from .client_config import AgentConfig
+        from .client_tls import open_agent_url
         from . import AGENT_VERSION
         from .zip_release import build_release_catalog_request, verify_release, require_compatible, download_zip
         from .zip_updater import prepare_update, launch_prepared_update
@@ -101,7 +101,7 @@ def launch_agent_update(command_id: str, target_version: str, project_root: Path
             config = AgentConfig.load(config_path)
             release_request = build_release_catalog_request(
                 config.server_url + "/api/v1/agent-release", AGENT_VERSION)
-            with urllib.request.urlopen(release_request, timeout=30) as response:
+            with open_agent_url(release_request, timeout=30) as response:
                 payload = json.loads(response.read(65537))
             manifest = verify_release(payload["release"])
             require_compatible(manifest, AGENT_VERSION, payload["serverVersion"], payload["protocolVersion"])

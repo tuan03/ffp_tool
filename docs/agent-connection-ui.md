@@ -2,7 +2,7 @@
 
 Normal Windows startup presents a connection form before starting the worker.
 It accepts an HTTP(S) server origin, display name and 1–16 concurrent inputs.
-Fresh packages suggest one concurrent input. Existing configuration values are
+Fresh packages suggest `https://ffp.b6-team.com` and one concurrent input. Existing configuration values are
 preserved. Auto-connect is opt-in; no completed connection is claimed until the
 existing worker protocol receives and reconciles `hello_ack`.
 
@@ -17,6 +17,19 @@ Explicit `--config ... --start-minimized` remains a background launch, so an upd
 can reconnect the safely paused agent without interrupting its recovery flow.
 `AMAZON_COORDINATOR_URL` continues to override the selected origin and is disclosed
 in the form. Proxy and relative data paths retain their original absolute location.
+
+Starting with 5.3.21, the Windows Agent ships public certificate authorities and
+also loads the machine's trust store for HTTPS and secure WebSockets. Administrators
+can specify their own trust store with `SSL_CERT_FILE` or `SSL_CERT_DIR`.
+
+If an older Agent cannot reach the update service, exit it from the system tray,
+download the Windows ZIP from Distributed Crawler in a browser, extract it into
+a new folder and start `FFPAmazonCrawlerAgent.exe`. An ordinary desktop launch
+detects the former public address `https://ffp.b6-team.site` and offers the new
+address even when auto-connect was enabled. Select **Kết nối** to save the change.
+An existing profile for the new address is reused. In Agent Key mode, a first
+connection to the new address requires a key for that address. Work waiting
+to be uploaded to the previous address stays in its own local database.
 
 Advanced settings edit thread limits, browser limits, headless mode and an optional
 proxy configuration file. Server-managed settings can override these limits; the
@@ -38,6 +51,3 @@ safe disconnect. A persisted pause is preserved after reconnecting.
 The dashboard has Work, History and Settings tabs, grouped metrics and on-demand
 task details. Closing its window still hides it to the system tray. Destructive
 cleanup and update actions are placed under a secondary menu and retain safeguards.
-
-Release artifacts need a fresh Windows build. This change does not publish a release
-or deploy the Coordinator, and does not modify an agent already running on a user's machine.

@@ -9,6 +9,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/modules/amazon-crawler"))
 from engine.distributed import AGENT_VERSION
 from engine.distributed.client_config import AgentConfig
+from engine.distributed.client_setup import DEFAULT_PUBLIC_SERVER_URL
 from engine.distributed.client_store import ClientStore
 
 
@@ -17,6 +18,9 @@ def main() -> None:
     parser.add_argument("executable", type=Path)
     args = parser.parse_args()
     executable = args.executable.resolve(strict=True)
+    defaults = json.loads((executable.parent / "agent.json").read_text(encoding="utf-8-sig"))
+    if defaults.get("serverUrl") != DEFAULT_PUBLIC_SERVER_URL or defaults.get("maxConcurrentInputs") != 1:
+        raise RuntimeError("Packaged Agent has incorrect first-run connection settings.")
     with tempfile.TemporaryDirectory(prefix="ffp-zip-smoke-") as temporary:
         root = Path(temporary)
         config = root / "agent.json"
@@ -34,7 +38,7 @@ def main() -> None:
         report = json.loads(receipt.read_text(encoding="utf-8"))
         if report != {"status": "PASS", "version": AGENT_VERSION, "clientId": identity}:
             raise RuntimeError("Packaged Agent reported unexpected version, database or identity.")
-        print(f"PASS: packaged Agent {AGENT_VERSION}, offline startup, paused database, stable identity.")
+        print(f"PASS: packaged Agent {AGENT_VERSION}, public server default, TLS trust, offline startup, paused database, stable identity.")
 
 
 if __name__ == "__main__":

@@ -11,6 +11,36 @@ from engine.distributed.client_setup import build_setup_payload, disconnect_bloc
 
 
 class AgentSetupTests(unittest.TestCase):
+    def test_packaged_defaults_point_to_public_server_with_one_slot(self):
+        from engine.distributed.client_setup import DEFAULT_PUBLIC_SERVER_URL
+        template = Path(__file__).resolve().parents[5] / "config/amazon-crawler-agent.example.json"
+        configured = json.loads(template.read_text(encoding="utf8"))
+        self.assertEqual(configured["serverUrl"], DEFAULT_PUBLIC_SERVER_URL)
+        self.assertEqual(DEFAULT_PUBLIC_SERVER_URL, "https://ffp.b6-team.com")
+        self.assertEqual(configured["maxConcurrentInputs"], 1)
+
+    def test_public_origin_change_preserves_each_origins_own_profile(self):
+        from engine.distributed.client_setup import public_server_migration, server_setup_config_path
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"LOCALAPPDATA": directory}):
+            old = {"serverUrl": "https://FFP.B6-TEAM.SITE:443/", "authMode": "key", "displayName": "Desk",
+                   "dataDirectory": "/old-profile", "maxConcurrentInputs": 3, "autoConnect": True}
+            migrated = public_server_migration(old)
+            self.assertEqual(migrated["serverUrl"], "https://ffp.b6-team.com")
+            self.assertEqual((migrated["authMode"], migrated["maxConcurrentInputs"]), ("key", 3))
+            self.assertNotIn("dataDirectory", migrated)
+            target = server_setup_config_path(migrated["serverUrl"])
+            self.assertFalse(target.exists())
+            target.parent.mkdir(parents=True)
+            target.write_text("{damaged", encoding="utf-8")
+            self.assertEqual(public_server_migration(old), migrated)
+            self.assertEqual(target.read_text(encoding="utf-8"), "{damaged")
+            current = {**migrated, "displayName": "Existing COM", "dataDirectory": str(Path(directory) / "com-data")}
+            save_setup_payload(target, current)
+            self.assertEqual(public_server_migration(old), current)
+            for url in ("http://localhost:3011", "https://other.test", "https://ffp.b6-team.site:8443",
+                        "https://ffp.b6-team.site.other.test", "https://ffp.b6-team.com"):
+                self.assertIsNone(public_server_migration({"serverUrl": url}))
+
     def test_validates_origin_name_and_concurrency_without_silent_clamping(self):
         payload = build_setup_payload({}, server_url="https://CRAWLER.test/", display_name="Desk", concurrency="2", auto_connect=False)
         self.assertEqual(payload["serverUrl"], "https://crawler.test")
@@ -100,6 +130,32 @@ class AgentSetupTests(unittest.TestCase):
             self.assertEqual(json.loads(source.read_text()), original)
 
     @unittest.skipUnless(os.name == "nt", "Windows desktop lifecycle")
+    def test_desktop_prompts_before_switching_an_autoconnecting_public_profile(self):
+        from engine.distributed.client_main import _run_desktop, build_parser
+        from engine.distributed.client_setup import DEFAULT_PUBLIC_SERVER_URL, server_setup_config_path, setup_config_path
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "LOCALAPPDATA": directory, "PROGRAMDATA": directory, "AMAZON_COORDINATOR_URL": "",
+        }):
+            previous = {"serverUrl": "https://ffp.b6-team.site", "autoConnect": True, "displayName": "Desk"}
+            preferences = setup_config_path()
+            save_setup_payload(preferences, previous)
+            old_profile = server_setup_config_path(previous["serverUrl"])
+            save_setup_payload(old_profile, previous)
+            target = server_setup_config_path(DEFAULT_PUBLIC_SERVER_URL)
+            with patch("engine.distributed.client_main._resolve_config_path", return_value=old_profile), \
+                 patch("engine.distributed.client_connection_window.AgentConnectionWindow") as window, \
+                 patch("engine.distributed.client_agent.DistributedCrawlerAgent") as worker:
+                window.return_value.run.return_value = None
+                self.assertEqual(_run_desktop(build_parser().parse_args([])), 0)
+                window.assert_called_once()
+                self.assertEqual(window.call_args.args[0]["serverUrl"], DEFAULT_PUBLIC_SERVER_URL)
+                worker.assert_not_called()
+                self.assertEqual(read_setup_payload(old_profile), previous)
+                self.assertEqual(read_setup_payload(preferences), previous)
+                self.assertFalse(target.exists())
+
+    @unittest.skipUnless(os.name == "nt", "Windows desktop lifecycle")
     def test_desktop_cancel_never_starts_worker(self):
         from engine.distributed.client_main import _run_desktop, build_parser
         with tempfile.TemporaryDirectory() as directory:
@@ -151,6 +207,8 @@ class AgentConnectionWindowTests(unittest.TestCase):
         window = AgentConnectionWindow({}, prepare)
         try:
             window.root.withdraw()
+            self.assertEqual(window.server.get(), "https://ffp.b6-team.com")
+            window.server.set("")
             window.submit()
             self.assertFalse(window._busy)
             prepare.assert_not_called()

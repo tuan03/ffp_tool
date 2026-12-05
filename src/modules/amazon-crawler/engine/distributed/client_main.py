@@ -69,7 +69,8 @@ def _resolve_config_path(explicit_path: Path | None) -> Path | None:
 def _run_desktop(arguments: argparse.Namespace) -> int:
     from .client_config import AgentConfig
     from .client_agent import DistributedCrawlerAgent
-    from .client_setup import read_setup_payload, save_setup_payload, server_setup_config_path, setup_config_path
+    from .client_setup import (DEFAULT_PUBLIC_SERVER_URL, public_server_migration, read_setup_payload,
+                               save_setup_payload, server_setup_config_path, setup_config_path)
     from .client_connection_window import AgentConnectionWindow
     from .client_tray import TrayApplication
 
@@ -95,6 +96,14 @@ def _run_desktop(arguments: argparse.Namespace) -> int:
             return 0
         except (ValueError, OSError):
             force_setup = True
+        if arguments.config is None and not os.environ.get("AMAZON_COORDINATOR_URL"):
+            updated = public_server_migration(original)
+            if updated is not None:
+                original = updated
+                source = server_setup_config_path(DEFAULT_PUBLIC_SERVER_URL)
+                error = "Server FFP đã chuyển sang ffp.b6-team.com. Bấm Kết nối để lưu địa chỉ mới."
+                force_setup = True
+                continue
         if force_setup or original.get("autoConnect") is not True:
             def prepare(payload: dict[str, object], key: str) -> None:
                 profile_path = server_setup_config_path(str(payload["serverUrl"]))
@@ -191,7 +200,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             from . import AGENT_VERSION
             from .client_store import ClientStore
             if getattr(sys, "frozen", False):
+                from .client_tls import agent_tls_context
                 from .seo_cli_runner import source_skill
+                agent_tls_context()
                 source_skill()
             store = ClientStore(config.data_directory / "agent.sqlite3")
             healthy = store.self_test_database_integrity() and store.zip_update_pending_count() == 0 and store.is_paused()

@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+import certifi
 
 repository_root = Path(SPECPATH).parents[1]
 amazon_root = repository_root / "src" / "modules" / "amazon-crawler"
@@ -14,6 +15,7 @@ analysis = Analysis(
     pathex=[str(amazon_root)],
     binaries=[],
     datas=[
+        (certifi.where(), "certifi"),
         (str(browser_root), "ms-playwright"),
         (str(repository_root / "tools/seo-agent-pack/skill/SKILL.md"), "."),
         (str(brand_assets / "ffp-logo.png"), "public"),
