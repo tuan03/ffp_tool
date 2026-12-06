@@ -18,6 +18,7 @@ from .seo_cli_models import SeoCliBatch as Batch, SeoCliCredential, SeoCliGrant 
 
 
 AUTO_RECHECK = {"AGENT_DISCONNECTED", "LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"}
+AWAITING_DELIVERY = {"VALIDATING", "REVIEW_READY"}
 
 
 def public_batch(batch):
@@ -38,6 +39,8 @@ def apply_outcome(batch, outcome, reason, db=None):
         batch.status = "paused"
         if reason in AUTO_RECHECK and "deadline" in state:
             state["secondsLeft"] = max(0, int(state.pop("deadline") - time.time()))
+        if reason in ("LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"):
+            state["recheckAfter"] = time.time() + 15
     else:
         job = state["jobIds"][state["cursor"]]
         if db is not None:
@@ -322,10 +325,47 @@ class SeoCli:
                         return None, batch.id
                 return self.prepare(db, batch), batch.id
             except GatewayError as error:
-                apply_outcome(batch, "pause", str(error))
-                if str(error) in ("LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"):
-                    batch.state = {**batch.state, "recheckAfter": time.time() + 15}
+                self._pause_gateway_error(batch, error)
                 return None, batch.id
+
+    @staticmethod
+    def _pause_gateway_error(batch, error):
+        reason = str(error)
+        if batch.state.get("lease") and reason in ("STALE_LEASE", "JOB_NOT_FOUND"):
+            reason = "LEASE_RECOVERY_PENDING"
+        elif batch.state.get("blocker") and reason in ("GATEWAY_UNAVAILABLE", "GATEWAY_HTTP_502", "GATEWAY_HTTP_503", "GATEWAY_HTTP_504"):
+            reason = "CHECK_DELIVERY"
+        apply_outcome(batch, "pause", reason)
+
+    def _settle_product_blocker(self, db, batch, token, product, *, reported_failure=False):
+        state = batch.state
+        code = state.get("blocker")
+        if not code and product["status"] == "NEEDS_CHANGES":
+            # Older gateways did not expose a repair count in job_status.
+            exhausted = product["repairCount"] >= 2 if "repairCount" in product else reported_failure
+            if exhausted:
+                code = "VALIDATION_REPAIR_EXHAUSTED"
+                batch.state = {**state, "blocker": code}
+        if not code:
+            return False
+        if product["status"] in AWAITING_DELIVERY:
+            raise GatewayError("CHECK_DELIVERY")
+        lease = state["lease"]
+        collection_ids = state.get("blockerCollectionIds")
+        self.gateway.tool(token, "job_report_failure", lease=lease, code=code, retryable=False,
+                          requestId="failed-" + lease["leaseId"],
+                          **({"collectionIds": collection_ids} if collection_ids else {}))
+        # A delivery can win the race with release. Preserve its run until
+        # run_status confirms the receipt, even if the agent reported a blocker.
+        if self.gateway.tool(token, "job_status", jobId=lease["jobId"])["status"] in AWAITING_DELIVERY:
+            raise GatewayError("CHECK_DELIVERY")
+        run = self.gateway.tool(token, "run_finish", sessionId=state["session"], runId=state["run"],
+                                requestId="finish-" + lease["leaseId"])
+        if run.get("successful") == 1:
+            apply_outcome(batch, "delivered", "", db)
+        else:
+            apply_outcome(batch, "failed", code, db)
+        return True
 
     def prepare(self, db, batch):
         token = self.token(db, batch)
@@ -369,7 +409,8 @@ class SeoCli:
                         return
                     call("run_finish", sessionId=state["session"], runId=state["run"], requestId="recover-" + base)
                     failed = observed["state"] in ("FAILED_FINAL", "BLOCKED") and observed["runId"] == state["run"]
-                    apply_outcome(batch, "failed" if failed else "skipped", "CLI_PRODUCT_FAILED" if failed else "JOB_UNAVAILABLE", db)
+                    code = state.get("blocker") or "CLI_PRODUCT_FAILED"
+                    apply_outcome(batch, "failed" if failed else "skipped", code if failed else "JOB_UNAVAILABLE", db)
                     return
                 state.pop("lease")
                 state["claimKey"] = uuid.uuid4().hex
@@ -382,19 +423,22 @@ class SeoCli:
                 apply_outcome(batch, "skipped", claimed.get("stopReason", "JOB_UNAVAILABLE"), db)
                 return
             state["lease"] = claimed["lease"]
+            batch.state = dict(state)
         product_status = call("job_status", jobId=job)
         job_status = product_status["status"]
+        if self._settle_product_blocker(db, batch, token, product_status):
+            return
         state["productLabel"] = str(product_status.get("sourceIdentity") or job)[:200]
         ticket = secrets.token_urlsafe(32)
         state["ticketHash"] = hashlib.sha256(ticket.encode()).hexdigest()
         deadline = state.setdefault("deadline", int(time.time()) + state.pop("secondsLeft", 45 * 60))
         if deadline <= time.time():
-            raise GatewayError("CHECK_DELIVERY" if job_status in ("VALIDATING", "REVIEW_READY") else "CLI_TIMEOUT")
+            raise GatewayError("CHECK_DELIVERY" if job_status in AWAITING_DELIVERY else "CLI_TIMEOUT")
         state["reason"] = ""
         batch.state, batch.status = state, "running"
         return {"type": "seo_cli_assignment", "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
                 "productLabel": state["productLabel"], "processed": state["cursor"], "total": len(state["jobIds"]),
-                "awaitDelivery": job_status in ("VALIDATING", "REVIEW_READY"), "secondsLeft": max(1, int(deadline - time.time())),
+                "awaitDelivery": job_status in AWAITING_DELIVERY, "secondsLeft": max(1, int(deadline - time.time())),
                 **{k: state[k] for k in ("runner", "model", "effort")}}
 
     @staticmethod
@@ -459,24 +503,14 @@ class SeoCli:
                     apply_outcome(batch, "delivered", "", db)
                     return
                 reason = body.get("reason")
-                if reason == "CLI_TIMEOUT" and self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])["status"] in ("VALIDATING", "REVIEW_READY"):
+                product = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])
+                if product["status"] in AWAITING_DELIVERY:
                     reason = "CHECK_DELIVERY"
-                if reason == "PRODUCT_FAILED":
-                    status = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])["status"]
-                    if status not in ("VALIDATING", "REVIEW_READY") and (state.get("blocker") or status == "NEEDS_CHANGES"):
-                        code = state.get("blocker") or "VALIDATION_REPAIR_EXHAUSTED"
-                        collection_ids = state.get("blockerCollectionIds")
-                        self.gateway.tool(token, "job_report_failure", lease=state["lease"], code=code,
-                                          retryable=False, requestId="failed-" + state["lease"]["leaseId"],
-                                          **({"collectionIds": collection_ids} if collection_ids else {}))
-                        self.gateway.tool(token, "run_finish", sessionId=state["session"], runId=state["run"],
-                                          requestId="finish-" + state["lease"]["leaseId"])
-                        apply_outcome(batch, "failed", code, db)
-                        return
-                    reason = "CHECK_DELIVERY" if status in ("VALIDATING", "REVIEW_READY") else "CLI_NO_DRAFT"
+                elif self._settle_product_blocker(db, batch, token, product, reported_failure=reason == "PRODUCT_FAILED"):
+                    return
+                elif reason == "PRODUCT_FAILED":
+                    reason = "CLI_NO_DRAFT"
                 apply_outcome(batch, "pause", reason if isinstance(reason, str) and (reason in REASONS or reason in ("CLI_AUTH", "CLI_QUOTA", "CLI_UNAVAILABLE",
                     "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "CLI_NO_PROGRESS", "AGENT_BUSY")) else "CHECK_DELIVERY")
-                if batch.state["reason"] == "CHECK_DELIVERY":
-                    batch.state = {**batch.state, "recheckAfter": time.time() + 15}
             except GatewayError as error:
-                apply_outcome(batch, "pause", str(error))
+                self._pause_gateway_error(batch, error)

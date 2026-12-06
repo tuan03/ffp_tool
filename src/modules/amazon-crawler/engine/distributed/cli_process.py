@@ -9,17 +9,42 @@ import subprocess
 from .machine_cli import CliError, USER_AGENT
 
 
+HTTP_STATUS = re.compile(
+    r"""\b(?:http(?:/[\d.]+)?(?: error)?|(?:http)?status(?:[ _-]?code)?|code)['"]?[\s:='"]+(401|403|429)\b"""
+    r"|\b(401|403|429)(?=\s+(?:unauthorized|forbidden|too many requests)\b)", re.I)
+AUTH_FAILURE = re.compile(r"\b(?:unauthori[sz]ed|unauthenticated|auth_required|invalid_grant|invalid_token|"
+                          r"(?:authentication|login|sign[- ]in) (?:is )?(?:required|failed|expired)|"
+                          r"(?:please|must|need to) (?:log ?in|sign in)|not (?:logged|signed) in(?:to)?)\b")
+
+
 def classify(message):
-    value = str(message).lower()
+    value = (message.decode("utf-8", "replace") if isinstance(message, bytes) else str(message)).lower()
+    statuses = {match[1] or match[2] for match in HTTP_STATUS.finditer(value)}
     if "cloudflare" in value and ("1010" in value or "challenge" in value):
         return "CLI_EDGE_BLOCKED"
-    if "mcp" in value and ("403" in value or "401" in value):
+    if "mcp" in value and (statuses & {"401", "403"} or "forbidden" in value or "unauthorized" in value):
         return "CLI_MCP_DENIED"
-    if any(word in value for word in ("quota", "resource_exhausted", "rate limit", "usage limit", "capacity", "429")):
+    if "429" in statuses or any(word in value for word in ("quota", "resource_exhausted", "rate limit", "usage limit", "capacity")):
         return "CLI_QUOTA"
-    if any(word in value for word in ("unauth", "login", "sign in", "logged in", "authentication", "401")):
+    if "401" in statuses or AUTH_FAILURE.search(value):
         return "CLI_AUTH"
     return "CLI_UNAVAILABLE"
+
+
+def _acp_error_reason(error):
+    if isinstance(error, dict) and error.get("code") == -32000:  # ACP auth_required
+        return "CLI_AUTH"
+    # Provider errors can be nested in data. Session IDs, request payloads
+    # and other contextual metadata are not diagnostics.
+    def fields(value):
+        if isinstance(value, dict):
+            for key in ("code", "status", "statusCode", "httpStatusCode", "message", "data", "error", "cause", "details"):
+                if key in value:
+                    yield key
+                    yield from fields(value[key])
+        elif isinstance(value, (str, int)):
+            yield str(value)
+    return classify(" ".join(fields(error)))
 
 
 def remember(path, thread_id):
@@ -63,24 +88,31 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
     proc = await asyncio.create_subprocess_exec(work["_binary"], "acp", "--dangerously-skip-permissions", "--sandbox", "--include-default-customizations=false",
         cwd=directory, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=16_000_000, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    stderr_reason = "CLI_UNAVAILABLE"
+    session_ready = False
     async def read_errors():
-        reason = "CLI_UNAVAILABLE"
-        while chunk := await proc.stderr.read(8192):
-            code = classify(chunk)
+        nonlocal stderr_reason
+        while raw := await proc.stderr.readline():
+            line = raw.decode("utf-8", "replace")
+            code = classify(line)
+            # A background login probe can still warn after AGY loaded valid
+            # credentials. Only an RPC rejection or terminal error ends that session.
+            if session_ready and code == "CLI_AUTH" and not (
+                    HTTP_STATUS.search(line) or re.search(r"\b(?:fatal|unauthenticated|unauthorized|invalid_grant|invalid_token)\b", line, re.I)):
+                continue
             if code != "CLI_UNAVAILABLE":
-                reason = code
-        return reason
+                stderr_reason = code
     stderr = asyncio.create_task(read_errors())
     response_text = []
     seq = 0
-    diagnostic = ""
     commands = set()
     async def send(body):
         proc.stdin.write((json.dumps({"jsonrpc": "2.0", **body}) + "\n").encode())
         await proc.stdin.drain()
     async def rpc(method, params):
-        nonlocal seq, diagnostic
+        nonlocal seq, stderr_reason
         seq += 1
+        stderr_reason = "CLI_UNAVAILABLE"
         await send({"id": seq, "method": method, "params": params})
         while line := await proc.stdout.readline():
             msg = json.loads(line)
@@ -99,24 +131,25 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
                     await send({"id": msg["id"], "error": {"code": -32601, "message": "Unsupported client capability"}})
             elif msg.get("id") == seq:
                 if "error" in msg:
-                    code = classify(msg["error"])
+                    code = _acp_error_reason(msg["error"])
                     if code == "CLI_UNAVAILABLE" and method == "session/set_config_option":
                         code = "CLI_MODEL_UNAVAILABLE"
                     raise CliError(code)
                 return msg.get("result", {})
             elif msg.get("method") == "session/update":
-                update = msg.get("params", {}).get("update", {})
+                notification = msg.get("params", {})
+                if params.get("sessionId") and notification.get("sessionId", params["sessionId"]) != params["sessionId"]:
+                    continue
+                update = notification.get("update", {})
                 if update.get("sessionUpdate") == "available_commands_update":
                     commands.clear()
                     commands.update(c.get("name", "").lstrip("/") for c in update.get("availableCommands", []) if isinstance(c, dict))
-                elif update.get("sessionUpdate") == "agent_message_chunk":
-                    content = update.get("content", {}).get("text", "")
-                    response_text.append(content)
-                    code = classify(content) if server_name == "ffp_seo_job" else "CLI_UNAVAILABLE"
-                    if code != "CLI_UNAVAILABLE":
-                        diagnostic = code
-        reason = await stderr
-        raise CliError("CLI_TURN_INTERRUPTED" if method == "session/prompt" and work.get("_goal") and reason == "CLI_UNAVAILABLE" else reason)
+                elif method == "session/prompt" and update.get("sessionUpdate") == "agent_message_chunk":
+                    response_text.append(update.get("content", {}).get("text", ""))
+        await stderr
+        if method == "session/prompt" and work.get("_goal") and stderr_reason == "CLI_UNAVAILABLE":
+            raise CliError("CLI_TURN_INTERRUPTED")
+        raise CliError(stderr_reason)
 
     try:
         capabilities = (await rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})).get("agentCapabilities", {})
@@ -135,6 +168,7 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
             sid = session["sessionId"]
             if not probe_only:
                 remember(thread, sid)
+        session_ready = True
         model = work["model"]
         options = {v["id"]: v for v in session.get("configOptions", [])}
         models = {v["value"] for v in options.get("model", {}).get("options", [])}
@@ -152,8 +186,8 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
         if image:
             blocks.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(image).decode()})
         response = await rpc("session/prompt", {"sessionId": sid, "prompt": blocks})
-        if diagnostic or response.get("stopReason") != "end_turn":
-            raise CliError(diagnostic or ("CLI_TURN_INTERRUPTED" if work.get("_goal") else "CLI_UNAVAILABLE"))
+        if response.get("stopReason") != "end_turn":
+            raise CliError("CLI_TURN_INTERRUPTED" if work.get("_goal") else "CLI_UNAVAILABLE")
         return "".join(response_text)
     finally:
         await stop_process(proc)

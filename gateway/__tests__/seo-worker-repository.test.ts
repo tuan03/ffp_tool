@@ -394,6 +394,24 @@ test("retry exhaustion is terminal and a partial run resumes only the remaining 
   } finally { await f.pg.close(); }
 });
 
+test("a late product blocker cannot overwrite a draft already being validated", async () => {
+  const f = await fixture();
+  try {
+    await f.enqueue("pending-validation", "store-a", "PENDING", "705");
+    await f.repository.enableStore("store-a");
+    const worker = await f.worker("windows", 1);
+    const { lease } = await f.repository.claim(worker.token, worker.sessionId, worker.run.id, "claim");
+    assert.ok(lease);
+    await f.pg.query("UPDATE seo_worker_jobs SET state='SUBMITTING' WHERE job_id=$1", [lease.jobId]);
+    await f.pg.query("UPDATE gpt_jobs SET status='VALIDATING' WHERE id=$1", [lease.jobId]);
+    const failure = { code: "PRODUCT_IDENTITY_AMBIGUOUS", retryable: false, requestId: "late-blocker" };
+    await assert.rejects(f.repository.release(worker.token, lease, failure), /CHECK_DELIVERY/);
+    assert.equal((await f.repository.jobResult(worker.token, lease.jobId)).status, "VALIDATING");
+    await f.deliver(lease.jobId);
+    assert.equal((await f.repository.runStatus(worker.token, worker.run.id)).successful, 1);
+  } finally { await f.pg.close(); }
+});
+
 test("operator retry returns a blocked worker job to READY without weakening stale-lease fencing", async () => {
   const f = await fixture();
   try {

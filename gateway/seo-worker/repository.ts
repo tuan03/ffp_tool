@@ -547,8 +547,9 @@ export class SeoWorkerRepository {
     if (await this.settleReview(sql, row)) return;
     // The finalizer has committed a draft. Only the delivery outbox may retry now;
     // generating another draft here would duplicate work after a delivery timeout.
-    const accepted = (await sql.query("SELECT id FROM gpt_jobs WHERE id=$1 AND status='REVIEW_READY'", [row.job_id])).rows[0];
-    if (accepted) return;
+    const draft = (await sql.query("SELECT status FROM gpt_jobs WHERE id=$1 AND status IN ('VALIDATING','REVIEW_READY') FOR UPDATE", [row.job_id])).rows[0];
+    if (draft?.status === "REVIEW_READY") return;
+    if (draft?.status === "VALIDATING" && !retryable) throw new SeoWorkerError("CHECK_DELIVERY");
     const state = retryable ? Number(row.attempt_count) >= WORKER_DEFAULTS.maxAttempts ? "FAILED_FINAL" : "RETRY_WAIT" : code === "PRODUCT_DELETED" ? "CANCELLED" : "BLOCKED";
     await sql.query("UPDATE seo_worker_attempts SET ended_at=$3,result=$4 WHERE job_id=$1 AND lease_version=$2 AND ended_at IS NULL", [row.job_id, row.lease_version, this.now(), code]);
     await sql.query(`UPDATE seo_worker_jobs SET state=$2,lease_id=NULL,expires_at=NULL,last_error_code=$3,

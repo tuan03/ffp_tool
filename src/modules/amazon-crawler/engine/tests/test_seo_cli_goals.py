@@ -16,8 +16,8 @@ class ProtocolProcess:
         self.messages = []
         self.lines = asyncio.Queue()
         self.stdin = self.stdout = self
-        self.stderr = AsyncMock()
-        self.stderr.read.return_value = b""
+        self.stderr = asyncio.StreamReader()
+        self.stderr.feed_eof()
         self.returncode = 0
 
     def write(self, raw):
@@ -27,7 +27,7 @@ class ProtocolProcess:
             result, events = self.respond(msg["method"], msg["params"])
             for event in events:
                 self.lines.put_nowait(json.dumps(event).encode() + b"\n")
-            self.lines.put_nowait(json.dumps({"id": msg["id"], **result}).encode() + b"\n")
+            self.lines.put_nowait(json.dumps({"id": msg["id"], **result}).encode() + b"\n" if result is not None else b"")
 
     async def drain(self):
         pass
@@ -44,6 +44,60 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         self.thread = self.cwd / "conversation"
         self.work = {"jobId": "job-one", "model": "fixture", "_binary": "fixture", "ticket": "test-ticket",
                      "_goal": "Handle only job-one", "effort": "low"}
+
+    async def replay_agy_session(self, prompt_reply, *, history=(), messages=(), stderr_lines=()):
+        self.thread.write_text("session-a", "utf-8")
+        def chunks(entries):
+            return [{"method": "session/update", "params": {"sessionId": sid, "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": content}}}}
+                for sid, content in entries]
+
+        def respond(method, params):
+            if method == "initialize":
+                return {"result": {"agentCapabilities": {"promptCapabilities": {"image": True}}}}, []
+            if method == "session/load":
+                self.assertEqual(params["sessionId"], "session-a")
+                return {"result": {}}, chunks(history)
+            if method == "session/prompt":
+                return prompt_reply, chunks(messages)
+            self.assertEqual(method, "session/set_config_option")
+            return {"result": {}}, []
+
+        peer = ProtocolProcess(respond)
+        peer.stderr = asyncio.StreamReader()
+        for line in stderr_lines:
+            peer.stderr.feed_data(line)
+        peer.stderr.feed_eof()
+        with patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)):
+            return await cli_process.agy_turn(self.work, self.cwd, self.thread, "http://localhost", "instructions")
+
+    async def test_agy_returns_only_the_current_answer_even_when_text_mentions_error_codes(self):
+        current = "Use design information and gid://shopify/Collection/12345401. Sign in artwork."
+        answer = await self.replay_agy_session({"result": {"stopReason": "end_turn"}},
+            history=[("session-a", "Previous collection 999401 with a quota of 429 entries.")],
+            messages=[("another-session", "Unrelated reply."), ("session-a", current), ("session-a", " Done.")],
+            stderr_lines=[b"You are not logged into Antigravity\n"])
+        self.assertEqual(answer, current + " Done.")
+
+    async def test_agy_preserves_current_protocol_errors_after_replay(self):
+        for error, expected in [
+            ({"code": -32000, "message": "Credentials required"}, "CLI_AUTH"),
+            ({"code": -32603, "message": "Provider rejected request", "data": {"statusCode": 401}}, "CLI_AUTH"),
+            ({"code": -32603, "message": "RESOURCE_EXHAUSTED"}, "CLI_QUOTA"),
+            ({"code": -32603, "message": "MCP request failed: HTTP 403 Forbidden"}, "CLI_MCP_DENIED"),
+            ({"code": -32603, "message": "Model unavailable", "data": {"sessionId": "job-401",
+              "request": {"message": "HTTP 401 Unauthorized"}}}, "CLI_UNAVAILABLE"),
+        ]:
+            with self.subTest(expected=expected, error=error), self.assertRaisesRegex(CliError, "^" + expected + "$"):
+                await self.replay_agy_session({"error": error}, history=[("session-a", "Old HTTP 401")])
+
+    async def test_agy_disconnect_after_a_healthy_session_ignores_startup_login_warning(self):
+        with self.assertRaisesRegex(CliError, "^CLI_TURN_INTERRUPTED$"):
+            await self.replay_agy_session(None, stderr_lines=[b"You are not logged into Antigravity\n"])
+
+    async def test_agy_reports_provider_http_rejection_on_terminal_stderr(self):
+        with self.assertRaisesRegex(CliError, "^CLI_AUTH$"):
+            await self.replay_agy_session(None, stderr_lines=[b"Provider request failed: HTTP 401 Unauthorized\n"])
 
     async def test_early_end_resumes_same_conversation_and_delivered_receipt_ends_work(self):
         replies = iter([{"status": "IN_PROGRESS"}, {"status": "NEEDS_CHANGES", "repairCount": 1}, {"delivered": True}])

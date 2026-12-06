@@ -35,6 +35,11 @@ class MachineCliTests(unittest.TestCase):
         self.assertEqual(classify("MCP initialize: HTTP 403 Forbidden"), "CLI_MCP_DENIED")
         self.assertEqual(classify("HTTP 403 Cloudflare error 1010"), "CLI_EDGE_BLOCKED")
         self.assertEqual(classify("sign in required"), "CLI_AUTH")
+        self.assertEqual(classify("Invalid design information for gid://shopify/Collection/12345401"), "CLI_UNAVAILABLE")
+        self.assertEqual(classify("MCP lookup failed for item 345403"), "CLI_UNAVAILABLE")
+        self.assertEqual(classify("Request failed for item 654429"), "CLI_UNAVAILABLE")
+        self.assertEqual(classify("HTTP 401 Unauthorized"), "CLI_AUTH")
+        self.assertEqual(classify("HTTP 429 Too Many Requests"), "CLI_QUOTA")
 
     def test_progress_identifies_agent_and_probe_uses_no_job_or_ticket(self):
         req = progress_request("https://test.invalid", "unit-ticket")

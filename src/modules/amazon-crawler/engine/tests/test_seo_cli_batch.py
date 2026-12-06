@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from engine.distributed.seo_cli_batch import SeoCli
 from engine.distributed.seo_cli_models import SeoCliGrant, SeoCliBatch, SeoCliReservation, SeoCliCredential
 from types import SimpleNamespace
-from engine.distributed.seo_cli_gateway import scoped_rpc
+from engine.distributed.seo_cli_gateway import GatewayError, scoped_rpc
 from engine.distributed.seo_cli_batch import apply_outcome
 
 
@@ -78,6 +78,7 @@ class DurableBatchTests(unittest.TestCase):
         self.jobs = ["b", "c"]
         self.confirmed = set()
         self.claimed = []
+        self.product_status = {}
         self.service.gateway.admin = Mock(side_effect=self.admin)
         self.service.gateway.tool = Mock(side_effect=self.tool)
         self.service.grant("store-a", "machine")
@@ -105,7 +106,7 @@ class DurableBatchTests(unittest.TestCase):
             self.claimed.append(args["jobId"])
             return {"lease": {"jobId": args["jobId"], "runId": args["runId"], "leaseId": uuid.uuid4().hex}}
         if name == "job_status":
-            return {"status": "IN_PROGRESS"}
+            return self.product_status.get(args["jobId"], {"status": "IN_PROGRESS", "repairCount": 0})
         if name == "queue_heartbeat":
             return {}
         if name in ("run_finish", "job_report_failure"):
@@ -186,6 +187,110 @@ class DurableBatchTests(unittest.TestCase):
         self.assertIsNone(self.service.claim("machine"))
         self.assertFalse(self.service.snapshot("store-a")["machines"][0]["enabled"])
         self.assertEqual(self.claimed, [])
+
+    def test_recorded_blocker_wins_over_agent_login_error_then_real_login_error_pauses_next_job(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        first = s.claim("machine")
+        s.record_blocker(batch, first["ticket"], "PRODUCT_IDENTITY_AMBIGUOUS")
+        reply = {**first, "reason": "CLI_AUTH"}
+        s.receive("machine", reply)
+        s.receive("machine", reply)
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((row["status"], row["current"]), ("queued", "c"))
+        self.assertEqual(row["outcomes"], [{"jobId": "b", "status": "failed", "reason": "PRODUCT_IDENTITY_AMBIGUOUS"}])
+        second = s.claim("machine")
+        s.receive("machine", reply)
+        s.receive("machine", {**second, "reason": "CLI_AUTH"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((row["status"], row["current"], row["reason"]), ("paused", "c", "CLI_AUTH"))
+        self.assertEqual([c.kwargs["lease"]["jobId"] for c in s.gateway.tool.call_args_list
+                          if c.args[1] == "job_report_failure"], ["b"])
+        with s.sessions() as db:
+            self.assertIsNone(db.get(SeoCliReservation, ("store-a", "b")))
+            self.assertIsNotNone(db.get(SeoCliReservation, ("store-a", "c")))
+
+    def test_submission_and_delivery_take_priority_over_a_stored_blocker_and_a_machine_error(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        lease = s.access(batch, work["ticket"])[1]
+        s.record_blocker(batch, work["ticket"], "IMAGE_UNUSABLE")
+        self.product_status["b"] = {"status": "VALIDATING"}
+        s.receive("machine", {**work, "reason": "CLI_AUTH"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((row["reason"], row["autoResume"], row["outcomes"]), ("CHECK_DELIVERY", True, []))
+        s.action("store-a", batch, "resume")
+        self.product_status["b"] = {"status": "REVIEW_READY"}
+        self.assertIsNone(s.claim("machine"))
+        self.confirmed.add(lease["runId"])
+        s.action("store-a", batch, "resume")
+        self.assertIsNone(s.claim("machine"))
+        self.assertEqual(s.snapshot("store-a")["batches"][0]["outcomes"], [{"jobId": "b", "status": "delivered", "reason": ""}])
+        self.assertNotIn("job_report_failure", [c.args[1] for c in s.gateway.tool.call_args_list])
+
+    def test_resuming_legacy_login_pause_reclaims_expired_lease_and_settles_blocker_before_dispatch(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        old_lease = s.access(batch, work["ticket"])[1]
+        s.record_blocker(batch, work["ticket"], "PRODUCT_IDENTITY_AMBIGUOUS")
+        with s.sessions.begin() as db:
+            apply_outcome(db.get(SeoCliBatch, batch), "pause", "CLI_AUTH")
+
+        def gateway(token, name, **args):
+            if name == "queue_heartbeat" and args["lease"] == old_lease:
+                raise GatewayError("STALE_LEASE")
+            return self.tool(token, name, **args)
+        s.gateway.tool.side_effect = gateway
+        s.gateway.admin.side_effect = lambda route, store, **kw: (
+            {"state": "READY", "runId": old_lease["runId"]} if route == "cli-job-state" else self.admin(route, store, **kw))
+        s.action("store-a", batch, "resume")
+        self.assertIsNone(s.claim("machine"))
+        failure, = [c.kwargs for c in s.gateway.tool.call_args_list if c.args[1] == "job_report_failure"]
+        self.assertNotEqual(failure["lease"]["leaseId"], old_lease["leaseId"])
+        self.assertEqual(failure["code"], "PRODUCT_IDENTITY_AMBIGUOUS")
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+
+    def test_exhausted_repairs_are_per_product_and_quota_still_pauses_a_repairable_job(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        first = s.claim("machine")
+        self.product_status["b"] = {"status": "NEEDS_CHANGES", "repairCount": 2}
+        s.receive("machine", {**first, "reason": "CLI_QUOTA"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(row["outcomes"], [{"jobId": "b", "status": "failed", "reason": "VALIDATION_REPAIR_EXHAUSTED"}])
+        second = s.claim("machine")
+        self.product_status["c"] = {"status": "NEEDS_CHANGES", "repairCount": 1}
+        s.receive("machine", {**second, "reason": "CLI_QUOTA"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((row["status"], row["current"], row["reason"]), ("paused", "c", "CLI_QUOTA"))
+
+    def test_lost_failure_response_recovers_terminal_job_once_without_dispatching_it_again(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        lease = s.access(batch, work["ticket"])[1]
+        s.record_blocker(batch, work["ticket"], "IMAGE_UNUSABLE")
+        def gateway(token, name, **args):
+            if name == "job_report_failure":
+                raise GatewayError("GATEWAY_UNAVAILABLE")
+            if name == "queue_heartbeat":
+                raise GatewayError("STALE_LEASE")
+            return self.tool(token, name, **args)
+        s.gateway.tool.side_effect = gateway
+        s.gateway.admin.side_effect = lambda route, store, **kw: (
+            {"state": "BLOCKED", "runId": lease["runId"]} if route == "cli-job-state" else self.admin(route, store, **kw))
+        s.receive("machine", {**work, "reason": "CLI_AUTH"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertTrue(row["autoResume"])
+        self.assertIsNone(s.claim("machine"))
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=9999999999):
+            self.assertIsNone(s.claim("machine"))
+        s.receive("machine", work)
+        self.assertEqual(s.snapshot("store-a")["batches"][0]["outcomes"], [{"jobId": "b", "status": "failed", "reason": "IMAGE_UNUSABLE"}])
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+        self.assertEqual(self.claimed, ["b", "c"])
 
     def test_classification_blocker_forwards_only_this_products_collection_ids(self):
         s = self.service
