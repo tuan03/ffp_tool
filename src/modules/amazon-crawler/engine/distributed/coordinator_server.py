@@ -1895,6 +1895,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             raise HTTPException(status_code=404, detail="Review item was not found.")
         if result.get("conflict"):
             raise HTTPException(status_code=409, detail="Review item changed; reload before deciding.")
+        if result.get("syncBlocked"):
+            raise HTTPException(status_code=409, detail=result["reason"])
         if result.get("deleted"):
             raise HTTPException(status_code=409, detail="Review item was deleted.")
         if result.get("locked"):
@@ -1911,6 +1913,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             raise HTTPException(status_code=404, detail="Review item was not found.")
         if result.get("notApproved"):
             raise HTTPException(status_code=409, detail="Only approved products can be synced.")
+        if result.get("syncBlocked"):
+            raise HTTPException(status_code=409, detail=result["reason"])
         if result.get("classificationRequired"):
             raise HTTPException(status_code=409, detail="Cần chọn collection và loại sản phẩm tại Review trước khi sync.")
         if result.get("archived"):

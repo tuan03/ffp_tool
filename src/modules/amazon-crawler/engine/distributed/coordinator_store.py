@@ -174,6 +174,24 @@ class ProductPipelineActiveError(RuntimeError):
         self.statuses = statuses
 
 
+_LEGACY_SIZE_FORM_BLOCKER = "Đã cào form Customize riêng theo size. Cần ánh xạ các form theo biến thể trước khi đồng bộ Shopify."
+
+
+def _use_reviewed_product_form(product: dict, blockers: list[str]) -> tuple[dict, list[str]]:
+    """Older agents blocked sale sizes with different forms, even after selecting the product's own form."""
+    if _LEGACY_SIZE_FORM_BLOCKER not in blockers or product.get("customizerAuditStatus") != "verified_custom":
+        return product, blockers
+    asin = product.get("asin")
+    forms = product.get("customizationByAsin")
+    form = product.get("customization")
+    source = form.get("source") if isinstance(form, dict) else None
+    if not (isinstance(asin, str) and isinstance(forms, dict) and isinstance(forms.get(asin), dict)
+            and isinstance(source, dict) and source.get("asin") == asin):
+        return product, blockers
+    remaining = [reason for reason in blockers if reason != _LEGACY_SIZE_FORM_BLOCKER]
+    return {**product, "syncBlockers": remaining}, remaining
+
+
 def _id() -> str:
     return uuid.uuid4().hex
 
@@ -3733,7 +3751,7 @@ class CoordinatorStore(CoordinatorObservability):
                 )
                 if str(b or "").strip()
             ]
-            sync_blockers = list(dict.fromkeys(sync_blockers))
+            normalized_payload, sync_blockers = _use_reviewed_product_form(normalized_payload, list(dict.fromkeys(sync_blockers)))
             if normalized_payload.get("customizerAuditStatus") == "error" and not sync_blockers:
                 sync_blockers.append("Trường cá nhân hóa bắt buộc chưa ánh xạ được sang Customizer; đã chặn tự động sync.")
 
@@ -3756,7 +3774,7 @@ class CoordinatorStore(CoordinatorObservability):
             )
             current["review"] = {
                 **review_summary,
-                **({"syncBlockers": sync_blockers} if sync_blockers else {}),
+                "syncBlockers": sync_blockers,
                 "syncGeneration": int(current.get("recoverySyncGeneration") or 0),
                 "decision": "approved" if auto_sync else "pending",
                 "approvalSource": "automatic_policy" if auto_sync else None,
@@ -4100,6 +4118,11 @@ class CoordinatorStore(CoordinatorObservability):
                     media.append({**raw_media, **({"alt": alt_by_id[key]} if key in alt_by_id else {})})
                 product["media"] = media
             sync_blockers = review.get("syncBlockers") or []
+            if "customizationByAsin" in product:
+                product, sync_blockers = _use_reviewed_product_form(product, list(dict.fromkeys([
+                    *sync_blockers, *(product.get("syncBlockers") or []), *(product.get("customizationBlockers") or []),
+                ])))
+                review["syncBlockers"] = sync_blockers
             classification = review.get("classification") or {}
             classification_error = classification.get("reason") if classification.get("status") == "needs_review" else None
             review.update({

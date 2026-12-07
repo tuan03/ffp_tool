@@ -2475,9 +2475,8 @@ class AmazonCrawler:
                 } for variant in source_variants],
                 "variants": final_variants, "variantMatrix": matrix, "customization": customization,
                 "customizationAuditSource": customization_audit_source,
-                **({"customizationByAsin": size_forms,
-                    "syncBlockers": ["Đã cào form Customize riêng theo size. Cần ánh xạ các form theo biến thể trước khi đồng bộ Shopify."]}
-                   if size_forms is not None else {}),
+                # The product owns its representative's form. Child forms retain each size's price evidence.
+                **({"customizationByAsin": size_forms} if size_forms is not None else {}),
                 "splitContext": {"attribute": split_attribute, "value": split_value, "groupKey": group_key, "sourceAsins": source_asins},
                 "sourceKey": (
                     f"amazon:{family['parentAsin']}:"

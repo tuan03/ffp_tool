@@ -14,6 +14,28 @@ from engine.tests.test_distributed import client_hello
 
 
 class AutoSyncTests(unittest.TestCase):
+    def test_saved_size_forms_use_the_audited_product_form_and_preserve_unrelated_blockers(self):
+        legacy = "Đã cào form Customize riêng theo size. Cần ánh xạ các form theo biến thể trước khi đồng bộ Shopify."
+        child, sibling = "B012345678", "B012345679"
+        for source, other, expected in [(child, [], "queued"), (sibling, [], "failed"), (child, ["Manual review"], "failed")]:
+            with self.subTest(source=source, other=other), tempfile.TemporaryDirectory() as directory:
+                store, claim, product = self.prepare(directory, True)
+                selected = {"source": {"asin": source}, "textInputs": [{"id": "name", "maxLength": 1000}]}
+                product.update({"asin": child, "customizerAuditStatus": "verified_custom", "customization": selected,
+                    "sourceVariants": [{"asin": child}, {"asin": sibling}], "syncBlockers": [legacy, *other],
+                    "customizationByAsin": {child: {"source": {"asin": child}, "textInputs": [{"id": "name", "maxLength": 1000}]},
+                        sibling: {"source": {"asin": sibling}, "textInputs": [{"id": "name", "maxLength": 100}]}}})
+                images = {"status": "completed"}
+                store.mark_product_image_processing(claim["id"], worker_id="worker", normalized_payload=product, image_summary=images)
+                store.mark_product_review_ready(claim["id"], worker_id="worker", normalized_payload=product,
+                    seo_summary={"status": "completed", "engine": "codex_mcp"}, image_summary=images,
+                    review_summary={"storeId": "sample", "syncBlockers": [legacy]})
+                review = store.get_product_review(claim["id"], "sample")
+                self.assertEqual(review["syncStatus"], expected)
+                self.assertEqual(review["product"]["customization"], selected)
+                if other:
+                    self.assertEqual(review["syncError"], "Manual review")
+
     def test_repaired_handbag_queues_saved_seo_only_when_variant_prices_match_source(self):
         for invalid_price in (False, True):
             with self.subTest(invalid_price=invalid_price), tempfile.TemporaryDirectory() as directory:

@@ -352,7 +352,9 @@ class CoreTests(unittest.TestCase):
                         self.assertEqual(form["product"]["productImageUrl"], config["productImageUrl"])
                         self.assertEqual(form["sellerConfigComponents"], config["sellerConfigComponents"])
                         self.assertNotIn("offerListingId", form)
-                        self.assertTrue(grouped["syncBlockers"])
+                        self.assertFalse(grouped.get("syncBlockers"))
+                        self.assertEqual(grouped["asin"], grouped["customization"]["source"]["asin"])
+                        self.assertEqual(grouped["customization"]["textInputs"][0]["maxLength"], 100)
                         prices = {v["sourceAsin"]: v["price"]["amount"] for v in grouped["variants"]}
                         self.assertEqual(prices, {first["asin"]: 22, second["asin"]: 23 if difference == "price" else 22})
                     else:
