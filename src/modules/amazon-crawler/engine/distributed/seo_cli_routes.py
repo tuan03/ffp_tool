@@ -103,14 +103,30 @@ def install_seo_cli(app, service, notify, require_actor):
     # Transport-only checks traverse the same worker ingress without granting a lease.
     @app.post("/api/v1/worker/seo-cli/probe/progress")
     def probe_progress():
-        return {"protocol": "ffp-cli-probe-v1"}
+        return {"protocol": "ffp-cli-probe-v1", "codexRuntimeProbe": True}
 
     @app.post("/api/v1/worker/seo-cli/probe/mcp")
     def probe_mcp(message: dict):
-        if message.get("method") != "initialize" or message.get("id") != 1:
+        method = message.get("method")
+        params = message.get("params")
+        if method == "tools/call" and not isinstance(params, dict):
             raise HTTPException(400)
-        return {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26",
-                "serverInfo": {"name": "ffp-cli-probe", "version": "1"}, "capabilities": {}}}
+        if "id" not in message and method == "notifications/initialized":
+            return Response(status_code=202)
+        response = {"jsonrpc": "2.0", "id": message.get("id")}
+        if method == "initialize":
+            result = {"protocolVersion": "2025-03-26", "serverInfo": {"name": "ffp-cli-probe", "version": "1"},
+                      "capabilities": {"tools": {}}}
+        elif method == "tools/list":
+            result = {"tools": [{"name": "ffp_probe", "description": "Test the FFP MCP connection.",
+                                 "inputSchema": {"type": "object", "properties": {}}}]}
+        elif method == "ping":
+            result = {}
+        elif method == "tools/call" and params.get("name") == "ffp_probe":
+            result = {"content": [{"type": "text", "text": "ok"}]}
+        else:
+            return {**response, "error": {"code": -32601, "message": "Method unavailable on the connection probe"}}
+        return {**response, "result": result}
 
     @app.post("/api/v1/worker/seo-cli/{batch_id}/{action}")
     async def relay(batch_id: uuid.UUID, action: Literal["mcp", "progress"], request: Request, completedTurn: uuid.UUID | None = None):

@@ -27,6 +27,10 @@ REASONS = {
     "CLI_HELPER_UNAVAILABLE": "Thiếu chương trình hỗ trợ MCP trên máy.",
     "CLI_EDGE_BLOCKED": "Cloudflare chặn yêu cầu của agent. Kiểm tra đường kết nối tới FFP.",
     "CLI_MCP_DENIED": "Server từ chối quyền truy cập MCP hoặc tiến độ của lượt SEO.",
+    "CLI_MCP_START_TIMEOUT": "Codex chưa mở được phiên MCP trong thời gian chờ.",
+    "CLI_MCP_START_FAILED": "Codex báo lỗi khi mở phiên MCP. Xem nhật ký Agent.",
+    "CLI_MCP_TOOLS_FAILED": "Codex chưa tải được danh sách công cụ SEO qua MCP. Xem nhật ký Agent.",
+    "CLI_MCP_PROBE_UNSUPPORTED": "API phản hồi, cần cập nhật server để kiểm tra MCP bằng tiến trình Codex.",
     "CLI_SERVER_UNREACHABLE": "Chưa kết nối được API của FFP. Kiểm tra mạng và địa chỉ server.",
     "CLI_PROTOCOL_ERROR": "API của FFP trả về dữ liệu không hợp lệ hoặc server chưa cập nhật.",
     "CLI_CONFIG_CHANGED": "Cấu hình CLI đã đổi. Kiểm tra cấu hình của lô trên Windows Agent.",
@@ -40,7 +44,9 @@ REASONS = {
 
 
 class CliError(RuntimeError):
-    pass
+    def __init__(self, reason, **details):
+        super().__init__(reason)
+        self.details = details
 
 
 def preferences_path():
@@ -94,6 +100,7 @@ def http_reason(error):
 
 def probe_transport(origin):
     root = origin.rstrip("/") + "/api/v1/worker/seo-cli/probe/"
+    supports_native_probe = False
     for action in ("progress", "mcp"):
         body = {} if action == "progress" else {"jsonrpc": "2.0", "id": 1, "method": "initialize"}
         request = urllib.request.Request(root + action, data=json.dumps(body).encode(),
@@ -102,6 +109,7 @@ def probe_transport(origin):
             with credential_request(request) as response:
                 value = json.load(response)
             if action == "progress" and value.get("protocol") == "ffp-cli-probe-v1":
+                supports_native_probe = value.get("codexRuntimeProbe") is True
                 continue
             if action == "mcp" and value.get("result", {}).get("serverInfo", {}).get("name") == "ffp-cli-probe":
                 continue
@@ -110,6 +118,20 @@ def probe_transport(origin):
         except (AttributeError, ValueError):
             pass
         raise CliError("CLI_PROTOCOL_ERROR")
+    return supports_native_probe
+
+
+def probe_codex_mcp(origin, binary, selection):
+    from .codex_seo_goal import GoalUnsupported, native_turn
+
+    with tempfile.TemporaryDirectory(prefix="ffp-codex-mcp-check-") as tmp:
+        directory = Path(tmp)
+        work = {"_binary": binary, "model": selection["model"], "ticket": ""}
+        url = origin.rstrip("/") + "/api/v1/worker/seo-cli/probe/mcp"
+        try:
+            asyncio.run(native_turn(work, directory, directory / "unused", url, "", probe_only=True))
+        except GoalUnsupported as error:
+            raise CliError("CLI_VERSION_UNSUPPORTED") from error
 
 
 def command(binary, *args):
@@ -172,7 +194,11 @@ def inspect_cli(runner, selection, server, *, refresh=False):
         probe_discovery_mcp(runner, selection, binary, refresh)
         result.update(discovery="", seo="")
         try:
-            probe_transport(server)
+            supports_native_probe = probe_transport(server)
+            if runner == "codex" and refresh:
+                if not supports_native_probe:
+                    raise CliError("CLI_MCP_PROBE_UNSUPPORTED")
+                probe_codex_mcp(server, binary, selection)
         except CliError as error:
             result["seo"] = str(error)
 

@@ -9,6 +9,27 @@ from engine.distributed.seo_cli_runner import progress_request
 
 
 class MachineCliTests(unittest.TestCase):
+    def test_connection_probe_lists_only_a_safe_diagnostic_tool(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from engine.distributed.seo_cli_routes import install_seo_cli
+
+        app = FastAPI()
+        install_seo_cli(app, None, None, None)
+        root = "/api/v1/worker/seo-cli/probe"
+        with TestClient(app) as client:
+            self.assertTrue(client.post(root + "/progress").json()["codexRuntimeProbe"])
+            endpoint = root + "/mcp"
+            initialize = client.post(endpoint, json={"jsonrpc": "2.0", "id": 0, "method": "initialize"})
+            self.assertEqual(initialize.json()["id"], 0)
+            self.assertIn("tools", initialize.json()["result"]["capabilities"])
+            self.assertEqual(client.post(endpoint, json={"method": "notifications/initialized"}).status_code, 202)
+            tools = client.post(endpoint, json={"id": 2, "method": "tools/list"}).json()["result"]["tools"]
+            self.assertEqual([tool["name"] for tool in tools], ["ffp_probe"])
+            blocked = client.post(endpoint, json={"id": 3, "method": "tools/call",
+                                                 "params": {"name": "job_submit_draft"}}).json()
+            self.assertEqual(blocked["error"]["code"], -32601)
+
     def test_packaged_workflow_can_request_current_job_scoped_metadata(self):
         from engine.distributed.seo_cli_gateway import JOB_TOOLS
         from engine.distributed.seo_cli_runner import source_skill

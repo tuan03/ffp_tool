@@ -8,6 +8,10 @@ import subprocess
 from .cli_process import classify, remember, stop_process
 from .machine_cli import CliError, USER_AGENT
 
+_MCP_START_TIMEOUT = 12
+_MCP_RETRYABLE = {"CLI_MCP_START_TIMEOUT", "CLI_MCP_START_FAILED", "CLI_MCP_TOOLS_FAILED"}
+_MCP_STATES = {"notStarted", "starting", "connected", "authenticationRequired", "failed", "cancelled"}
+
 
 class GoalUnsupported(Exception):
     """Safe to fall back before sending a model turn."""
@@ -93,11 +97,55 @@ async def disable_other_servers(binary, directory):
         await stop_process(proc)
 
 
-async def native_turn(work, directory, thread, url, prompt):
+async def wait_for_mcp(rpc, scope, expected_tool):
+    details = {}
+    try:
+        async with asyncio.timeout(_MCP_START_TIMEOUT):
+            while True:
+                inventory = await rpc.call("mcpServerStatus/list", {**scope, "limit": 100})
+                servers = [server for server in inventory["data"] if server.get("runtimeStatus") != "disabled"]
+                if inventory.get("nextCursor") or len(servers) != 1 or servers[0].get("name") != "ffp_seo_job":
+                    raise GoalUnsupported()
+                server = servers[0]
+                status = server.get("runtimeStatus")
+                tools_error = server.get("toolsError")
+                tool_reason = classify(f"MCP {tools_error}") if tools_error else None
+                details = {"runtimeStatus": status if isinstance(status, str) and status in _MCP_STATES else "unknown",
+                           "hasToolsError": bool(tools_error), "toolErrorCode": tool_reason}
+                if status == "authenticationRequired" or tool_reason in {"CLI_AUTH", "CLI_MCP_DENIED"}:
+                    raise CliError("CLI_MCP_DENIED", **details)
+                if tool_reason in {"CLI_EDGE_BLOCKED", "CLI_QUOTA"}:
+                    raise CliError(tool_reason, **details)
+                if status in {"notStarted", "starting"}:
+                    await asyncio.sleep(0.4)
+                    continue
+                if status not in (None, "connected"):
+                    raise CliError("CLI_MCP_START_FAILED", **details)
+                tools = server.get("tools")
+                if tools_error or not isinstance(tools, dict) or expected_tool not in tools:
+                    raise CliError("CLI_MCP_TOOLS_FAILED", **details)
+                return
+    except TimeoutError:
+        raise CliError("CLI_MCP_START_TIMEOUT", **details) from None
+
+
+async def native_turn(work, directory, thread, url, prompt, *, probe_only=False):
+    # Recreate the scoped session once after a startup-only failure. A model
+    # turn that has already started must never be replayed by this retry.
+    for attempt in range(2):
+        try:
+            return await _native_attempt(work, directory, thread, url, prompt, probe_only=probe_only)
+        except CliError as error:
+            if attempt or str(error) not in _MCP_RETRYABLE:
+                raise
+
+
+async def _native_attempt(work, directory, thread, url, prompt, *, probe_only):
     # Set the scoped transport for this process, including resumed threads.
     # Never put the ticket itself on the command line or in thread configuration.
-    server = ('mcp_servers.ffp_seo_job={url=' + json.dumps(url) +
-              ',bearer_token_env_var="FFP_SEO_JOB_TICKET",default_tools_approval_mode="approve",'
+    auth = '' if probe_only else ',bearer_token_env_var="FFP_SEO_JOB_TICKET"'
+    server = ('mcp_servers.ffp_seo_job={url=' + json.dumps(url) + auth +
+              ',default_tools_approval_mode="approve",'
               'http_headers={"User-Agent"=' + json.dumps(USER_AGENT) + '}}')
     exclusions = await disable_other_servers(work["_binary"], directory)
     args = ["app-server", "-c", server, *exclusions, "-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"',
@@ -128,12 +176,9 @@ async def native_turn(work, directory, thread, url, prompt):
             else:
                 session = await rpc.call("thread/start", options)
             scope = {"threadId": session["thread"]["id"]}
-            inventory = await rpc.call("mcpServerStatus/list", {**scope, "limit": 100})
-            allowed = [s for s in inventory["data"] if s.get("runtimeStatus") != "disabled"]
-            if inventory.get("nextCursor") or {s.get("name") for s in allowed} != {"ffp_seo_job"}:
-                raise GoalUnsupported()
-            if allowed[0].get("runtimeStatus") not in (None, "connected"):
-                raise CliError("CLI_SERVER_UNREACHABLE")
+            await wait_for_mcp(rpc, scope, "ffp_probe" if probe_only else "job_get_context")
+            if probe_only:
+                return
             if (await rpc.call("thread/goal/get", scope)).get("goal"):
                 await rpc.call("thread/goal/clear", scope)
         request = {**scope, "input": [{"type": "text", "text": prompt}]}

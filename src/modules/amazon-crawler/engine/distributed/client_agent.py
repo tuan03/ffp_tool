@@ -1525,6 +1525,9 @@ class DistributedCrawlerAgent:
             reason = await perform_seo_cli(self._local_cli_work(work, "seo"), self.config)
         except CliError as error:
             reason = str(error)
+            if error.details:
+                self._debug_event("seo_cli_mcp_startup_failed", batchId=work["id"], runner=work["runner"],
+                                  reason=reason, mcp=error.details)
         except Exception:
             reason = "CLI_UNAVAILABLE"
         finally:

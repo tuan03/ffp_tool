@@ -143,7 +143,8 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         for supported in (False, True):
             def respond(method, params):
                 results = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
-                           "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected"}]},
+                           "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected",
+                                                            "tools": {"job_get_context": {}}}]},
                            "thread/goal/get": {"goal": None}, "thread/goal/set": {}, "thread/goal/clear": {},
                            "turn/start": {"turn": {"id": "turn-one"}}}
                 if method == "thread/goal/get" and not supported:
@@ -184,3 +185,62 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             prompt = next(m["params"]["prompt"][0]["text"] for m in peer.messages if m["method"] == "session/prompt")
             self.assertEqual(prompt.startswith("/goal "), advertised)
             self.assertIn("instructions", prompt)
+
+    def codex_startup_peer(self, states):
+        def respond(method, params):
+            if method == "mcpServerStatus/list":
+                status = next(states)
+                return {"result": {"data": [{"name": "ffp_seo_job", **status}]}}, []
+            replies = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
+                       "thread/goal/get": {"goal": None}, "thread/goal/set": {},
+                       "turn/start": {"turn": {"id": "turn-one"}}}
+            events = [{"method": "turn/completed", "params": {"turn": {"id": "turn-one",
+                       "status": "completed"}}}] if method == "turn/start" else []
+            return {"result": replies[method]}, events
+        return ProtocolProcess(respond)
+
+    async def test_codex_waits_for_mcp_and_restarts_one_failed_handshake_before_a_turn(self):
+        failed = self.codex_startup_peer(iter([{"runtimeStatus": "failed", "tools": {}}]))
+        ready = self.codex_startup_peer(iter([{"runtimeStatus": "starting", "tools": {}},
+                                             {"runtimeStatus": "connected", "tools": {"job_get_context": {}}}]))
+        with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
+                patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
+                patch.object(asyncio, "create_subprocess_exec", AsyncMock(side_effect=[failed, ready])):
+            await codex_seo_goal.native_turn(self.work, self.cwd, self.thread, "http://localhost/mcp", "instructions")
+        self.assertNotIn("turn/start", [m["method"] for m in failed.messages])
+        methods = [m["method"] for m in ready.messages]
+        self.assertEqual(methods.count("mcpServerStatus/list"), 2)
+        self.assertEqual(methods.count("turn/start"), 1)
+
+    async def test_codex_reports_mcp_denial_without_a_second_session_or_model_turn(self):
+        peer = self.codex_startup_peer(iter([{"runtimeStatus": "failed", "tools": {},
+                                            "toolsError": "HTTP 403 Forbidden"}]))
+        with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
+                patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
+                patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)) as start:
+            with self.assertRaisesRegex(CliError, "^CLI_MCP_DENIED$") as raised:
+                await codex_seo_goal.native_turn(self.work, self.cwd, self.thread, "http://localhost/mcp", "instructions")
+        self.assertEqual(raised.exception.details["runtimeStatus"], "failed")
+        self.assertEqual(raised.exception.details["toolErrorCode"], "CLI_MCP_DENIED")
+        start.assert_awaited_once()
+        self.assertNotIn("turn/start", [m["method"] for m in peer.messages])
+
+    async def test_codex_connection_probe_reaches_the_tool_list_without_invoking_a_model(self):
+        peer = self.codex_startup_peer(iter([{"runtimeStatus": "connected", "tools": {"ffp_probe": {}}}]))
+        with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
+                patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
+                patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)) as start:
+            await codex_seo_goal.native_turn({**self.work, "ticket": ""}, self.cwd, self.thread,
+                                            "http://localhost/probe", "", probe_only=True)
+        self.assertIn("mcpServerStatus/list", [m["method"] for m in peer.messages])
+        self.assertNotIn("turn/start", [m["method"] for m in peer.messages])
+        self.assertFalse(self.thread.exists())
+        self.assertEqual(start.await_args.kwargs["env"]["FFP_SEO_JOB_TICKET"], "")
+
+    async def test_codex_mcp_startup_timeout_keeps_the_last_known_status(self):
+        rpc = AsyncMock()
+        rpc.call.return_value = {"data": [{"name": "ffp_seo_job", "runtimeStatus": "starting", "tools": {}}]}
+        with patch.object(codex_seo_goal, "_MCP_START_TIMEOUT", 0.01):
+            with self.assertRaisesRegex(CliError, "^CLI_MCP_START_TIMEOUT$") as raised:
+                await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_get_context")
+        self.assertEqual(raised.exception.details["runtimeStatus"], "starting")
