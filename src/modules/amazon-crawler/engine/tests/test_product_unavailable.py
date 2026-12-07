@@ -73,7 +73,7 @@ class ProductUnavailableTests(unittest.TestCase):
             self.assertFalse(failure["retryable"])
             self.assertEqual(browser.calls, 0)
 
-    def test_uncertain_price_failure_in_same_family_still_retries(self):
+    def test_uncertain_price_after_verification_and_unavailable_sibling_finish_without_requeue(self):
         matrix = '''<script>var variationDisplayLabels={"color_name":"Color"};
         var variationValues={"color_name":["Red","Blue"]};
         var dimensionValuesDisplayData={"B012345678":["Red"],"B012345679":["Blue"]};</script>'''
@@ -87,9 +87,12 @@ class ProductUnavailableTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(), fetcher=FamilyFetcher(seed), browser_pool=PageBrowser(uncertain))
             result = crawler.run(job_id="mixed-failures", sources=["B012345678"], write_export=False)
-            self.assertTrue(result["errors"][0]["retryable"])
-            self.assertEqual(result["errors"][0]["retryableAsins"], ["B012345679"])
-            self.assertEqual(result["errors"][0]["nonRetryableAsins"], ["B012345678"])
+            error = result["errors"][0]
+            self.assertEqual(error["reason"], "offer_unverified")
+            self.assertIn("B012345679", error["message"])
+            self.assertFalse(error["retryable"])
+            self.assertEqual(error["retryableAsins"], [])
+            self.assertEqual(error["nonRetryableAsins"], ["B012345678", "B012345679"])
 
     def test_manual_recheck_clears_only_selected_unavailable_child_failures(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -117,6 +120,17 @@ class ProductUnavailableTests(unittest.TestCase):
             self.assertEqual(len(result["products"]), 1)
             self.assertEqual(result["errors"], [])
             self.assertEqual(fetcher.calls, 2)
+
+    def test_new_batch_rechecks_stock_without_waiting_for_yesterdays_observation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fetcher = PageFetcher(product_html())
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(), fetcher=fetcher, browser_pool=PageBrowser(fetcher.html))
+            first = crawler.run(job_id="first-batch", sources=["B012345678"], write_export=False)
+            self.assertIsNone(first["errors"][0]["retryAfter"])
+            fetcher.html = product_html(availability="In Stock", price='<span class="a-offscreen">$22.00</span>')
+            second = crawler.run(job_id="next-batch", sources=["B012345678"], write_export=False)
+            self.assertEqual(second["errors"], [])
+            self.assertEqual(second["products"][0]["sourceVariants"][0]["price"]["amount"], 22.00)
 
     def test_unavailable_child_keeps_available_sibling_and_does_not_retry_family(self):
         matrix = '''<script>var variationDisplayLabels={"color_name":"Color"};

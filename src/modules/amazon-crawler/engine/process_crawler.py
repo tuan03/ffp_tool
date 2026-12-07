@@ -308,10 +308,16 @@ class ProcessCrawler:
                 discovered = discovered or {asin}
                 failed_asins = sorted(discovered - set(completed_asins))
                 non_retryable = set(partial.get("nonRetryableAsins", []))
+                retry_after = error.get("retryAfter")
                 for child in failed_asins:
                     failure = cache.load_failure(f"{child}:{self.settings.amazon_zip}:us-v1")
                     if failure and failure.get("status") in {"not_found", "parser_error"}:
                         non_retryable.add(child)
+                    elif failure and retry_after and failure.get("reason") == "timeout":
+                        # The child may have persisted a later retry time just before the watchdog fired.
+                        retry_after = max(retry_after, failure["retryAfter"], key=datetime.fromisoformat)
+                if retry_after:
+                    error["retryAfter"] = retry_after
                 retryable_asins = sorted(set(failed_asins) - non_retryable) if error.get("retryable", True) else []
                 asin_status = {"completedAsins": completed_asins, "failedAsins": failed_asins,
                     "retryableAsins": retryable_asins,

@@ -5,9 +5,12 @@ from __future__ import annotations
 import random
 import re
 import math
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Mapping
+from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -30,6 +33,72 @@ class FetchFailure(RuntimeError):
         return {"status": self.status, "reason": self.reason, "retryable": self.retryable,
                 "retryAfterSeconds": self.delay, "httpStatus": self.http_status,
                 "notFoundConfirmed": self.confirmed}
+
+
+class OperatorVerificationRequired(FetchFailure):
+    def __init__(self, proxy_name: str | None) -> None:
+        super().__init__("Amazon yêu cầu xác minh trong trình duyệt của Agent.", status="captcha_skipped",
+                         reason="captcha_skipped", retryable=False, delay=0)
+        self.proxy_name = proxy_name
+
+
+class AmazonAccessCooldown(FetchFailure):
+    """The transport has not read the offer. This is never a price or stock verdict."""
+
+    def __init__(self, seconds: float = 30, *, checkpoint: bool = True, manual_allowed: bool = True) -> None:
+        super().__init__("Amazon yêu cầu xác minh truy cập." if checkpoint else "Trình duyệt đang tạm nghỉ.",
+                         status="temporarily_blocked", reason="access_cooldown", retryable=True, delay=max(0, seconds))
+        self.checkpoint = checkpoint
+        self.manual_allowed = checkpoint and manual_allowed
+        self.until = time.monotonic() + self.delay
+
+    def retry_at(self) -> str:
+        return (datetime.now(timezone.utc) + timedelta(seconds=max(0, self.until - time.monotonic()))).isoformat()
+
+    @classmethod
+    def from_headers(cls, headers: Mapping[str, str] | None, status: int | None = None) -> AmazonAccessCooldown:
+        retry_after = _retry_after(headers)
+        return cls(max(30, retry_after), manual_allowed=not retry_after and status not in {429, 503})
+
+
+class AmazonAccessGate:
+    """Share a confirmed Amazon checkpoint across the worker's pending HTTP and browser reads."""
+
+    def __init__(self) -> None:
+        self._until = 0.0
+        self._lock = threading.Lock()
+
+    def observe(self, failure: AmazonAccessCooldown) -> None:
+        if failure.checkpoint:
+            with self._lock:
+                self._until = max(self._until, failure.until)
+
+    def check(self) -> None:
+        with self._lock:
+            seconds = self._until - time.monotonic()
+            if seconds > 0:
+                failure = AmazonAccessCooldown(seconds, manual_allowed=False)
+                failure.until = self._until
+                raise failure
+
+
+class AmazonAccessUnresolved(FetchFailure):
+    def __init__(self, cooldown: AmazonAccessCooldown | None = None) -> None:
+        super().__init__("Vẫn chưa đọc được dữ liệu Amazon sau một lần kiểm tra lại. Có thể thử lại thủ công sau.",
+                         status="access_blocked", reason="access_recheck_exhausted", retryable=False, delay=0)
+        self.resume_at = cooldown.retry_at() if cooldown else None
+
+
+def is_amazon_checkpoint(url: str | None) -> bool:
+    if not isinstance(url, str) or "/checkpoint" not in url.casefold():
+        return False
+    try:
+        parsed = urlsplit(url)
+        return bool(parsed.scheme in {"http", "https"} and
+                    re.search(r"(?:^|\.)amazon\.(?:[a-z]{2,3}|(?:com|co)\.[a-z]{2})$", parsed.hostname or "") and
+                    parsed.path.casefold().split("/")[:2] == ["", "checkpoint"])
+    except ValueError:
+        return False
 
 
 def retry_delay(attempt: int, *, base: float = 2, cap: float = 300,
@@ -68,6 +137,10 @@ def html_is_captcha(html: str) -> bool:
     # A support address or a script/comment mentioning CAPTCHA is not a challenge.
     if soup.select('form[action*="validateCaptcha"], form[action*="validatecaptcha"], input#captchacharacters, input[name="field-keywords"][placeholder*="characters"], iframe[src*="opfcaptcha.amazon.com"]'):
         return True
+    if not soup.select_one("#productTitle") and soup.select_one('input[type="checkbox"], [role="checkbox"]'):
+        if re.search(r"\b(?:verify|confirm|prove) (?:that )?you(?: are|'re) (?:a )?human\b|\bi(?: am|'m) (?:a human|not a robot)\b",
+                     soup.get_text(" ", strip=True).replace("’", "'"), re.I):
+            return True
     for node in soup.select("script, style, template"):
         node.decompose()
     lowered = " ".join(soup.get_text(" ", strip=True).casefold().split())
@@ -82,12 +155,23 @@ def captcha_skip_failure(http_status: int | None = None) -> FetchFailure:
                         status="captcha_skipped", reason="captcha_skipped", retryable=False, delay=0, http_status=http_status)
 
 
+def has_checkpoint_form(html: str, url: str | None = None) -> bool:
+    if "/checkpoint" not in html.casefold() or re.search(r'id=["\'](?:productTitle|ppd|dp-container)["\']', html, re.I):
+        return False
+    return any(is_amazon_checkpoint(urljoin(url or "https://www.amazon.com/", form["action"]))
+               for form in BeautifulSoup(html, "html.parser").select("form[action]"))
+
+
 def response_failure(status: int | None, html: str, headers: Mapping[str, str] | None = None,
-                     *, verified: bool = False) -> FetchFailure | None:
+                     *, verified: bool = False, url: str | None = None) -> FetchFailure | None:
+    if is_amazon_checkpoint(url) or has_checkpoint_form(html, url):
+        return AmazonAccessCooldown.from_headers(headers, status)
+    has_product = bool(re.search(r'id=["\'](?:productTitle|ppd|dp-container)["\']', html, re.I))
     if html_is_captcha(html):
+        if status in {429, 503} or _retry_after(headers):
+            return AmazonAccessCooldown.from_headers(headers, status)
         return FetchFailure("Amazon CAPTCHA/bot-check page detected.", status="temporarily_blocked",
                             reason="captcha", retryable=True, delay=120, http_status=status)
-    has_product = bool(re.search(r'id=["\'](?:productTitle|ppd|dp-container)["\']', html, re.I))
     if has_product and status not in {429, 503}:
         return None  # Some routes return an error status with a usable product document.
     if status in {429, 503}:

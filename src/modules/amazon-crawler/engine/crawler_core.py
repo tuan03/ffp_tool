@@ -26,16 +26,17 @@ from typing import Any, Callable, Literal
 
 from bs4 import BeautifulSoup
 
-from .amazon_availability import product_is_unavailable, unavailable_product_error
+from .amazon_availability import delivery_zip, has_buying_options, product_is_unavailable, selling_price_text, unavailable_product_error
+from .amazon_buying_options import OfferUnconfirmed
 from .amazon_customization_entry import BUY_BOX_IDS, RenderedCustomizationEntry, has_standard_purchase, offer_customization_entry, outside_offer
 from .amazon_locale import AMAZON_ORIGIN, DEFAULT_HEADERS, force_us_profile_url, html_is_location_blocked
 from .cache import RawFamilyCache
 from .bounded_http import BoundedHTTPHandler, BoundedHTTPSHandler
-from .customization_converter import apply_preaurem_size_profile, expand_paid_variants, normalize_customization, remove_option_choosers
-from .playwright_pool import CaptchaTimeout, PlaywrightPool, html_is_captcha
+from .customization_converter import apply_preaurem_size_profile, customization_form_signature, expand_paid_variants, normalize_customization, remove_option_choosers, scoped_seller_components
+from .playwright_pool import CaptchaTimeout, PlaywrightPool, PlaywrightUnavailable, html_is_captcha
 from .proxy_profiles import ProxyAssignment, resolve_proxy_assignments
-from .retry_policy import FetchFailure, RETRY_FIELDS, captcha_skip_failure, response_failure, retry_delay
-from .size_option_labels import clean_customization_size_options, clean_source_size_options
+from .retry_policy import AmazonAccessCooldown, AmazonAccessGate, AmazonAccessUnresolved, FetchFailure, OperatorVerificationRequired, RETRY_FIELDS, captcha_skip_failure, is_amazon_checkpoint, response_failure, retry_delay
+from .size_option_labels import clean_customization_size_options, clean_source_size_options, is_size_name
 from .variant_presets import (
     BEDDING_PRESET_ID,
     BLANKET_PRESET_ID,
@@ -53,6 +54,7 @@ ETSY_HOST_RE = re.compile(r"(^|\.)etsy\.com$", re.I)
 MONEY_RE = re.compile(r"(?:US\s*)?\$\s*([0-9][0-9,]*(?:\.\d{1,2})?)")
 SCHEMA_VERSION = "1.0"
 SPLIT_PRIORITIES = ("design", "color", "colour", "style", "pattern", "theme")
+CUSTOMIZATION_CONFLICT_WARNING = "Source variants have different customization configurations"
 InputCompletionCallback = Callable[[dict[str, Any]], None]
 ProductCompletionCallback = Callable[[dict[str, Any]], None]
 
@@ -555,7 +557,7 @@ def _expected_variant_count(
     return max(discovered_count, prod(max(1, len(values)) for values in dimensions.values()))
 
 
-def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, Any]:
+def parse_product_html(html: str, requested_asin: str, url: str, *, expected_zip: str | None = None) -> dict[str, Any]:
     soup = BeautifulSoup(html, "html.parser")
     canonical_asin = requested_asin
     asin_input = soup.select_one("#ASIN")
@@ -586,25 +588,14 @@ def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, An
             key, value = text.split(":", 1)
             if _clean_text(key) and _clean_text(value):
                 product_details.setdefault(_clean_text(key), _clean_text(value))
-    def first_money(selectors: tuple[str, ...]) -> dict[str, Any] | None:
-        for selector in selectors:
-            for element in soup.select(selector):
-                parsed = _money(_clean_text(element.get_text(" ")))
-                if parsed is not None:
-                    return parsed
-        return None
-
-    price = first_money((
-        "#apex-pricetopay-accessibility-label", ".priceToPay .a-offscreen",
-        "#corePriceDisplay_desktop_feature_div .aok-offscreen",
-        "#corePrice_feature_div .a-offscreen", "#corePriceDisplay_desktop_feature_div .a-offscreen",
-        "#corePrice_feature_div .aok-offscreen", ".apexPriceToPay .a-offscreen",
-        ".reinventPricePriceToPayMargin .a-offscreen", "#priceblock_dealprice",
-        "#priceblock_ourprice", "#price_inside_buybox", "#newBuyBoxPrice", "#tp_price_block_total_price_ww .a-offscreen",
-    ))
+    price = _money(selling_price_text(soup))
     product_unavailable = product_is_unavailable(soup, html)
+    reported_zip = delivery_zip(soup)
+    if expected_zip and reported_zip and expected_zip != reported_zip:
+        price, product_unavailable = None, False
     if product_unavailable:
         price = None  # Ignore any price extracted from unrelated recommendation cards.
+        product_unavailable = bool(asin_input and str(asin_input.get("value", "")).upper() == requested_asin)
     images = _extract_high_resolution_images(html, canonical_asin)
     if not images:
         seen_ids: set[str] = set()
@@ -653,6 +644,7 @@ def parse_product_html(html: str, requested_asin: str, url: str) -> dict[str, An
         "title": title, "description": description, "bulletPoints": bullets,
         "categories": categories, "productDetails": product_details,
         "price": price, "productUnavailable": product_unavailable,
+        "hasBuyingOptions": price is None and has_buying_options(soup), "deliveryZip": reported_zip,
         "media": images, "dimensions": dimensions, "asinOptions": asin_options,
         "declaredVariantCount": declared_variant_count,
         "customizationRaw": customization_raw, "customizationWarnings": customization_warnings,
@@ -672,6 +664,8 @@ class HttpFetcher:
         dns_timeout: float = 10,
         connect_timeout: float = 15,
         response_timeout: float = 90,
+        access_gate: AmazonAccessGate | None = None,
+        operator_verification: bool = False,
     ) -> None:
         self.zip_code = zip_code
         self.retries = retries
@@ -691,6 +685,8 @@ class HttpFetcher:
         self.dns_timeout = dns_timeout
         self.connect_timeout = connect_timeout
         self.response_timeout = response_timeout
+        self.access_gate = access_gate or AmazonAccessGate()
+        self.operator_verification = operator_verification
 
     def _check_cancelled(self) -> None:
         if self.cancel_event is not None and self.cancel_event.is_set():
@@ -715,14 +711,24 @@ class HttpFetcher:
                     pass
         def read() -> tuple[bytes, int | None]:
             try:
+                self.access_gate.check()
                 with opener.open(request, timeout=remaining_seconds(timeout)) as response:
+                    if is_amazon_checkpoint(getattr(response, "url", None)):
+                        raise AmazonAccessCooldown.from_headers(response.headers, getattr(response, "status", None))
                     connection = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
                     if connection is not None:
                         sockets.append(connection)
                         connection.settimeout(remaining_seconds(timeout))
                     if abandoned.is_set():
                         raise InterruptedError("HTTP response abandoned.")
-                    return response.read(), getattr(response, "status", None)
+                    body = response.read()
+                    status = getattr(response, "status", None)
+                    headers = getattr(response, "headers", {})
+                    if headers and headers.get("Retry-After"):
+                        failure = response_failure(status, body.decode("utf-8", errors="replace"), headers)
+                        if failure is not None:
+                            raise failure
+                    return body, status
             except urllib.error.HTTPError as error:
                 try:
                     connection = getattr(getattr(getattr(error, "fp", None), "raw", None), "_sock", None)
@@ -730,7 +736,7 @@ class HttpFetcher:
                         sockets.append(connection)
                     prefix = error.read(512 * 1024)
                     body = prefix.decode("utf-8", errors="replace")
-                    failure = response_failure(error.code, body, error.headers)
+                    failure = response_failure(error.code, body, error.headers, url=error.url)
                     if failure is not None:
                         raise failure from error
                     return prefix + error.read(), error.code
@@ -860,6 +866,8 @@ class HttpFetcher:
         return [canonical, with_selection, force_us_profile_url(product_path)]
 
     def fetch(self, url: str) -> tuple[str, int]:
+        self._check_cancelled()
+        self.access_gate.check()
         error: Exception | None = None
         candidates = self._candidate_urls(url)
         diagnostics: list[dict[str, Any]] = []
@@ -903,6 +911,7 @@ class HttpFetcher:
                 route="proxy" if assignment.is_enabled else "direct", profile=assignment.name,
             ) as attempt_event:
                 try:
+                    self.access_gate.check()
                     cookie_header = self._bootstrap_us_cookie(assignment)
                     trace["usProfileApplied"] = self._us_profile_applied.get(assignment.index) is True
                     if self._us_profile_applied.get(assignment.index) is not True:
@@ -917,10 +926,10 @@ class HttpFetcher:
                     )
                     body = response_body.decode("utf-8", errors="replace")
                     trace["httpStatus"] = response_status
-                    if html_is_captcha(body):
+                    page_failure = response_failure(response_status, body)
+                    if page_failure and page_failure.reason == "captcha":
                         mark_captcha()
                         raise captcha_skip_failure(response_status)
-                    page_failure = response_failure(response_status, body)
                     if page_failure is not None:
                         raise page_failure
                     if html_is_location_blocked(body):
@@ -937,6 +946,10 @@ class HttpFetcher:
                     check_deadline()
                     if isinstance(caught, FetchFailure) and caught.reason == "captcha":
                         caught = captcha_skip_failure(caught.http_status)
+                    if self.operator_verification and isinstance(caught, FetchFailure) and (
+                        caught.reason == "captcha_skipped" or isinstance(caught, AmazonAccessCooldown) and caught.manual_allowed
+                    ):
+                        caught = OperatorVerificationRequired(assignment.name if assignment.is_enabled else None)
                     error = caught
                     message = _exception_message(caught)
                     outcome = "captcha" if "captcha" in message.casefold() else (
@@ -945,6 +958,8 @@ class HttpFetcher:
                     if outcome in {"captcha", "location"} and not (isinstance(caught, FetchFailure) and caught.reason == "captcha_skipped"):
                         self._block_assignment(assignment)
                     if isinstance(caught, FetchFailure):
+                        if isinstance(caught, AmazonAccessCooldown):
+                            self.access_gate.observe(caught)
                         trace["httpStatus"] = caught.http_status
                         if caught.reason in {"http_429", "http_503"}:
                             self._block_assignment(assignment, retry_delay(attempt, retry_after=caught.delay), caught)
@@ -957,7 +972,7 @@ class HttpFetcher:
                     trace.update(trace_fields())
             diagnostics.append(trace)
             self._thread_diagnostics.attempts = diagnostics
-            if isinstance(error, FetchFailure) and (not error.retryable or error.reason == "not_found_unverified"):
+            if isinstance(error, FetchFailure) and (not error.retryable or error.reason in {"not_found_unverified", "access_cooldown"}):
                 break  # Confirm once in the browser instead of rotating HTTP routes.
             if attempt < len(route_assignments) and any(candidate in self._available_assignments() for candidate in route_assignments[attempt:]):
                 self._wait_before_retry(retry_delay(attempt, retry_after=error.delay if isinstance(error, FetchFailure) and error.reason in {"http_429", "http_503"} else 0))
@@ -984,6 +999,16 @@ class CrawlFetchError(RuntimeError):
         self.diagnostics = diagnostics
 
 
+class OfferVerificationError(CrawlFetchError):
+    """An individual variant exhausted its price verification for this crawl."""
+
+
+def excluded_offer(variant: dict[str, Any]) -> bool:
+    return bool(variant.get("productUnavailable") or variant.get("productNotFound")
+                or variant.get("productAccessBlocked") or variant.get("offerUnverified")
+                or variant.get("accessDeferredUntil") or variant.get("accessRecheckExhausted"))
+
+
 class CachedCrawlFailure(RuntimeError):
     def __init__(self, failure: dict[str, Any]) -> None:
         super().__init__("Bỏ qua: Amazon hiện không bán sản phẩm này (Currently unavailable)." if failure.get("reason") == "product_unavailable"
@@ -996,15 +1021,27 @@ class PartialCrawlError(RuntimeError):
     def __init__(
         self, products: list[dict[str, Any]], retry_after: str | None,
         *, retryable: bool, reason: str, code: str, asin_status: dict[str, list[str]], timeout_details: dict[str, Any] | None = None,
+        offer_warnings: list[str] | None = None,
     ) -> None:
         message = {
+            "ACCESS_BLOCKED": (f"Tạm hoãn {len(asin_status.get('deferredAccessAsins', []))} biến thể. Máy sẽ kiểm tra lại khi có thể truy cập Amazon."
+                               if retryable else f"Sau lần kiểm tra lại, máy vẫn chưa đọc được {len(asin_status.get('unresolvedAccessAsins', []))} biến thể trên Amazon. Có thể thử lại thủ công sau."),
             "CAPTCHA_SKIPPED": "Đã bỏ qua ASIN cần xác minh CAPTCHA trong lượt này; các sản phẩm đủ dữ liệu vẫn được giữ lại.",
-            "PRODUCT_UNAVAILABLE": "Đã bỏ qua ASIN Amazon hiện không bán; các sản phẩm đủ dữ liệu vẫn được giữ lại.",
+            "PRODUCT_UNAVAILABLE": "Đã bỏ qua ASIN chưa có lựa chọn mua phù hợp. Các sản phẩm đủ dữ liệu vẫn được bàn giao.",
             "PARSER_ERROR": "Amazon HTML parser could not read a child product; check for HTML changes.",
             "NOT_FOUND": "Đã bỏ qua ASIN không tồn tại trên Amazon; các sản phẩm đủ dữ liệu vẫn được giữ lại.",
         }.get(code, "Amazon family has missing variant or media data.")
-        if reason == "customization_incomplete":
+        if reason == "customization_incomplete" and asin_status["failedAsins"]:
             message = "Cần kiểm tra form Customize cho ASIN " + ", ".join(asin_status["failedAsins"]) + "."
+        if offer_warnings:
+            offer_message = "Chưa xác minh được giá mua của " + ", ".join(offer_warnings) + "."
+            message = offer_message if reason == "offer_unverified" else f"{message} {offer_message}"
+        conflicts = [str((product.get("splitContext") or {}).get("value") or product["asin"]) for product in products
+                     if any(str(warning).startswith(CUSTOMIZATION_CONFLICT_WARNING) for warning in product.get("warnings", []))]
+        if conflicts:
+            names = ", ".join(conflicts[:3]) + (", …" if len(conflicts) > 3 else "")
+            note = f"Giữ lại {len(conflicts)} mẫu vì form Customize khác nhau giữa các biến thể ({names})."
+            message = note if reason == "customization_incomplete" and not asin_status["failedAsins"] else f"{note} {message}"
         super().__init__(message)
         self.products = products
         self.retry_after = retry_after
@@ -1016,6 +1053,10 @@ class PartialCrawlError(RuntimeError):
 
 
 def classify_crawl_failure(error: Exception) -> dict[str, Any]:
+    if isinstance(error, PlaywrightUnavailable):
+        return {"status": "config_invalid", "reason": "config_invalid", "retryable": False, "retryAfterSeconds": 0}
+    if isinstance(error, OfferVerificationError):
+        return {"status": "parser_error", "reason": "offer_unverified", "retryable": False, "retryAfterSeconds": 0}
     if isinstance(error, FetchFailure):
         return error.policy()
     if isinstance(error, CrawlTimeout):
@@ -1074,6 +1115,7 @@ class AmazonCrawler:
             settings.browser_profiles,
             config_path=proxy_config_path,
         )
+        access_gate = AmazonAccessGate()
         self.fetcher = fetcher or HttpFetcher(
             zip_code=settings.amazon_zip,
             assignments=proxy_assignments,
@@ -1081,6 +1123,8 @@ class AmazonCrawler:
             dns_timeout=settings.dns_timeout_seconds,
             connect_timeout=settings.connect_timeout_seconds,
             response_timeout=settings.http_response_timeout_seconds,
+            access_gate=access_gate,
+            operator_verification=not settings.headless,
         )
         self._http_slots = threading.BoundedSemaphore(settings.urllib_threads)
         # Family workers share the same browser/proxy capacity across all inputs.
@@ -1094,10 +1138,12 @@ class AmazonCrawler:
             captcha_timeout=settings.captcha_timeout_seconds, zip_code=settings.amazon_zip,
             proxy_assignments=proxy_assignments,
             on_captcha=self._captcha_progress,
+            on_verified=lambda url: self._captcha_progress(url, verified=True),
             on_activity=self._browser_activity,
             navigation_timeout=settings.navigation_timeout_seconds,
             selector_timeout=settings.selector_timeout_seconds,
             customization_timeout=settings.customization_timeout_seconds,
+            access_gate=access_gate,
         )
         self._browser_pool_state["directProfiles"] = int(
             getattr(self.browser_pool, "profiles", settings.browser_profiles)
@@ -1198,9 +1244,9 @@ class AmazonCrawler:
             item_updates=item_updates,
         )
 
-    def _captcha_progress(self, url: str) -> None:
+    def _captcha_progress(self, url: str, *, verified: bool = False) -> None:
         match = ASIN_RE.search(url)
-        requested_asin = match.group(1).upper() if match else None
+        requested_asin = match.group(1).upper() if match else trace_fields().get("asin")
         source: str | None = None
         if requested_asin:
             with self._progress_lock:
@@ -1208,13 +1254,15 @@ class AmazonCrawler:
                     item_source
                     for item_source, item in self._progress_items.items()
                     if item.get("asin") == requested_asin or item.get("currentAsin") == requested_asin
+                    or any(row.get("asin") == requested_asin for row in item.get("activeVariants", []))
                 ), None)
         self._report_progress(
-            phase="captcha",
-            message="Hãy giải CAPTCHA trong cửa sổ trình duyệt; job sẽ tự tiếp tục.",
+            phase="product" if verified else "captcha",
+            message=(f"Đã qua bước xác minh. Đang đọc tiếp {requested_asin or 'trang Amazon'}." if verified else
+                     f"Amazon yêu cầu xác minh {requested_asin or ''}. Hãy hoàn tất trong trình duyệt đang mở trên máy Agent."),
             source=source,
             item_updates={"status": "running"} if source else None,
-            job_status="waiting_captcha",
+            job_status="running" if verified else "waiting_captcha",
         )
 
     def _check_cancelled(self) -> None:
@@ -1235,6 +1283,18 @@ class AmazonCrawler:
             "mediaCount": len(parsed.get("media") or []),
         }
 
+    def _read_amazon_document(self, url: str, *, form: bool = False) -> tuple[str, int, bool]:
+        try:
+            with acquire_slot(self._http_slots, self.cancel_event):
+                html, attempts = self.fetcher.fetch(url)
+                return html, attempts, False
+        except OperatorVerificationRequired as error:
+            if self.settings.headless:
+                raise
+            html = self.browser_pool.fetch_for_verification(url, proxy_name=error.proxy_name,
+                                                           form=form, cancel_event=self.cancel_event)
+            return html, max(1, len(getattr(error, "diagnostics", []))) + 1, True
+
     @observed_stage("page", event="page_fetch")
     def _fetch_parsed(
         self,
@@ -1245,40 +1305,48 @@ class AmazonCrawler:
         attempts = 0
         captcha = False
         location_fallback = False
+        offered_by_sellers = False
         http_trace: list[dict[str, Any]] = []
         playwright_trace: list[dict[str, Any]] = []
         try:
-            with acquire_slot(self._http_slots, self.cancel_event):
-                html, attempts = self.fetcher.fetch(normalized.canonical_url)
+            html, attempts, captcha = self._read_amazon_document(normalized.canonical_url)
             read_http_trace = getattr(self.fetcher, "last_diagnostics", None)
             if callable(read_http_trace):
                 http_trace = read_http_trace()
-            parsed = parse_product_html(html, normalized.asin, normalized.canonical_url)
+            parsed = parse_product_html(html, normalized.asin, normalized.canonical_url, expected_zip=self.settings.amazon_zip)
             if not http_trace:
                 http_trace = [{"attempt": attempts, "outcome": "success"}]
-            http_trace[-1].update(self._page_signals(parsed))
+            read_browser_trace = getattr(self.browser_pool, "last_diagnostics", None)
+            if captcha:
+                playwright_trace = read_browser_trace() if callable(read_browser_trace) else []
+                if not playwright_trace:
+                    playwright_trace = [{"outcome": "success"}]
+            page_trace = playwright_trace[-1] if captcha else http_trace[-1]
+            page_trace.update(self._page_signals(parsed))
             if require_price and parsed.get("productUnavailable") and parsed["asin"] == normalized.asin:
                 raise unavailable_product_error(normalized.asin)
             if require_price and parsed.get("price") is None:
-                http_trace[-1].update({"outcome": "incomplete", "reason": "selling_price_missing"})
-                raise ValueError(f"Amazon returned no selling price for {normalized.asin} at US ZIP {self.settings.amazon_zip}.")
+                page_trace.update({"outcome": "incomplete", "reason": "selling_price_missing"})
+                offered_by_sellers = parsed["hasBuyingOptions"]
+                raise OfferUnconfirmed(f"Amazon returned no selling price for {normalized.asin} at US ZIP {self.settings.amazon_zip}.")
             return parsed, {
-                "fetchMode": "http", "attempts": attempts, "captchaEncountered": False,
+                "fetchMode": "playwright" if captcha else "http", "attempts": attempts, "captchaEncountered": captcha,
                 "locationFallbackUsed": False, "amazonZip": self.settings.amazon_zip,
                 "usProfileApplied": True, "matrixSwept": False, "cacheHit": False,
-                "fetchTrace": {"http": http_trace, "playwright": []},
+                "fetchTrace": {"http": http_trace, "playwright": playwright_trace},
             }
         except Exception as http_error:
             check_deadline()
-            if isinstance(http_error, FetchFailure) and not http_error.retryable:
+            if isinstance(http_error, (InterruptedError, PlaywrightUnavailable, AmazonAccessCooldown)) or (isinstance(http_error, FetchFailure) and not http_error.retryable):
                 raise
             if isinstance(http_error, FetchFailure) and http_error.reason in {"http_429", "http_503"}:
                 raise  # Browser navigation through the same IP must not bypass Retry-After.
             if not http_trace:
                 http_trace = deepcopy(getattr(http_error, "diagnostics", []))
             text = str(http_error).casefold()
-            captcha = "captcha" in text
-            location_fallback = "location" in text or "delivery zip" in text or "us zip" in text
+            captcha = captcha or "captcha" in text
+            location_fallback = not isinstance(http_error, OfferUnconfirmed) and any(marker in text for marker in ("location", "delivery zip", "us zip"))
+            checking_offer = require_price and isinstance(http_error, OfferUnconfirmed)
             self._check_cancelled()
             browser_error: Exception | None = None
             proxy_fallback = getattr(self.browser_pool, "fetch_proxy_fallback", None)
@@ -1287,24 +1355,45 @@ class AmazonCrawler:
                 2,
                 int(getattr(self.browser_pool, "profiles", self.settings.browser_profiles)),
             )
+            if checking_offer:
+                # A blank price gets one verification. A failed seller lookup can be retried once.
+                parse_attempts = 2 if offered_by_sellers else 1
             if parse_attempts:
                 emit_event("playwright_fallback", stage="page", result="running")
-            for browser_attempt in range(1, parse_attempts + 1):
+            browser_attempt = 0
+            while browser_attempt < parse_attempts:
+                browser_attempt += 1
                 trace: dict[str, Any] = {"attempt": browser_attempt}
                 try:
-                    if browser_attempt > 1 and has_proxy_fallback:
+                    seller_offer = None
+                    fetch_offer = getattr(self.browser_pool, "fetch_variant_offer", None) if checking_offer else None
+                    if callable(fetch_offer):
+                        use_proxy = has_proxy_fallback and (browser_attempt > 1 or bool(http_trace and http_trace[-1].get("proxyEnabled")))
+                        html, seller_offer = fetch_offer(normalized.canonical_url, prefer_proxy=use_proxy, cancel_event=self.cancel_event)
+                    elif browser_attempt > 1 and has_proxy_fallback:
                         html = proxy_fallback(normalized.canonical_url, cancel_event=self.cancel_event)
                     else:
                         html = self.browser_pool.fetch(normalized.canonical_url, cancel_event=self.cancel_event)
                     read_browser_trace = getattr(self.browser_pool, "last_diagnostics", None)
                     if callable(read_browser_trace):
                         trace["profiles"] = read_browser_trace()
-                    parsed = parse_product_html(html, normalized.asin, normalized.canonical_url)
+                    parsed = parse_product_html(html, normalized.asin, normalized.canonical_url, expected_zip=self.settings.amazon_zip)
+                    if seller_offer and parsed["asin"] == normalized.asin:
+                        parsed.update(price=_money(seller_offer.price), customizationFormUrl=seller_offer.form_url,
+                                      customizationRaw=None, customizationWarnings=[],
+                                      purchaseState=None if seller_offer.form_url else "standard", productUnavailable=False)
+                        trace.update(priceSource="buying_options", offerShipping=seller_offer.shipping)
                     trace.update(self._page_signals(parsed))
                     if require_price and parsed.get("productUnavailable") and parsed["asin"] == normalized.asin:
                         raise unavailable_product_error(normalized.asin)
                     if require_price and parsed.get("price") is None:
-                        raise ValueError(f"Amazon returned no selling price for {normalized.asin} at US ZIP {self.settings.amazon_zip} after browser rendering.")
+                        if not checking_offer:
+                            # Network recovery may reveal a seller drawer for the first time.
+                            can_read_drawer = parsed["hasBuyingOptions"] and callable(getattr(self.browser_pool, "fetch_variant_offer", None))
+                            parse_attempts = browser_attempt + (2 if can_read_drawer else 0)
+                        if parsed.get("deliveryZip") and parsed["deliveryZip"] != self.settings.amazon_zip:
+                            raise OfferUnconfirmed("ZIP trên trang sản phẩm khác ZIP đã chọn.")
+                        raise OfferUnconfirmed("Trang đã tải nhưng chưa xác minh được giá mua.")
                     trace.update({"outcome": "success", "htmlBytes": len(html)})
                     playwright_trace.append(trace)
                     return parsed, {
@@ -1324,8 +1413,9 @@ class AmazonCrawler:
                     break
                 except Exception as caught:
                     check_deadline()
-                    if isinstance(caught, FetchFailure) and caught.reason == "product_unavailable":
+                    if isinstance(caught, (InterruptedError, PlaywrightUnavailable, AmazonAccessCooldown)) or (isinstance(caught, FetchFailure) and caught.reason == "product_unavailable"):
                         raise
+                    checking_offer = checking_offer or isinstance(caught, OfferUnconfirmed)
                     browser_error = caught
                     read_browser_trace = getattr(self.browser_pool, "last_diagnostics", None)
                     if callable(read_browser_trace):
@@ -1336,9 +1426,11 @@ class AmazonCrawler:
                         break
                     if isinstance(caught, ValueError) and classify_crawl_failure(caught)["status"] == "parser_error":
                         break
-                    if isinstance(caught, CrawlTimeout) and caught.details["stage"] == "captcha":
+                    if isinstance(caught, CrawlTimeout) and caught.details["stage"] in {"captcha", "offer_verification"}:
                         break
-            if isinstance(browser_error, (CrawlTimeout, FetchFailure)):
+            if isinstance(browser_error, FetchFailure) and (not checking_offer or browser_error.reason != "html_changed"):
+                raise browser_error
+            if isinstance(browser_error, CrawlTimeout) and (not checking_offer or browser_error.details["stage"] in {"job", "family", "asin", "child", "captcha"}):
                 raise browser_error
             if isinstance(http_error, CrawlTimeout):
                 raise http_error
@@ -1353,6 +1445,9 @@ class AmazonCrawler:
                 "cacheHit": False,
                 "fetchTrace": {"http": http_trace, "playwright": playwright_trace},
             }
+            if checking_offer:
+                reason = str(browser_error) if isinstance(browser_error, OfferUnconfirmed) else "Không đọc được trang mua hàng tại ZIP đã chọn."
+                raise OfferVerificationError(reason, diagnostics) from browser_error
             raise CrawlFetchError(
                 f"HTTP and Playwright fallback failed: {_exception_message(http_error)}; "
                 f"Playwright {_exception_message(browser_error)}",
@@ -1382,8 +1477,7 @@ class AmazonCrawler:
             item_updates={"status": "running", "currentAsin": asin, "currentOptions": options},
         )
         try:
-            with acquire_slot(self._http_slots, self.cancel_event):
-                html, _ = self.fetcher.fetch(url)
+            html, _, _ = self._read_amazon_document(url)
             refreshed = parse_product_html(html, asin, url)
             if refreshed.get("asin") != asin:
                 raise ValueError(f"Amazon returned {refreshed.get('asin') or 'an unknown ASIN'}.")
@@ -1392,7 +1486,7 @@ class AmazonCrawler:
             errors.append("HTTP retry still omitted gc:productInfo or customizationFormLink")
         except Exception as error:
             check_deadline()
-            if isinstance(error, InterruptedError) or (isinstance(error, FetchFailure) and error.reason in {"http_429", "http_503", "captcha_skipped"}):
+            if isinstance(error, (InterruptedError, PlaywrightUnavailable, AmazonAccessCooldown)) or (isinstance(error, FetchFailure) and error.reason in {"http_429", "http_503", "captcha_skipped"}):
                 raise
             errors.append(f"HTTP retry: {_exception_message(error)}")
 
@@ -1422,7 +1516,7 @@ class AmazonCrawler:
             refreshed["customizationWarnings"] = [f"ASIN {asin}: Could not verify the Customize form for this offer."]
             refreshed["customizationNeedsReview"] = True
             return refreshed, []
-        except (InterruptedError, CaptchaTimeout, CrawlTimeout, FetchFailure):
+        except (InterruptedError, PlaywrightUnavailable, CaptchaTimeout, CrawlTimeout, FetchFailure):
             raise
         except Exception as error:
             errors.append(f"Playwright retry: {_exception_message(error)}")
@@ -1438,8 +1532,7 @@ class AmazonCrawler:
     ) -> tuple[Any, list[str], Literal["complete", "needs_review", "unverified"]]:
         warnings: list[str] = []
         try:
-            with acquire_slot(self._http_slots, self.cancel_event):
-                form_html, _ = self.fetcher.fetch(form_url)
+            form_html, _, _ = self._read_amazon_document(form_url, form=True)
             widget, widget_warnings, _ = _extract_customization(form_html)
             if widget is None:
                 raise ValueError("Customize form did not contain #gc-widget data.")
@@ -1447,7 +1540,7 @@ class AmazonCrawler:
             return {"state": customization_raw, "widget": widget}, warnings, "complete"
         except Exception as http_error:
             check_deadline()
-            if isinstance(http_error, InterruptedError) or (isinstance(http_error, FetchFailure) and http_error.reason in {"http_429", "http_503", "captcha_skipped"}):
+            if isinstance(http_error, (InterruptedError, PlaywrightUnavailable, AmazonAccessCooldown)) or (isinstance(http_error, FetchFailure) and http_error.reason in {"http_429", "http_503", "captcha_skipped"}):
                 raise
             try:
                 fetch_customization_form = getattr(self.browser_pool, "fetch_customization_form", None)
@@ -1463,7 +1556,7 @@ class AmazonCrawler:
             except Exception as browser_error:
                 if isinstance(browser_error, FetchFailure) and browser_error.reason == "html_changed":
                     return None, ["Customize form did not contain widget data after browser verification."], "needs_review"
-                if isinstance(browser_error, (CrawlTimeout, FetchFailure, CaptchaTimeout, InterruptedError)):
+                if isinstance(browser_error, (CrawlTimeout, FetchFailure, CaptchaTimeout, InterruptedError, PlaywrightUnavailable)):
                     raise
                 if isinstance(http_error, CrawlTimeout):
                     raise http_error
@@ -1473,17 +1566,33 @@ class AmazonCrawler:
                 )
                 return customization_raw, warnings, "unverified"
 
+    def _active_child_failure(self, cache_key: str) -> dict[str, Any] | None:
+        failure = self.cache.load_failure(cache_key)
+        if failure and failure.get("reason") == "product_unavailable" and failure.get("observedInJob"):
+            if failure["observedInJob"] != trace_fields().get("jobId"):
+                return None
+        return failure
+
     @bounded_method("asin", "asin_timeout_seconds")
     def _crawl_family(
         self,
         normalized: NormalizedInput,
         on_product_complete: ProductCompletionCallback | None = None,
+        *, unverified_offers: frozenset[str] = frozenset(),
+        deferred_access: frozenset[str] = frozenset(), unresolved_access: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
         cache_key = f"{normalized.asin}:{self.settings.amazon_zip}:us-v1"
         with self.cache.crawl_guard(cache_key):
-            return self._crawl_family_locked(normalized, on_product_complete)
+            try:
+                return self._crawl_family_locked(normalized, on_product_complete, unverified_offers, deferred_access, unresolved_access)
+            except AmazonAccessCooldown as error:
+                if normalized.asin in deferred_access or normalized.asin in unresolved_access:
+                    raise AmazonAccessUnresolved(error) from error
+                raise
 
-    def _crawl_family_locked(self, normalized: NormalizedInput, on_product_complete: ProductCompletionCallback | None) -> dict[str, Any]:
+    def _crawl_family_locked(self, normalized: NormalizedInput, on_product_complete: ProductCompletionCallback | None,
+                             unverified_offers: frozenset[str], deferred_access: frozenset[str],
+                             unresolved_access: frozenset[str]) -> dict[str, Any]:
         cache_key = f"{normalized.asin}:{self.settings.amazon_zip}:us-v1"
         cached = self.cache.load(cache_key, require_customization=True)
         emit_event("family_cache", cacheKey=cache_key, cacheKind="family", result="hit" if cached is not None else "miss")
@@ -1507,13 +1616,12 @@ class AmazonCrawler:
                 },
             )
             return family
-        failure = self.cache.load_failure(cache_key)
-        if failure is not None:
-            raise CachedCrawlFailure(failure)
         checkpoint = self.cache.load_checkpoint(cache_key)
         partial = self.cache.load_partial(cache_key)
-        previous_family = partial.get("family") if isinstance(partial, dict) else None
+        failure = self._active_child_failure(cache_key)
         previous_parent = partial.get("parent") if isinstance(partial, dict) else None
+        known_options = previous_parent.get("asinOptions", {}) if isinstance(previous_parent, dict) else {}
+        previous_family = partial.get("family") if isinstance(partial, dict) else None
         if not isinstance(previous_family, dict) or not isinstance(previous_parent, dict) or previous_parent.get("productUnavailable"):
             previous_family = None
             previous_parent = None
@@ -1536,6 +1644,17 @@ class AmazonCrawler:
         if checkpoint_parent is None:
             checkpoint_matrix = None
             checkpoint_children = {}
+        if failure is not None:
+            # The pasted ASIN can be one size of a saved family. Its own timeout still
+            # applies in crawl_child, while other sizes can resume from their checkpoints.
+            if checkpoint_matrix is not None:
+                known_options = checkpoint_matrix["asinOptions"]
+            elif checkpoint_parent is not None:
+                known_options = checkpoint_parent["parent"].get("asinOptions") or known_options
+            has_siblings = isinstance(known_options, dict) and any(asin != normalized.asin for asin in known_options)
+            child_timeout = failure.get("reason") == "timeout" and (failure.get("failureScope") == "variant" or failure.get("stage") == "child")
+            if not (has_siblings and (failure.get("reason") == "product_unavailable" or child_timeout)):
+                raise CachedCrawlFailure(failure)
         self._report_progress(
             phase="product",
             message=f"Đang tải trang Amazon {normalized.asin}...",
@@ -1549,6 +1668,8 @@ class AmazonCrawler:
             parent = deepcopy(previous_parent)
             diagnostics = deepcopy(previous_family["diagnostics"])
         else:
+            if normalized.asin in unresolved_access:
+                raise AmazonAccessUnresolved()
             with acquire_slot(self._variant_fetch_slots, self.cancel_event):
                 parent, diagnostics = self._fetch_parsed(normalized, require_price=False)
             self.cache.clear_failure(cache_key)
@@ -1607,7 +1728,7 @@ class AmazonCrawler:
                         asin_options[asin] = {**options, **asin_options.get(asin, {})}
                     if len(asin_options) >= self.settings.max_matrix_variants:
                         break
-            except (InterruptedError, CaptchaTimeout, CrawlTimeout):
+            except (InterruptedError, CaptchaTimeout, CrawlTimeout, AmazonAccessCooldown):
                 raise
             except Exception as error:
                 diagnostics["matrixWarning"] = f"Variant matrix browser sweep failed: {_exception_message(error)}"
@@ -1648,6 +1769,8 @@ class AmazonCrawler:
 
         def crawl_child(asin: str) -> dict[str, Any]:
             self._check_cancelled()
+            if asin in unverified_offers:
+                raise OfferVerificationError("Đã thử xác minh giá trong lượt cào này.", {})
             child_checkpoint = checkpoint_children.get(asin, {}) if isinstance(checkpoint_children, dict) else {}
             saved_customization = child_checkpoint.get("customization") if isinstance(child_checkpoint, dict) else None
             saved_variant = saved_customization.get("variant") if isinstance(saved_customization, dict) else None
@@ -1671,8 +1794,10 @@ class AmazonCrawler:
                     restored_variant = deepcopy(previous_variant)
                     restored_variant.setdefault("diagnostics", {}).update(trace_fields())
                     return restored_variant
+            if asin in unresolved_access:
+                raise AmazonAccessUnresolved()
             child_key = f"{asin}:{self.settings.amazon_zip}:us-v1"
-            child_failure = self.cache.load_failure(child_key)
+            child_failure = self._active_child_failure(child_key)
             if child_failure is not None:
                 raise CachedCrawlFailure(child_failure)
             options = deepcopy(asin_options.get(asin, {}))
@@ -1742,7 +1867,7 @@ class AmazonCrawler:
                         )
                     elif len(gallery_media) > len(child.get("media") or []):
                         child["media"] = gallery_media
-                except (InterruptedError, CaptchaTimeout, CrawlTimeout):
+                except (InterruptedError, CaptchaTimeout, CrawlTimeout, AmazonAccessCooldown):
                     raise
                 except Exception as error:
                     gallery_warnings.append(f"Full gallery browser fallback failed for {asin}: {_exception_message(error)}")
@@ -1920,21 +2045,29 @@ class AmazonCrawler:
                 options = deepcopy(asin_options.get(asin, {}))
                 try:
                     variants.append(future.result())
+                except PlaywrightUnavailable:
+                    for pending_child in futures:
+                        pending_child.cancel()
+                    raise
                 except InterruptedError:
                     raise
                 except Exception as error:
+                    if isinstance(error, AmazonAccessCooldown) and asin in deferred_access:
+                        error = AmazonAccessUnresolved(error)
                     policy = classify_crawl_failure(error)
                     if not isinstance(error, CachedCrawlFailure):
                         with asin_scope(asin):
                             emit_event("child_failed", stage="child", result=policy["status"], reason=policy["reason"], error=_exception_message(error))
                             if policy["status"] == "parser_error":
                                 emit_event("parser_failure", stage="child", result="parser_error")
-                        self.cache.save_failure(
-                            f"{asin}:{self.settings.amazon_zip}:us-v1",
-                            status=policy["status"], reason=policy["reason"],
-                            retry_after_seconds=policy["retryAfterSeconds"],
-                            details={key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy},
-                        )
+                        if not isinstance(error, (AmazonAccessCooldown, AmazonAccessUnresolved)):
+                            self.cache.save_failure(
+                                f"{asin}:{self.settings.amazon_zip}:us-v1",
+                                status=policy["status"], reason=policy["reason"],
+                                retry_after_seconds=policy["retryAfterSeconds"],
+                                details={"failureScope": "variant", **{key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy},
+                                         **({"observedInJob": trace_fields().get("jobId")} if policy["reason"] == "product_unavailable" else {})},
+                            )
                     failed_diagnostics = deepcopy(getattr(error, "diagnostics", {
                         "fetchMode": "failed", "attempts": 0, "captchaEncountered": False,
                         "locationFallbackUsed": False, "amazonZip": self.settings.amazon_zip,
@@ -1950,7 +2083,11 @@ class AmazonCrawler:
                         "productUnavailable": policy.get("reason") == "product_unavailable",
                         "productNotFound": policy.get("reason") == "not_found" and policy.get("notFoundConfirmed") is True,
                         "productAccessBlocked": policy.get("reason") == "captcha_skipped",
-                        "diagnostics": failed_diagnostics,
+                        **({"accessDeferredUntil": error.retry_at()} if isinstance(error, AmazonAccessCooldown) else {}),
+                        **({"accessRecheckExhausted": True} if isinstance(error, AmazonAccessUnresolved) else {}),
+                        **({"accessResumeAt": error.resume_at} if isinstance(error, AmazonAccessUnresolved) and error.resume_at else {}),
+                        **({"offerUnverified": True} if policy.get("reason") == "offer_unverified" else {}),
+                        "diagnostics": {**failed_diagnostics, **trace_fields()},
                     })
                 emit_completed_group(asin)
                 variant_completed += 1
@@ -1958,9 +2095,13 @@ class AmazonCrawler:
                     active_variants.pop(asin, None)
                     active_snapshot = active_variant_snapshot()
                 option_text = " · ".join(f"{name}: {value}" for name, value in options.items()) or "Default"
+                checked_variant = variants[-1]
+                state = ("Tạm hoãn, sẽ kiểm tra lại" if checked_variant.get("accessDeferredUntil")
+                         else "Chưa đọc được sau lần kiểm tra lại" if checked_variant.get("accessRecheckExhausted")
+                         else "Đã kiểm tra")
                 self._report_progress(
                     phase="product",
-                    message=f"Đã cào variant {variant_completed}/{variant_total}: {option_text} ({asin})",
+                    message=f"{state} · {variant_completed}/{variant_total} biến thể · {option_text} ({asin})",
                     source=normalized.source,
                     item_updates={
                         "status": "running",
@@ -1995,7 +2136,7 @@ class AmazonCrawler:
             })
         self._report_progress(
             phase="product",
-            message=f"Đã lấy đủ dữ liệu {variant_completed}/{variant_total} variants; đang tách sản phẩm.",
+            message=f"Đã kiểm tra {variant_completed}/{variant_total} biến thể, {sum(self._variant_cache_complete(v) for v in variants)} đủ dữ liệu; đang tách sản phẩm.",
             source=normalized.source,
             item_updates={
                 "status": "running",
@@ -2030,11 +2171,14 @@ class AmazonCrawler:
                 completed_asins.append(asin)
                 continue
             failed_asins.append(asin)
+            if variant.get("accessDeferredUntil"):
+                retryable_asins.append(asin)
+                continue
             if variant.get("customizationNeedsReview") and self._variant_page_complete(variant):
                 non_retryable_asins.append(asin)
                 continue
             failure = self.cache.load_failure(f"{asin}:{self.settings.amazon_zip}:us-v1")
-            if variant.get("productUnavailable") or variant.get("productNotFound") or variant.get("productAccessBlocked") or (failure is not None and failure.get("status") in {"not_found", "parser_error", "invalid_asin", "product_unavailable"}):
+            if excluded_offer(variant) or (failure is not None and failure.get("status") in {"not_found", "parser_error", "invalid_asin", "product_unavailable"}):
                 non_retryable_asins.append(asin)
             else:
                 retryable_asins.append(asin)
@@ -2059,7 +2203,8 @@ class AmazonCrawler:
             return True
         matrix = family.get("variantMatrix", {})
         if matrix.get("complete") is True:
-            return False
+            return any(str(warning).startswith(CUSTOMIZATION_CONFLICT_WARNING)
+                       for product in products for warning in product.get("warnings", []))
         asin_status = self._family_asin_status(family)
         if asin_status["failedAsins"] or not products:
             return True
@@ -2071,7 +2216,7 @@ class AmazonCrawler:
     @staticmethod
     def _infer_consensus_prices(variants: list[dict[str, Any]]) -> None:
         for variant in variants:
-            if variant.get("productUnavailable") or variant.get("productNotFound") or variant.get("productAccessBlocked"):
+            if excluded_offer(variant):
                 continue
             if variant.get("price") is not None:
                 continue
@@ -2089,7 +2234,50 @@ class AmazonCrawler:
             for name, _ in candidates:
                 if name.casefold() == priority or re.search(rf"\b{priority}\b", name, re.I):
                     return name
-        return candidates[0][0] if candidates else None
+        for name, _ in candidates:
+            if not is_size_name(name):
+                return name
+        if candidates:
+            for name, values in dimensions.items():
+                if len(values) == 1 and any(re.search(rf"\b{p}\b", name, re.I) for p in SPLIT_PRIORITIES):
+                    # Some Amazon families actually put design names on Size and "One Size" on Color.
+                    if re.fullmatch(r"(?:one|free)\s*size(?:\s+fits\s+all)?", str(values[0]), re.I):
+                        return candidates[0][0]
+                    return name
+        return None
+
+    def _profile_customization(self, form: dict[str, Any] | None, reserved_names: set[str]) -> tuple[dict[str, Any] | None, list[str]]:
+        if self.settings.profile_slug == "preaurem":
+            return apply_preaurem_size_profile(form)
+        if self.settings.profile_slug == "default":
+            return clean_customization_size_options(form, reserved_names=reserved_names)
+        return deepcopy(form), []
+
+    @staticmethod
+    def _has_verified_size_forms(variants: list[dict[str, Any]], size_axes: set[str]) -> bool:
+        if not size_axes:
+            return False
+        size_choices = set()
+        for variant in variants:
+            options = variant.get("options", {})
+            size = tuple(str(options.get(name) or "").strip().casefold() for name in sorted(size_axes))
+            if (not all(size) or size in size_choices or variant.get("customizationComplete") is not True
+                    or variant.get("customizationNeedsReview")):
+                return False
+            size_choices.add(size)
+            form = variant.get("customization")
+            if form is None:
+                if variant.get("hasCustomizationSignal") is not False:
+                    return False
+                continue
+            asin = (form.get("source") or {}).get("asin")
+            if (asin and str(asin).upper() != variant["asin"]) or not variant.get("customizationRaw"):
+                return False
+            controls = form.get("componentTypes", {})
+            if any(rule.get("dependentId") and rule["dependentId"] not in controls
+                   for rule in form.get("conditionalRules", [])):
+                return False
+        return True
 
     @staticmethod
     def _source_variant_dimensions(source_variants: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -2135,7 +2323,7 @@ class AmazonCrawler:
     ) -> list[dict[str, Any]]:
         # Keep split identities stable even when one design is unavailable.
         family_dimensions = self._source_variant_dimensions(family["sourceVariants"])
-        rebuilt_source_variants = deepcopy([variant for variant in family["sourceVariants"] if not variant.get("productUnavailable") and not variant.get("productNotFound") and not variant.get("productAccessBlocked")])
+        rebuilt_source_variants = deepcopy([variant for variant in family["sourceVariants"] if not excluded_offer(variant)])
         for variant in rebuilt_source_variants:
             customization_raw = variant.get("customizationRaw")
             if customization_raw is None:
@@ -2146,6 +2334,8 @@ class AmazonCrawler:
             variant["warnings"] = sorted(set(variant.get("warnings", []) + customization_warnings))
         raw_source_variants = rebuilt_source_variants
         split_attribute = split_attribute_override or self._choose_split_attribute(family_dimensions)
+        # A first handoff is idempotent downstream. Wait for the unresolved size before emitting its design.
+        pending_groups = {v.get("options", {}).get(split_attribute) for v in family["sourceVariants"] if v.get("accessDeferredUntil")}
         size_warnings: list[str] = []
         mapped_names: dict[str, str] = {}
         if self.settings.profile_slug == "default":
@@ -2161,7 +2351,7 @@ class AmazonCrawler:
                 grouped.setdefault(value, []).append(variant)
         products: list[dict[str, Any]] = []
         for split_value, source_variants in grouped.items():
-            if not source_variants:
+            if not source_variants or split_value in pending_groups:
                 continue
             title = family["sourceTitle"]
             display_split_value = source_variants[0].get("options", {}).get(mapped_split_attribute) if mapped_split_attribute else split_value
@@ -2169,7 +2359,7 @@ class AmazonCrawler:
                 title = f"{title} - {display_split_value}"
             source_asins = [variant["asin"] for variant in source_variants]
             group_key = _stable_token(family["parentAsin"], split_attribute or "none", str(split_value or "none"))
-            fingerprints = sorted({variant["customizationFingerprint"] for variant in source_variants if variant.get("customizationFingerprint")})
+            fingerprints = {variant.get("customizationFingerprint") for variant in source_variants}
             representative = next((variant for variant in source_variants if variant.get("customization") is not None), source_variants[0])
             customization = deepcopy(representative.get("customization"))
             customization_audit_source = deepcopy(customization)
@@ -2178,17 +2368,26 @@ class AmazonCrawler:
             categories = next((variant.get("categories") for variant in source_variants if variant.get("categories")), family.get("categories", []))
             product_details = next((variant.get("productDetails") for variant in source_variants if variant.get("productDetails")), family.get("productDetails", {}))
             warnings = [*size_warnings, *(warning for variant in source_variants for warning in variant.get("warnings", []))]
-            if self.settings.profile_slug == "preaurem":
-                customization, profile_warnings = apply_preaurem_size_profile(customization)
-                warnings.extend(profile_warnings)
-            elif self.settings.profile_slug == "default":
-                customization, customization_warnings = clean_customization_size_options(
-                    customization,
-                    reserved_names={name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute},
-                )
-                warnings.extend(customization_warnings)
+            remaining_axes = {name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute}
+            customization, profile_warnings = self._profile_customization(customization, remaining_axes)
+            warnings.extend(profile_warnings)
+            size_forms = None
             if len(fingerprints) > 1:
-                warnings.append(f"Source variants have different customization configurations; representative {representative['asin']} was used. Fingerprints: {', '.join(fingerprints)}")
+                forms = {customization_form_signature(variant.get("customizationRaw")) or variant.get("customizationFingerprint")
+                         for variant in source_variants}
+                if len(forms) > 1:
+                    size_axes = {name for name in remaining_axes if is_size_name(name)}
+                    uses_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset
+                    if not uses_preset and self._has_verified_size_forms(source_variants, size_axes):
+                        size_forms = {}
+                        for variant in source_variants:
+                            form, notes = self._profile_customization(variant.get("customization"), remaining_axes)
+                            warnings.extend(notes)
+                            if form is not None:
+                                form["sellerConfigComponents"] = scoped_seller_components(variant["customizationRaw"])
+                            size_forms[variant["asin"]] = form
+                    else:
+                        warnings.append(f"{CUSTOMIZATION_CONFLICT_WARNING}; review this group before handoff.")
             base_variants: list[dict[str, Any]] = []
             for variant in source_variants:
                 options = {key: value for key, value in variant.get("options", {}).items() if key != mapped_split_attribute}
@@ -2214,6 +2413,7 @@ class AmazonCrawler:
                     customization,
                     max_variants=min(100, getattr(self.settings, "max_matrix_variants", 100)),
                     warnings=warnings,
+                    customization_by_asin=size_forms,
                 )
                 preset = None
             media_by_identity: dict[str, dict[str, Any]] = {}
@@ -2275,6 +2475,9 @@ class AmazonCrawler:
                 } for variant in source_variants],
                 "variants": final_variants, "variantMatrix": matrix, "customization": customization,
                 "customizationAuditSource": customization_audit_source,
+                **({"customizationByAsin": size_forms,
+                    "syncBlockers": ["Đã cào form Customize riêng theo size. Cần ánh xạ các form theo biến thể trước khi đồng bộ Shopify."]}
+                   if size_forms is not None else {}),
                 "splitContext": {"attribute": split_attribute, "value": split_value, "groupKey": group_key, "sourceAsins": source_asins},
                 "sourceKey": (
                     f"amazon:{family['parentAsin']}:"
@@ -2339,10 +2542,14 @@ class AmazonCrawler:
                     "completedAt": _now_iso(),
                 })
 
-            if on_product_complete is None:
-                family = self._crawl_family(normalized)
-            else:
-                family = self._crawl_family(normalized, on_product_complete=product_completed)
+            options = {"on_product_complete": product_completed} if on_product_complete is not None else {}
+            previous = (trace_contexts or {}).get(normalized.asin, {})
+            for field, option in (("unverifiedOfferAsins", "unverified_offers"), ("deferredAccessAsins", "deferred_access"),
+                                  ("unresolvedAccessAsins", "unresolved_access")):
+                checks = previous.get(field)
+                if isinstance(checks, list) and checks:
+                    options[option] = frozenset(asin for asin in checks if isinstance(asin, str))
+            family = self._crawl_family(normalized, **options)
             family_products = self._products_from_family(family)
             if on_product_complete is not None:
                 for product in family_products:
@@ -2374,7 +2581,7 @@ class AmazonCrawler:
                 matrix = family.get("variantMatrix", {})
                 is_capped = matrix.get("complete") is False and matrix.get("discoveredCount", 0) >= matrix.get("safetyCap", 500)
                 only_skipped_products = bool(asin_status["failedAsins"]) and all(
-                    variant.get("productUnavailable") or variant.get("productNotFound") or variant.get("productAccessBlocked") for variant in family.get("sourceVariants", [])
+                    excluded_offer(variant) for variant in family.get("sourceVariants", [])
                     if variant.get("asin") in asin_status["failedAsins"]
                 )
                 has_missing_product = any(variant.get("productNotFound") for variant in family.get("sourceVariants", []))
@@ -2389,18 +2596,40 @@ class AmazonCrawler:
                         terminal_failure["retryAfter"] if terminal_failure else None
                     ),
                 )
-                if only_skipped_products and any(variant.get("productAccessBlocked") for variant in family.get("sourceVariants", [])):
+                unverified_offers = [variant for variant in family["sourceVariants"] if variant.get("offerUnverified")]
+                if unverified_offers:
+                    asin_status["unverifiedOfferAsins"] = sorted(v["asin"] for v in unverified_offers)
+                deferred = [v for v in family["sourceVariants"] if v.get("accessDeferredUntil")]
+                unresolved = sorted(v["asin"] for v in family["sourceVariants"] if v.get("accessRecheckExhausted"))
+                access_resume_at = max((until for v in family["sourceVariants"]
+                                        if (until := v.get("accessDeferredUntil") or v.get("accessResumeAt"))), default=None)
+                if unresolved:
+                    asin_status["unresolvedAccessAsins"] = unresolved
+                if deferred:
+                    asin_status["deferredAccessAsins"] = sorted(v["asin"] for v in deferred)
+                    retryable = True
+                    retry_after = max([v["accessDeferredUntil"] for v in deferred] + [f["retryAfter"] for f in failures])
+                    reason, code = "access_cooldown", "ACCESS_BLOCKED"
+                elif unresolved and not retryable:
+                    reason, code, retry_after = "access_recheck_exhausted", "ACCESS_BLOCKED", None
+                elif only_skipped_products and unverified_offers:
+                    reason, code = "offer_unverified", "OFFER_UNVERIFIED"
+                    retry_after = None  # An unverified price belongs to this job, including when a sibling is out of stock.
+                elif only_skipped_products and any(variant.get("productAccessBlocked") for variant in family.get("sourceVariants", [])):
                     reason, code = "captcha_skipped", "CAPTCHA_SKIPPED"
                     retry_after = datetime.now(timezone.utc).isoformat()
                 elif only_skipped_products:
                     reason, code = ("not_found", "NOT_FOUND") if has_missing_product else ("product_unavailable", "PRODUCT_UNAVAILABLE")
+                    if not has_missing_product or asin_status["completedAsins"]:
+                        retry_after = None
                 elif any(failure.get("reason") == "captcha" for failure in failures):
                     reason, code = "captcha", "PARTIAL_CRAWL"
                 elif any(failure.get("reason") in {"http_429", "http_503"} for failure in failures):
                     reason, code = next(failure["reason"] for failure in failures if failure.get("reason") in {"http_429", "http_503"}), "PARTIAL_CRAWL"
                 elif is_capped:
                     reason, code = "variant_limit", "PARTIAL_CRAWL"
-                elif customize_review_asins and not retryable and customize_review_asins == set(asin_status["failedAsins"]):
+                elif (not asin_status["failedAsins"] and matrix.get("complete") is True
+                      or customize_review_asins and not retryable and customize_review_asins == set(asin_status["failedAsins"])):
                     reason, code = "customization_incomplete", "PARTIAL_CRAWL"
                 elif asin_status["retryableAsins"] and asin_status["nonRetryableAsins"]:
                     reason, code = "mixed_failures", "PARTIAL_CRAWL"
@@ -2412,7 +2641,9 @@ class AmazonCrawler:
                     family_products, retry_after,
                     retryable=retryable, reason=reason, code=code,
                     asin_status=asin_status,
+                    offer_warnings=[f"{v['asin']} ({v['warnings'][0]})" for v in unverified_offers],
                     timeout_details={
+                        **({"accessResumeAt": access_resume_at} if access_resume_at else {}),
                         **next(({key: failure[key] for key in TIMEOUT_FIELDS if key in failure} for failure in failures + terminal_failures if failure.get("stage")), {}),
                         **({"notFoundConfirmed": True} if only_skipped_products and has_missing_product else {}),
                     },
@@ -2501,7 +2732,7 @@ class AmazonCrawler:
                     errors.append(input_error)
                     input_errors.append(input_error)
                     item_status = "failed"
-                    item_message = str(error) if error.reason in {"product_unavailable", "not_found", "captcha_skipped", "customization_incomplete"} else (
+                    item_message = str(error) if error.reason in {"product_unavailable", "not_found", "captcha_skipped", "customization_incomplete", "offer_unverified", "access_cooldown", "access_recheck_exhausted"} else (
                         "Cào chưa đủ dữ liệu; sẽ thử lại phần thiếu." if error.retryable else "Cào chưa đủ dữ liệu; cần kiểm tra, không tự thử lại."
                     )
                 except Exception as error:
@@ -2511,17 +2742,32 @@ class AmazonCrawler:
                         "retryableAsins": [normalized.asin] if policy["retryable"] else [],
                         "nonRetryableAsins": [] if policy["retryable"] else [normalized.asin],
                     }
-                    failure = {**policy, "retryAfter": None} if policy.get("stage") == "job" else (error.failure if isinstance(error, CachedCrawlFailure) else self.cache.save_failure(
-                        f"{normalized.asin}:{self.settings.amazon_zip}:us-v1",
-                        status=policy["status"], reason=policy["reason"],
-                        retry_after_seconds=policy["retryAfterSeconds"],
-                        details={key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy},
-                    ))
+                    if isinstance(error, AmazonAccessCooldown):
+                        asin_status["deferredAccessAsins"] = [normalized.asin]
+                        policy["accessResumeAt"] = error.retry_at()
+                        failure = {**policy, "retryAfter": policy["accessResumeAt"]}
+                    elif isinstance(error, AmazonAccessUnresolved):
+                        asin_status["unresolvedAccessAsins"] = [normalized.asin]
+                        if error.resume_at:
+                            policy["accessResumeAt"] = error.resume_at
+                        failure = {**policy, "retryAfter": None}
+                    elif isinstance(error, CachedCrawlFailure):
+                        failure = error.failure
+                    elif policy.get("stage") == "job" or isinstance(error, PlaywrightUnavailable):
+                        failure = {**policy, "retryAfter": None}
+                    else:
+                        failure = self.cache.save_failure(
+                            f"{normalized.asin}:{self.settings.amazon_zip}:us-v1",
+                            status=policy["status"], reason=policy["reason"],
+                            retry_after_seconds=policy["retryAfterSeconds"],
+                            details={key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy},
+                        )
                     input_error = {
                         "source": normalized.source, "code": "CRAWL_TIMEOUT" if policy.get("stage") else policy["status"].upper(),
                         "status": policy["status"], "reason": policy["reason"],
                         "retryAfter": failure["retryAfter"], "message": _exception_message(error),
                         "retryable": policy["retryable"], **asin_status,
+                        **({"accessResumeAt": policy["accessResumeAt"]} if policy.get("accessResumeAt") else {}),
                         **{key: failure[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in failure},
                     }
                     errors.append(input_error)

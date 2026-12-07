@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, patch
+from urllib.parse import quote
 
 import websockets
 from fastapi.testclient import TestClient
@@ -285,6 +286,17 @@ class PackagedClientTests(unittest.TestCase):
             with patch("sys._MEIPASS", str(bundle_root), create=True), patch.dict(os.environ, {}, clear=True):
                 _configure_packaged_browser()
                 self.assertEqual(os.environ["PLAYWRIGHT_BROWSERS_PATH"], str(browser_root))
+
+    def test_source_agent_finds_browser_installed_beside_its_virtual_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "ms-playwright").mkdir()
+            with patch("sys.prefix", str(root / "venv")), patch.dict(os.environ, {}, clear=True):
+                _configure_packaged_browser()
+                self.assertEqual(os.environ.get("PLAYWRIGHT_BROWSERS_PATH"), str(root / "ms-playwright"))
+                os.environ["PLAYWRIGHT_BROWSERS_PATH"] = "operator-configured"
+                _configure_packaged_browser()
+                self.assertEqual(os.environ["PLAYWRIGHT_BROWSERS_PATH"], "operator-configured")
 
     def test_double_clicked_packaged_agent_uses_config_beside_executable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -2868,7 +2880,9 @@ class CoordinatorStoreTests(unittest.TestCase):
         self.assertEqual(progress_item["currentOptions"], {"Size": "Large"})
         self.assertNotIn("customizationRaw", progress_item)
         self.assertNotIn("html", snapshot["progress"])
-        self.assertEqual(self.store.job_summary(str(job["id"]))["currentAsin"], "B0CHILD003")
+        for view in [self.store.job_summary(str(job["id"])), self.store.list_jobs()[0]]:
+            self.assertEqual(view["currentAsin"], "B0CHILD003")
+            self.assertEqual(view["progress"]["variantProgress"], {"sourceAsin": lease["asin"], "completed": 3, "total": 14})
 
     def test_summary_and_product_pages_keep_large_payloads_out_of_polling(self) -> None:
         from sqlalchemy import event
@@ -3032,6 +3046,28 @@ class CoordinatorStoreTests(unittest.TestCase):
         self.assertEqual(statuses, ["queued", "queued", "dead_letter"])
         self.assertEqual(self.store.get_job(str(job["id"]))["status"], "partial")
 
+    @patch("engine.distributed.coordinator_store.retry_delay", return_value=1)
+    def test_first_access_deferral_on_last_network_attempt_gets_one_bounded_recheck(self, _retry_delay) -> None:
+        job = self.store.create_job({"urls": ["B012345678"], "settings": {"sequentialBatch": True}})
+        self.store.register_client(client_hello("client-a", slots=1))
+        now = utc_now()
+        errors = [{"reason": "timeout", "retryable": True}] * 2 + [
+            {"reason": "access_cooldown", "status": "partial", "retryable": True,
+             "deferredAccessAsins": ["B012345679"], "completedAsins": ["B012345678"]}] * 2
+        for index, error in enumerate(errors):
+            with patch("engine.distributed.coordinator_store.utc_now", return_value=now + timedelta(seconds=5 * index)):
+                lease = self.store.lease_tasks("client-a", 1)[0]
+                if index == 3:
+                    self.assertEqual(lease["deferredAccessAsins"], ["B012345679"])
+                outcome = self.store.fail_task("client-a", {"taskId": lease["taskId"], "leaseId": lease["leaseId"], "error": error})
+                self.assertEqual(outcome["status"], "queued" if index < 3 else "dead_letter")
+                view = self.store.job_summary(job["id"])["progress"]
+                if index == 0:
+                    self.assertEqual(view["amazonAccessRetry"]["reason"], "timeout")
+                if index == 3:
+                    self.assertNotIn("amazonAccessRetry", view)
+                    self.assertIsNone(self.store.get_job(job["id"])["progress"]["items"][0]["nextRetryAt"])
+
     def test_retry_after_delays_reassignment_to_any_client(self) -> None:
         job = self.store.create_job({"urls": ["B0FR4MSS2H"]})
         self.store.register_client(client_hello(slots=1))
@@ -3100,6 +3136,56 @@ class CoordinatorStoreTests(unittest.TestCase):
         with patch("engine.distributed.coordinator_store.utc_now", return_value=utc_now() + timedelta(seconds=2)):
             self.assertEqual(len(self.store.lease_tasks("client-b", 1)), 1)
 
+    @patch("engine.distributed.coordinator_store.retry_delay", return_value=30)
+    def test_amazon_access_recovery_is_pinned_to_task_and_cools_only_reporting_machine(self, _retry_delay) -> None:
+        first_job = self.store.create_job({"urls": ["B012345678", "B012345680"]})
+        self.store.register_client(client_hello("client-a", slots=1))
+        first = self.store.lease_tasks("client-a", 1)[0]
+        self.store.register_client(client_hello("client-b", slots=1))
+        now = utc_now()
+        due = (now + timedelta(seconds=30)).isoformat()
+        checkpoint = {"status": "partial", "reason": "access_cooldown", "retryable": True,
+                      "retryAfter": due, "accessResumeAt": due, "deferredAccessAsins": ["B012345679"]}
+        failure = self.store.fail_task("client-a", {"taskId": first["taskId"], "leaseId": first["leaseId"], "error": checkpoint})
+        self.assertEqual(failure["status"], "queued")
+        for view in (self.store.job_summary(first_job["id"]), self.store.get_job(first_job["id"])):
+            self.assertEqual(view["progress"]["amazonAccessRetry"]["asin"], first["asin"])
+            self.assertTrue(view["progress"]["amazonAccessRetry"]["retryAt"])
+        self.assertEqual(self.store.lease_tasks("client-a", 1), [])
+        other = self.store.lease_tasks("client-b", 1)[0]
+        self.assertEqual(other["asin"], "B012345680")
+        self.assertNotIn("amazonAccessRetry", self.store.job_summary(first_job["id"])["progress"])
+        with patch("engine.distributed.coordinator_store.utc_now", return_value=now + timedelta(seconds=32)):
+            second = self.store.lease_tasks("client-a", 1)[0]
+            self.assertEqual(second["taskId"], first["taskId"])
+            self.assertEqual(second["deferredAccessAsins"], ["B012345679"])
+            self.assertEqual(second["unresolvedAccessAsins"], [])
+            final = self.store.fail_task("client-a", {
+                "taskId": second["taskId"], "leaseId": second["leaseId"],
+                "error": {"status": "partial", "reason": "access_recheck_exhausted", "retryable": False,
+                          "unresolvedAccessAsins": ["B012345679"]},
+            })
+            self.assertEqual(final["status"], "dead_letter")
+        self.assertEqual(self.store.job_results(str(first_job["id"]))["errors"][0]["reason"], "access_recheck_exhausted")
+        with self.sessions() as session:
+            self.assertIsNone(self.store._active_negative(session, self.store._negative_key("B012345678", "90001"), now))
+
+    def test_concurrent_task_reports_cannot_shorten_the_agents_existing_amazon_cooldown(self) -> None:
+        from engine.distributed.coordinator_store import CLIENT_RATE_COOLDOWN_PREFIX
+        self.assertEqual(self.store._client_cooldown_key("client-a"), CLIENT_RATE_COOLDOWN_PREFIX + "client-a")
+        key = self.store._client_cooldown_key("a" * 64)
+        self.assertLessEqual(len(key), 64)
+        self.assertNotEqual(key, self.store._client_cooldown_key("a" * 63 + "b"))
+        now = utc_now()
+        for seconds in (120, 30):
+            with self.sessions.begin() as session:
+                self.store._store_negative(session, key, {
+                    "status": "temporarily_blocked", "reason": "access_cooldown",
+                    "retryable": True, "retryAfter": (now + timedelta(seconds=seconds)).isoformat(),
+                })
+        with self.sessions() as session:
+            self.assertIsNotNone(self.store._active_negative(session, key, now + timedelta(seconds=60)))
+
     @patch("engine.distributed.coordinator_store.retry_delay", return_value=1)
     def test_mixed_partial_failure_retries_remaining_child_and_preserves_asin_lists(self, _retry_delay) -> None:
         job = self.store.create_job({"urls": ["B012345678"]})
@@ -3113,12 +3199,21 @@ class CoordinatorStoreTests(unittest.TestCase):
             "failedAsins": ["B012345679", "B012345680"],
             "retryableAsins": ["B012345680"],
             "nonRetryableAsins": ["B012345679"],
+            "unverifiedOfferAsins": ["B012345679"],
         }
         self.assertEqual(self.store.fail_task("client-a", {
             "taskId": first["taskId"], "leaseId": first["leaseId"], "error": initial_error,
         })["status"], "queued")
         with patch("engine.distributed.coordinator_store.utc_now", return_value=utc_now() + timedelta(seconds=2)):
             second = self.store.lease_tasks("client-a", 1)[0]
+        self.assertEqual(second["unverifiedOfferAsins"], ["B012345679"])
+        self.store.fail_task("client-a", {
+            "taskId": second["taskId"], "leaseId": second["leaseId"],
+            "error": {"status": "network_error", "reason": "network_error", "retryable": True},
+        })
+        with patch("engine.distributed.coordinator_store.utc_now", return_value=utc_now() + timedelta(seconds=3)):
+            third = self.store.lease_tasks("client-a", 1)[0]
+        self.assertEqual(third["unverifiedOfferAsins"], ["B012345679"])
         final_error = {
             **initial_error,
             "retryable": False,
@@ -3127,7 +3222,7 @@ class CoordinatorStoreTests(unittest.TestCase):
             "retryableAsins": [],
         }
         self.store.fail_task("client-a", {
-            "taskId": second["taskId"], "leaseId": second["leaseId"], "error": final_error,
+            "taskId": third["taskId"], "leaseId": third["leaseId"], "error": final_error,
         })
         output = self.store.job_results(str(job["id"]))
         self.assertEqual(output["completedAsins"], ["B012345678", "B012345680"])
@@ -4366,6 +4461,45 @@ class CoordinatorApiTests(unittest.TestCase):
                 self.assertEqual(product_conflict.status_code, 409)
                 self.assertEqual(product_conflict.json()["detail"]["code"], "UPLOAD_CHECKSUM_CONFLICT")
                 self.assertEqual(upload(first, "client-a").status_code, 409)
+
+    def test_streamed_products_preserve_design_keys_with_slashes_and_replay_once(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            app = create_coordinator_app(database_url=f"sqlite:///{(Path(directory) / 'design-keys.sqlite3').as_posix()}")
+            with TestClient(app) as client:
+                store = app.state.store
+                job = store.create_job({"urls": ["B0TEST0001"]})
+                store.register_client(client_hello("design-agent", slots=1))
+                lease = store.lease_tasks("design-agent", 1)[0]
+                endpoint = f"/api/v1/worker/tasks/{lease['taskId']}/products/"
+                identity = {
+                    "taskId": lease["taskId"], "leaseId": lease["leaseId"], "jobId": job["id"], "clientId": "design-agent",
+                }
+                headers = {"X-Client-Id": "design-agent", "X-Lease-Id": lease["leaseId"]}
+                source_keys = [
+                    "amazon:B0TEST0001:color:sách/blue / 50% #1?",
+                    "amazon:B0TEST0001:color:sách-blue / 50% #1?",
+                ]
+                for source_key in source_keys:
+                    envelope = {**identity, "product": {"sourceKey": source_key, "title": "Sample"}}
+                    url = endpoint + quote(source_key, safe="")
+                    accepted = client.put(url, json=envelope, headers=headers)
+                    self.assertEqual(accepted.status_code, 200)
+                    self.assertEqual(accepted.json()["status"], "accepted")
+                    self.assertEqual(accepted.json()["sourceKey"], source_key)
+                    repeated = client.put(url, json=envelope, headers=headers)
+                    self.assertEqual(repeated.status_code, 200)
+                    self.assertEqual(repeated.json()["status"], "duplicate")
+                    self.assertEqual(repeated.json()["receiptId"], accepted.json()["receiptId"])
+
+                original = {**identity, "product": {"sourceKey": source_keys[0], "title": "Sample"}}
+                wrong_key = client.put(endpoint + "other/key", json=original, headers=headers)
+                self.assertEqual(wrong_key.status_code, 400)
+                self.assertEqual(client.put(endpoint, json=original, headers=headers).status_code, 404)
+                with store.sessions() as session:
+                    stored = session.scalars(select(CrawlProductItem.source_key).where(
+                        CrawlProductItem.job_id == job["id"],
+                    )).all()
+                    self.assertCountEqual(stored, source_keys)
 
     def test_result_batch_returns_independent_receipts_and_retries_as_duplicates(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

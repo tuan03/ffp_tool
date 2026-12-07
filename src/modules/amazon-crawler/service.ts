@@ -479,6 +479,8 @@ function readSnapshot(value: unknown): CoordinatorSnapshot {
     : "active";
   const isTerminal = ["review_pending", "completed", "partial", "cancelled"].includes(status);
   const batch = value.progress.batch;
+  const accessRetry = value.progress.amazonAccessRetry;
+  const variants = value.progress.variantProgress;
   return {
     id: value.id,
     status,
@@ -489,6 +491,14 @@ function readSnapshot(value: unknown): CoordinatorSnapshot {
       completed,
       total,
       taskControls: readTaskControls(value.progress.taskControls),
+      ...(isRecord(accessRetry) && typeof accessRetry.asin === "string" && typeof accessRetry.retryAt === "string"
+        && Number.isFinite(Date.parse(accessRetry.retryAt))
+        ? { amazonAccessRetry: { asin: accessRetry.asin, retryAt: accessRetry.retryAt,
+          ...(accessRetry.reason === "timeout" || accessRetry.reason === "access_cooldown" ? { reason: accessRetry.reason } : {}) } } : {}),
+      ...(isRecord(variants) && typeof variants.sourceAsin === "string"
+        && typeof variants.completed === "number" && Number.isInteger(variants.completed) && variants.completed >= 0
+        && typeof variants.total === "number" && Number.isInteger(variants.total) && variants.total > 0 && variants.completed <= variants.total
+        ? { variantProgress: { sourceAsin: variants.sourceAsin, completed: variants.completed, total: variants.total } } : {}),
       ...(isRecord(batch) && ["skippedShopify", "skippedPipeline", "covered", "attention"].every(
         key => typeof batch[key] === "number" && Number.isInteger(batch[key]) && batch[key] >= 0,
       ) ? { batch: batch as unknown as NonNullable<AmazonCrawlerProgress["batch"]> } : {}),

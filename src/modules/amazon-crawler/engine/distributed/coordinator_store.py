@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from threading import Lock
 from typing import Any, Callable
 
-from sqlalchemy import case, delete, func, inspect, or_, select, text, update
+from sqlalchemy import DateTime, JSON, case, cast, delete, func, inspect, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.postgresql.base import PGDialect
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -99,6 +99,7 @@ PRODUCT_INVALIDATION_PREFIX = "product_cache_invalidation:"
 TEMPORARY_CLEANUP_GENERATION_KEY = "agent_temporary_cleanup_generation"
 NEGATIVE_CACHE_PREFIX = "amazon-negative:"
 CLIENT_RATE_COOLDOWN_PREFIX = f"{NEGATIVE_CACHE_PREFIX}client-rate:"
+CLIENT_HASH_COOLDOWN_PREFIX = f"{NEGATIVE_CACHE_PREFIX}rate-id:"
 CAPTCHA_COOLDOWN_KEY = "amazon-captcha-cooldown"
 EXTERNAL_SEO_RECOVERY_DELAY = timedelta(minutes=15)
 
@@ -1393,8 +1394,13 @@ class CoordinatorStore(CoordinatorObservability):
         return summaries
 
     @staticmethod
-    def _refresh_job(session, job_id: str) -> None:
-        job = session.get(CrawlJob, job_id)
+    def _refresh_job(session, job_id: str, *, serialize_handoff: bool = False) -> None:
+        if serialize_handoff and isinstance(session.get_bind().dialect, PGDialect):
+            # Concurrent receipts must see earlier commits before deciding whether the last product was handed off.
+            session.flush()
+            session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                            {"key": f"crawler-handoff:{job_id}"})
+        job = session.get(CrawlJob, job_id, populate_existing=serialize_handoff)
         if job is None:
             return
         control = session.get(CrawlJobControl, job_id)
@@ -1857,6 +1863,13 @@ class CoordinatorStore(CoordinatorObservability):
         return f"{NEGATIVE_CACHE_PREFIX}{asin}:{amazon_zip}"
 
     @staticmethod
+    def _client_cooldown_key(client_id: str) -> str:
+        key = CLIENT_RATE_COOLDOWN_PREFIX + client_id
+        if len(key) <= 64:
+            return key  # Keep cooldowns written by earlier releases.
+        return CLIENT_HASH_COOLDOWN_PREFIX + hashlib.sha256(client_id.encode()).hexdigest()[:40]
+
+    @staticmethod
     def _active_negative(session, key: str, now: datetime) -> dict[str, Any] | None:
         state = session.get(CoordinatorState, key)
         if state is None:
@@ -1901,9 +1914,19 @@ class CoordinatorStore(CoordinatorObservability):
             statement = postgres_insert(CoordinatorState).values(key=key, value=json.dumps(failure))
         else:
             statement = sqlite_insert(CoordinatorState).values(key=key, value=json.dumps(failure))
+        # Simultaneous tasks may report different cooldowns for the same machine.
+        extend_only = None
+        if key.startswith((CLIENT_RATE_COOLDOWN_PREFIX, CLIENT_HASH_COOLDOWN_PREFIX)):
+            if dialect == "postgresql":
+                stored_until = cast(cast(CoordinatorState.value, JSON)["retryAfter"].as_string(), DateTime(timezone=True))
+                extend_only = stored_until < retry_after
+            else:
+                stored_until = func.julianday(func.json_extract(CoordinatorState.value, "$.retryAfter"))
+                extend_only = stored_until < func.julianday(retry_after.isoformat())
         session.execute(statement.on_conflict_do_update(
             index_elements=[CoordinatorState.key],
             set_={"value": json.dumps(failure), "updated_at": utc_now()},
+            where=extend_only,
         ))
 
     @staticmethod
@@ -2422,7 +2445,7 @@ class CoordinatorStore(CoordinatorObservability):
                 return []
             amazon_blocked = (
                 self._active_negative(session, CAPTCHA_COOLDOWN_KEY, now) is not None
-                or self._active_negative(session, f"{CLIENT_RATE_COOLDOWN_PREFIX}{client_id}", now) is not None
+                or self._active_negative(session, self._client_cooldown_key(client_id), now) is not None
             )
             client_caps = client.capabilities if isinstance(client.capabilities, dict) else {}
             can_pinterest = bool(client_caps.get("pinterest", False))
@@ -2555,7 +2578,8 @@ class CoordinatorStore(CoordinatorObservability):
                 if recheck_unavailable and negative is not None and negative.get("reason") in {"product_unavailable", "not_found", "captcha_skipped"}:
                     negative = None
                 if negative is not None:
-                    task.last_error = classify_task_error(negative)
+                    # Exhausted offer checks are local to this task, never shared with a new batch.
+                    task.last_error = classify_task_error(negative, previous=task.last_error)
                     if negative.get("retryable") is False:
                         task.status = "dead_letter"
                         task.completed_at = now
@@ -2619,6 +2643,8 @@ class CoordinatorStore(CoordinatorObservability):
                     "linkProgress": link_progress_by_job[task.job_id],
                     "taskAttempt": ordinal,
                     "url": task.canonical_url,
+                    **{field: list((task.last_error or {}).get(field) or []) if not (task.last_error or {}).get("manualRequeueAt") else []
+                       for field in ("unverifiedOfferAsins", "deferredAccessAsins", "unresolvedAccessAsins")},
                     "channel": channel,
                     "action": str(job_settings.get("action") or job_settings.get("stage", "crawl")),
                     "settings": job_settings,
@@ -2659,7 +2685,7 @@ class CoordinatorStore(CoordinatorObservability):
             task.status = "running"
             task.lease_expires_at = self._renew_lease(session, task, now)
             self._event(session, task.job_id, "task_progress", {
-                "taskId": task.id, "clientId": client_id, "progress": _bounded_progress(payload.get("progress")),
+                "taskId": task.id, "clientId": client_id, "leaseId": task.lease_id, "progress": _bounded_progress(payload.get("progress")),
             })
 
     def fail_task(self, client_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -2669,10 +2695,8 @@ class CoordinatorStore(CoordinatorObservability):
         if error.get("status") == "not_found" and error.get("notFoundConfirmed") is not True:
             error.update({"status": "network_error", "reason": "not_found_unverified", "code": "NETWORK_ERROR", "retryable": True, "isRetryable": True,
                           "retryAfter": utc_iso(utc_now() + timedelta(seconds=retry_delay(1, base=30)))})
-        if error.get("status") == "partial":
+        if error.get("status") == "partial" or error.get("reason") == "access_cooldown":
             error["resumeClientId"] = client_id
-        error = classify_task_error(error)
-        retryable = bool(error["retryable"])
         with self.sessions.begin() as session:
             task = session.scalar(select(CrawlTask).where(CrawlTask.id == task_id).with_for_update())
             if task is None:
@@ -2687,28 +2711,46 @@ class CoordinatorStore(CoordinatorObservability):
                 or task.lease_expires_at is None or _as_utc(task.lease_expires_at) <= utc_now()
             ):
                 return {"status": "stale"}
+            previous = task.last_error or {}
+            error = classify_task_error(error, previous=previous)
+            retryable = bool(error["retryable"])
             task.failure_count += 1
+            # A first deferral can follow unrelated network failures on the last ordinary attempt.
+            # Grant exactly one recovery lease so the agent can finalize the verified sizes.
+            first_access_deferral = (task.source_platform == "amazon" and error.get("reason") == "access_cooldown"
+                                     and bool(error.get("deferredAccessAsins")) and not previous.get("deferredAccessAsins"))
+            will_retry = retryable and (task.failure_count < task.max_retry
+                                        or (task.failure_count == task.max_retry and first_access_deferral))
             if retryable:
                 now = utc_now()
                 retry_after = parse_retry_after(error.get("retryAfter"), now=now)
                 minimum_delay = max(0, (retry_after - now).total_seconds()) if retry_after else 0
                 seconds = retry_delay(task.failure_count, base=120 if error.get("reason") == "captcha" else 30, retry_after=minimum_delay)
-                task.next_retry_at = now + timedelta(seconds=seconds)
-                error["retryAfter"] = utc_iso(task.next_retry_at)
+                retry_at = now + timedelta(seconds=seconds)
+                error["retryAfter"] = utc_iso(retry_at)
+                task.next_retry_at = retry_at
             else:
                 task.next_retry_at = None
+            if not will_retry and error.get("reason") == "access_cooldown":
+                error["message"] = "Đã hết lượt tự động khi Amazon yêu cầu xác minh. Có thể kiểm tra lại sau."
             task.last_error = error
             record_fleet_failure(session, error)
             job = session.get(CrawlJob, task.job_id)
             job_settings = job.settings if job else {}
             if str(job_settings.get("channel", "amazon")).lower() == "amazon" and task.asin:
                 amazon_zip = str(job_settings.get("amazonZip") or "90001")
-                self._store_negative(session, self._negative_key(task.asin, amazon_zip), error)
+                if not (error.get("deferredAccessAsins") or error.get("unresolvedAccessAsins")):
+                    self._store_negative(session, self._negative_key(task.asin, amazon_zip), error)
                 if error.get("reason") == "captcha":
                     self._store_negative(session, CAPTCHA_COOLDOWN_KEY, error)
                 if error.get("reason") in {"http_429", "http_503"}:
-                    self._store_negative(session, f"{CLIENT_RATE_COOLDOWN_PREFIX}{client_id}", error)
-            task.status = "queued" if retryable and task.failure_count < task.max_retry else "dead_letter"
+                    self._store_negative(session, self._client_cooldown_key(client_id), error)
+                elif error.get("accessResumeAt") or error.get("reason") == "access_cooldown":
+                    self._store_negative(session, self._client_cooldown_key(client_id), {
+                        "status": "temporarily_blocked", "reason": "access_cooldown", "retryable": True,
+                        "retryAfter": error.get("accessResumeAt") or error.get("retryAfter"),
+                    })
+            task.status = "queued" if will_retry else "dead_letter"
             if task.status == "dead_letter":
                 task.completed_at = utc_now()
             attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == lease_id))
@@ -2965,7 +3007,7 @@ class CoordinatorStore(CoordinatorObservability):
                     f"Agent đã gửi thành công {candidate_count} candidate về server."
                 )
             self._event(session, task.job_id, "task_completed", completion_event)
-            self._refresh_job(session, task.job_id)
+            self._refresh_job(session, task.job_id, serialize_handoff=True)
             response = {"status": "accepted", "taskId": task.id}
             if job:
                 response["linkProgress"] = self._link_progress(session, job)
@@ -3542,7 +3584,7 @@ class CoordinatorStore(CoordinatorObservability):
             self._event(session, item.job_id, "product_external_seo_recovered", {
                 "productItemId": item.id, "sourceKey": item.source_key, "externalSeoJobId": receipt["id"],
             })
-            self._refresh_job(session, item.job_id)
+            self._refresh_job(session, item.job_id, serialize_handoff=True)
             return True
 
     def defer_external_seo(
@@ -3570,7 +3612,7 @@ class CoordinatorStore(CoordinatorObservability):
             item.claimed_by = None
             item.claim_expires_at = None
             item.last_error = None
-            self._refresh_job(session, item.job_id)
+            self._refresh_job(session, item.job_id, serialize_handoff=True)
             return True
 
     def park_product_attention_review(
@@ -4944,7 +4986,7 @@ class CoordinatorStore(CoordinatorObservability):
                 else:
                     error = {"status": "network_error", "reason": "lease_expired", "retryable": True,
                              "message": "Agent lease expired before a durable result was accepted."}
-                error = classify_task_error(error)
+                error = classify_task_error(error, previous=task.last_error)
                 task.failure_count += 1
                 task.last_error = error
                 retry_after = parse_retry_after(error.get("retryAfter"), now=now)
@@ -5835,6 +5877,12 @@ class CoordinatorStore(CoordinatorObservability):
         return controls
 
     @staticmethod
+    def _amazon_access_retry(asin, reason, retry_at) -> dict[str, str] | None:
+        if asin and reason in {"access_cooldown", "timeout"} and retry_at and _as_utc(retry_at) > utc_now():
+            return {"asin": asin, "retryAt": utc_iso(retry_at), "reason": reason}
+        return None
+
+    @staticmethod
     def _job_summary(session, job: CrawlJob, *, include_batch_inputs: bool = True,
                      task_controls: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         task_counts = dict(session.execute(
@@ -5857,18 +5905,29 @@ class CoordinatorStore(CoordinatorObservability):
         latest = event_payload.get("progress", {}) if isinstance(event_payload, dict) else {}
         latest = latest if isinstance(latest, dict) else {}
         current_asin = None
-        active = session.execute(
-            select(CrawlTask.id, CrawlTask.asin, CrawlTask.source_product_id).where(
-                CrawlTask.job_id == job.id, CrawlTask.status.in_(["leased", "running"]),
+        has_active = bool(task_counts.get("leased") or task_counts.get("running"))
+        head = session.execute(
+            select(CrawlTask.id, CrawlTask.asin, CrawlTask.source_product_id, CrawlTask.next_retry_at, CrawlTask.lease_id, CrawlTask.status,
+                   CrawlTask.last_error["reason"].as_string().label("reason")).where(
+                CrawlTask.job_id == job.id, CrawlTask.status.in_(["leased", "running"] if has_active else ["queued"]),
             ).order_by(CrawlTask.ordinal).limit(1)
         ).first()
-        if active:
-            active_identifier = active.asin or active.source_product_id
+        access_retry = None
+        variant_progress = None
+        if head and has_active:
+            active_identifier = head.asin or head.source_product_id
             current_asin = active_identifier
-            if isinstance(event_payload, dict) and event_payload.get("taskId") == active.id:
+            if (head.status == "running" and isinstance(event_payload, dict) and event_payload.get("taskId") == head.id
+                    and event_payload.get("leaseId", head.lease_id) == head.lease_id):
                 items = latest.get("items")
                 if isinstance(items, list) and items and isinstance(items[0], dict):
-                    current_asin = str(items[0].get("currentAsin") or active_identifier or "") or None
+                    item = items[0]
+                    current_asin = str(item.get("currentAsin") or active_identifier or "") or None
+                    checked, total = item.get("variantCompleted"), item.get("variantTotal")
+                    if head.asin and item.get("status") == "running" and isinstance(checked, int) and isinstance(total, int) and 0 <= checked <= total and total > 0:
+                        variant_progress = {"sourceAsin": head.asin, "completed": checked, "total": total}
+        elif head and job.status in {"queued", "running"}:
+            access_retry = CoordinatorStore._amazon_access_retry(head.asin, head.reason, head.next_retry_at)
         retry_error = None
         if product_counts.get("retry_wait"):
             retry_error = session.scalar(
@@ -5942,6 +6001,8 @@ class CoordinatorStore(CoordinatorObservability):
                     status = "running" if task.status == "leased" else "failed" if task.status in {"dead_letter", "dead_letter_deleted"} else task.status
                     input_message = ("Đang chờ lượt trong lô." if status == "queued" else "Đang cào / chờ server nhận kết quả." if status == "running"
                                else "Đã nhận kết quả." if status == "completed" else str((task.last_error or {}).get("message") or "Cần kiểm tra trạng thái task."))
+                    if status == "queued" and (task.last_error or {}).get("reason") == "access_cooldown":
+                        input_message = task.last_error.get("message") or "Đang chờ kiểm tra lại Amazon."
                     if skip:
                         subject_label = "Listing Etsy" if task.source_platform == "etsy" else "ASIN"
                         input_message = {"existing_shopify": f"Bỏ qua: {subject_label} đã có chính xác trên Shopify.",
@@ -5963,7 +6024,9 @@ class CoordinatorStore(CoordinatorObservability):
                         "sourcePlatform": task.source_platform,
                         "sourceProductId": task.source_product_id,
                         "status": status, "phase": "queued" if status == "queued" else "product", "message": input_message,
-                        "variantCompleted": 0, "variantTotal": 0, **({"skipReason": skip["reason"]} if skip else {})})
+                        "variantCompleted": variant_progress["completed"] if variant_progress and task.id == head.id else 0,
+                        "variantTotal": variant_progress["total"] if variant_progress and task.id == head.id else 0,
+                        **({"skipReason": skip["reason"]} if skip else {})})
         return {
             "id": job.id, "status": job.status,
             "executionState": CoordinatorStore._job_execution_state(session, job.id),
@@ -5973,6 +6036,8 @@ class CoordinatorStore(CoordinatorObservability):
                 "phase": phase, "completed": completed, "total": job.accepted_inputs,
                 "message": message[:240],
                 "taskControls": task_controls if task_controls is not None else CoordinatorStore._task_controls(session, [job.id]).get(job.id, []),
+                **({"amazonAccessRetry": access_retry} if access_retry else {}),
+                **({"variantProgress": variant_progress} if variant_progress else {}),
                 **batch_progress,
             },
             "taskCounts": task_counts, "productCounts": product_counts,
@@ -6461,7 +6526,7 @@ class CoordinatorStore(CoordinatorObservability):
                 "errorCode": str((task.last_error or {}).get("errorCode") or "") or None,
                 "retryCount": task.failure_count,
                 "maxRetry": task.max_retry,
-                "nextRetryAt": utc_iso(task.next_retry_at) if task.next_retry_at else None,
+                "nextRetryAt": utc_iso(task.next_retry_at) if public_status == "queued" and task.next_retry_at else None,
             })
             if public_status == "completed":
                 result_payload = task.result.payload if task.result and isinstance(task.result.payload, dict) else {}
@@ -6491,6 +6556,9 @@ class CoordinatorStore(CoordinatorObservability):
                 item.update(message=messages[skipped["reason"]], skipReason=skipped["reason"])
             if task.status in {"failed", "dead_letter", "dead_letter_deleted"} and (task.last_error or {}).get("errorCode") == "PRODUCT_UNAVAILABLE":
                 item.update(message=str(task.last_error.get("message") or "Bỏ qua: Amazon hiện không bán sản phẩm này."), skipReason="product_unavailable")
+            elif (public_status == "queued" and (task.last_error or {}).get("reason") == "access_cooldown"
+                  or public_status in {"failed", "dead_letter", "dead_letter_deleted"} and (task.last_error or {}).get("reason") == "access_recheck_exhausted"):
+                item["message"] = task.last_error.get("message") or "Cần kiểm tra lại truy cập Amazon."
             elif task.status in {"failed", "dead_letter", "dead_letter_deleted"} and (task.last_error or {}).get("errorCode") == "NOT_FOUND":
                 item.update(message=str(task.last_error.get("message") or "Bỏ qua: trang sản phẩm Amazon không tồn tại."), skipReason="product_not_found")
             elif task.status in {"failed", "dead_letter", "dead_letter_deleted"} and (task.last_error or {}).get("errorCode") == "CAPTCHA_SKIPPED":
@@ -6560,6 +6628,12 @@ class CoordinatorStore(CoordinatorObservability):
             "productCounts": product_counts,
             "seoQueueHandoff": handoff,
         }
+        if job.status in {"queued", "running"} and not (counts.get("leased") or counts.get("running")):
+            head = next((task for task in tasks if task.status == "queued"), None)
+            if head:
+                access_retry = CoordinatorStore._amazon_access_retry(head.asin, (head.last_error or {}).get("reason"), head.next_retry_at)
+                if access_retry:
+                    progress["amazonAccessRetry"] = access_retry
         if (job.settings or {}).get("sequentialBatch"):
             skip_counts = Counter(entry["reason"] for entry in skipped_inputs.values())
             unavailable_count = sum(item.get("skipReason") == "product_unavailable" for item in progress_items)

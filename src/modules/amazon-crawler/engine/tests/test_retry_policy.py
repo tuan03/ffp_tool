@@ -5,7 +5,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from engine.cache import RawFamilyCache
 from engine.crawler_core import AmazonCrawler, CrawlSettings, HttpFetcher, classify_crawl_failure
@@ -77,6 +77,8 @@ class RetryPolicyTests(unittest.TestCase):
     def test_browser_error_image_does_not_wait_for_product_selectors(self):
         html = '<img alt="Sorry! We couldn\'t find that page." src="/images/G/01/error/en_US/title._TTD_.png">'
         page = AsyncMock()
+        page.on = Mock()
+        page.remove_listener = Mock()
         page.goto.return_value.status = 404
         page.goto.return_value.headers = {}
         page.content.return_value = html
@@ -174,11 +176,12 @@ class RetryPolicyTests(unittest.TestCase):
             fetcher.fetch("https://www.amazon.com/dp/B012345678")
         self.assertEqual(caught.exception.reason, "captcha_skipped")
 
-    def test_http_error_captcha_body_takes_precedence_over_503(self):
+    def test_challenge_with_503_respects_the_servers_wait_without_a_second_request(self):
         fetcher = StatusFetcher(503, body='<form action="/errors/validateCaptcha">')
         with self.assertRaises(Exception) as caught:
             fetcher.fetch("https://www.amazon.com/dp/B012345678")
-        self.assertEqual(classify_crawl_failure(caught.exception)["reason"], "captcha_skipped")
+        self.assertEqual(classify_crawl_failure(caught.exception)["reason"], "access_cooldown")
+        self.assertGreaterEqual(caught.exception.delay, 120)
         self.assertEqual(fetcher.calls, ["direct"])
 
     def test_partial_child503_preserves_rate_limit_reason(self):

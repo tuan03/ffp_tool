@@ -171,6 +171,55 @@ def _find_config_root(raw: Any) -> dict[str, Any] | None:
     return None
 
 
+def customization_form_signature(raw: Any) -> str | None:
+    """Compare seller forms across offers, retaining unfamiliar seller fields and references."""
+    config = _find_config_root(raw)
+    if not config or not config["sellerConfigComponents"]:
+        return None
+    offer_fields = {"asin", "sku", "sellerConfigVersion", "offerListingId", "csrfToken", "referrer"}
+    form = {key: value for key, value in config.items() if key not in offer_fields}
+    if isinstance(form.get("buybox"), dict):
+        # The base price is validated on each child. Option prices remain part of the form.
+        buybox = {key: value for key, value in form["buybox"].items() if key != "basePrice"}
+        if isinstance(buybox.get("addToCartParams"), dict):
+            buybox["addToCartParams"] = {key: value for key, value in buybox["addToCartParams"].items()
+                                        if key not in {"offerListingId", "sellerConfigVersionId"}}
+        form["buybox"] = buybox
+    components = deepcopy(form["sellerConfigComponents"])
+    form["sellerConfigComponents"] = components
+    declarations: dict[str, list[dict[str, Any]]] = {}
+
+    def collect_identifiers(node: Any) -> None:
+        if isinstance(node, list):
+            for child in node:
+                collect_identifiers(child)
+        elif isinstance(node, dict):
+            identifier = node.get("identifier")
+            if (_component_type(node).endswith("Component") and isinstance(identifier, str)
+                    and re.fullmatch(r"[A-Za-z0-9_-]+", identifier)
+                    and ("type" in node or "componentType" in node or "__typename" in node)):
+                declarations.setdefault(identifier, []).append(node)
+                node["identifier"] = None
+            for child in node.values():
+                collect_identifiers(child)
+
+    collect_identifiers(components)
+    content = json.dumps(form, sort_keys=True, separators=(",", ":"))
+    # Keep an ID whenever a rule, asset, unknown field or another declaration can depend on it.
+    for identifier, nodes in declarations.items():
+        if len(nodes) > 1 or identifier in content:
+            for node in nodes:
+                node["identifier"] = identifier
+    content = json.dumps(form, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def scoped_seller_components(raw: Any) -> Any:
+    """Keep the seller's control definitions, separate from the offer and checkout/session payload."""
+    config = _find_config_root(raw)
+    return deepcopy(config["sellerConfigComponents"]) if config else None
+
+
 def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]:
     if not isinstance(raw, (dict, list)):
         return None, ["Customization payload is missing or malformed."]
@@ -526,26 +575,21 @@ def expand_paid_variants(
     customization: dict[str, Any] | None,
     max_variants: int = MAX_EXPANDED_VARIANTS,
     warnings: list[str] | None = None,
+    *,
+    customization_by_asin: dict[str, dict[str, Any] | None] | None = None,
 ) -> list[dict[str, Any]]:
-    groups = _paid_groups(customization)
-    if not groups or not base_variants:
+    if not base_variants or (customization_by_asin is None and not _paid_groups(customization)):
         return deepcopy(base_variants)
-
-    conditional_rules: list[dict[str, Any]] = (
-        customization.get("conditionalRules", []) if isinstance(customization, dict) else []
-    )
-    component_parent: dict[str, str] = (
-        customization.get("componentParent", {}) if isinstance(customization, dict) else {}
-    )
 
     # 1. Pre-calculate applicable groups and estimated variants for each base variant
     applicable_per_base: list[list[dict[str, Any]]] = []
     total_estimated = 0
     for base in base_variants:
         base_options = base.get("options", {})
+        form = customization if customization_by_asin is None else customization_by_asin[base["sourceAsin"]]
         applicable = [
-            g for g in groups
-            if _is_group_applicable_to_base(g, base_options, conditional_rules, component_parent)
+            g for g in _paid_groups(form)
+            if _is_group_applicable_to_base(g, base_options, form.get("conditionalRules", []), form.get("componentParent", {}))
         ]
         applicable = _deduplicate_paid_groups(applicable, base_options)
         applicable_per_base.append(applicable)
@@ -569,6 +613,22 @@ def expand_paid_variants(
             if isinstance(custom_warnings, list) and warning_msg not in custom_warnings:
                 custom_warnings.append(warning_msg)
         return deepcopy(base_variants)
+
+    # A personalization control may have the same label as an Amazon dimension (e.g. both are "Size").
+    source_names = {name.casefold() for base in base_variants for name in base.get("options", {})}
+    labels = dict.fromkeys(str(group["label"]) for groups in applicable_per_base for group in groups)
+    used_names = source_names | {label.casefold() for label in labels}
+    option_names = {}
+    for label in labels:
+        name = label
+        if label.casefold() in source_names:
+            name = f"{label} (Customize)"
+            sequence = 2
+            while name.casefold() in used_names:
+                name = f"{label} (Customize {sequence})"
+                sequence += 1
+            used_names.add(name.casefold())
+        option_names[label] = name
 
     # 3. Generate expanded variants per base variant
     expanded: list[dict[str, Any]] = []
@@ -594,7 +654,7 @@ def expand_paid_variants(
             options = deepcopy(base.get("options", {}))
             paid_options = []
             for group, option in zip(applicable_groups, selected):
-                options[str(group["label"])] = str(option["label"])
+                options[option_names[str(group["label"])]] = str(option["label"])
                 paid_options.append({
                     "groupId": str(group.get("id") or ""),
                     "groupLabel": str(group.get("label") or "Option"),

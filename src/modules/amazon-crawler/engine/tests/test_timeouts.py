@@ -169,6 +169,48 @@ class TimeoutTests(unittest.TestCase):
             finally:
                 pool.close()
 
+    def test_stalled_seller_visit_releases_the_browser_before_the_child_watchdog(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            pool = PlaywrightPool(profile_root=Path(directory), profiles=1, tabs_per_profile=1,
+                                  headless=True, captcha_timeout=30, zip_code="90001", navigation_timeout=0.06)
+            released = threading.Event()
+            async def stuck_visit(*args, **kwargs):
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    released.set()
+            pool._fetch_once = stuck_visit
+            try:
+                with timeout_scope("child", 0.6), self.assertRaises(CrawlTimeout) as caught:
+                    pool.fetch_variant_offer("https://www.amazon.com/dp/B012345678", prefer_proxy=False)
+                self.assertEqual(caught.exception.details["stage"], "offer_verification")
+                self.assertTrue(released.wait(1))
+            finally:
+                pool.close()
+
+    def test_operator_wait_does_not_use_up_the_seller_network_budget(self) -> None:
+        class OperatorPage:
+            url = "https://www.amazon.com/dp/B012345678"
+            verified = False
+            async def content(self):
+                return "<main>Done</main>" if self.verified else '<form action="/errors_page/validateCaptcha"></form>'
+            async def bring_to_front(self):
+                pass
+            async def wait_for_timeout(self, milliseconds):
+                await asyncio.sleep(0.15)
+                self.verified = True
+        with tempfile.TemporaryDirectory() as directory:
+            pool = PlaywrightPool(profile_root=Path(directory), profiles=1, tabs_per_profile=1,
+                                  headless=False, captcha_timeout=3, zip_code="90001", navigation_timeout=0.09)
+            page = OperatorPage()
+            async def visit(url, cancel, *, allow_manual_captcha, **kwargs):
+                return await pool._wait_for_captcha(page, url, cancel, allow_manual=allow_manual_captcha), 0
+            pool._fetch_once = visit
+            try:
+                self.assertEqual(pool.fetch_variant_offer(page.url, prefer_proxy=False), ("<main>Done</main>", None))
+            finally:
+                pool.close()
+
     def test_api_timeout_settings_are_bounded_and_round_trip(self) -> None:
         settings = CrawlSettings.from_api({"dnsTimeoutSeconds": 3, "connectTimeoutSeconds": 5, "httpResponseTimeoutSeconds": 20, "childTimeoutSeconds": 60, "asinTimeoutSeconds": 120, "jobTimeoutSeconds": 360})
         self.assertEqual(settings.api_dict()["dnsTimeoutSeconds"], 3)
@@ -275,9 +317,16 @@ class TimeoutTests(unittest.TestCase):
     def test_worker_enforces_child_deadline_before_longer_family_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             crawler = ProcessCrawler(root=Path(directory), settings=CrawlSettings(child_timeout_seconds=0.2, asin_timeout_seconds=10), crawler_factory=HungChildCrawler)
+            cache = RawFamilyCache(Path(directory) / ".runtime" / "cache")
+            cache.append_checkpoint("B012345678:90001:us-v1", "parent_complete", {"parent": {"asin": "B012345678"}, "diagnostics": {}})
+            cache.append_checkpoint("B012345678:90001:us-v1", "matrix_complete", {
+                "asinOptions": {"B012345678": {}, "B012345679": {}}, "dimensions": {},
+            })
+            cooldown = cache.save_failure("B012345679:90001:us-v1", status="network_error", reason="timeout", retry_after_seconds=120)
             output = crawler.run(job_id="child-timeout", sources=["B012345678"], write_export=False)
             self.assertEqual(output["errors"][0]["stage"], "child")
             self.assertEqual(output["errors"][0]["asin"], "B012345679")
+            self.assertEqual(output["errors"][0]["retryAfter"], cooldown["retryAfter"])
             self.assertFalse(crawler._process.is_alive())
 
     def test_worker_serializes_concurrent_progress_without_corrupting_windows_pipe(self) -> None:

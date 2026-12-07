@@ -198,6 +198,8 @@ export interface CrawlTaskControl {
 
 export interface AmazonCrawlerProgress {
   readonly taskControls?: readonly CrawlTaskControl[];
+  readonly amazonAccessRetry?: { readonly asin: string; readonly retryAt: string; readonly reason?: "access_cooldown" | "timeout" };
+  readonly variantProgress?: { readonly sourceAsin: string; readonly completed: number; readonly total: number };
   batch?: { readonly skippedShopify: number; readonly skippedPipeline: number; readonly covered: number; readonly attention: number; readonly unavailable?: number; readonly notFound?: number; readonly captchaSkipped?: number };
   phase: "queued" | "product" | "variant_matrix" | "customization" | "normalization" | "seo" | "image_processing" | "review" | "shopify" | "export" | "captcha";
   completed: number;
@@ -476,6 +478,8 @@ export interface AmazonCrawlerProduct {
   variants: AmazonFinalVariant[];
   variantMatrix: VariantMatrix;
   customization: NormalizedCustomization | null;
+  /** Verified child-specific forms when the Amazon sizes of one design have different controls. */
+  customizationByAsin?: Record<string, (NormalizedCustomization & { sellerConfigComponents: unknown }) | null>;
   splitContext: SplitContext;
   preset: string | null;
   warnings: string[];

@@ -118,27 +118,69 @@ class PlaywrightPoolTests(unittest.IsolatedAsyncioTestCase):
             on_captcha=on_captcha,
         )
 
-    async def test_amazon_captcha_skips_for_headed_and_headless_without_manual_prompt(self) -> None:
+    async def test_amazon_captcha_skips_when_browser_is_hidden_or_manual_wait_disabled(self) -> None:
         from engine.retry_policy import FetchFailure
-        for headless in (True, False):
+        for headless, allow_manual in ((True, True), (False, False)):
             notifications = []
             pool = self.make_pool(headless=headless, on_captcha=notifications.append)
             page = FakeCaptchaPage(["Enter the characters you see below"])
             with self.assertRaises(FetchFailure) as caught:
-                await pool._wait_for_captcha(page, "https://amazon.com/dp/B012345678", None)
+                await pool._wait_for_captcha(page, "https://amazon.com/dp/B012345678", None, allow_manual=allow_manual)
             self.assertEqual(caught.exception.reason, "captcha_skipped")
             self.assertFalse(page.was_brought_forward)
             self.assertEqual(notifications, [])
 
-    async def test_amazon_zip_challenge_skips_before_location_request(self) -> None:
+    async def test_visible_amazon_waits_for_the_operator_to_clear_each_type_of_challenge(self) -> None:
+        for challenge in ('<form action="/errors_page/validateCaptcha"><button>Continue shopping</button></form>',
+                          '<iframe src="https://opfcaptcha.amazon.com/challenge"></iframe>'):
+            notifications = []
+            page = FakeContinuePage([challenge, '<h1 id="productTitle">Ready</h1>'])
+            pool = self.make_pool(headless=False, on_captcha=notifications.append)
+            url = "https://www.amazon.com/dp/B012345678"
+            self.assertIn("Ready", await pool._wait_for_captcha(page, url, None))
+            self.assertEqual(notifications, [url])
+            self.assertTrue(page.was_brought_forward)
+            self.assertEqual(page.clicks, [])
+
+    async def test_amazon_zip_challenge_skips_before_location_request_in_headless_mode(self) -> None:
         from engine.retry_policy import FetchFailure
         page = FakeZipCaptchaPage(["Enter the characters you see below"])
-        pool = self.make_pool(headless=False)
+        pool = self.make_pool(headless=True)
         with self.assertRaises(FetchFailure) as caught:
             await pool._set_amazon_zip(FakeContext(page))
         self.assertEqual(caught.exception.reason, "captcha_skipped")
         self.assertTrue(page.was_closed)
         self.assertFalse(page.was_brought_forward)
+
+    async def test_verified_read_returns_to_the_same_asin_after_operator_lands_on_home(self) -> None:
+        url = "https://www.amazon.com/dp/B012345678"
+        challenge = '<form action="/checkpoint/continue"><p>Verify you are human</p></form>'
+        product = '<h1 id="productTitle">The requested size</h1>'
+        pool = self.make_pool(headless=False)
+        page = FakeContinuePage([challenge, '<main>Home</main>'])
+        read = AsyncMock(side_effect=[challenge, product])
+        self.assertEqual(await pool._read_verified_page(page, url, None, True, read), product)
+        self.assertEqual(read.await_count, 2)
+        self.assertEqual(page.clicks, [])
+        from engine.retry_policy import AmazonAccessCooldown
+        limited = AsyncMock(side_effect=AmazonAccessCooldown.from_headers({"Retry-After": "90"}))
+        with self.assertRaises(AmazonAccessCooldown):
+            await pool._read_verified_page(page, url, None, True, limited)
+        self.assertEqual(limited.await_count, 1)
+
+    async def test_unanswered_verification_does_not_wait_again_for_every_size_of_the_same_family(self) -> None:
+        from engine.observability import trace_scope
+        from engine.retry_policy import FetchFailure
+        notifications = []
+        pool = self.make_pool(headless=False, on_captcha=notifications.append)
+        pool.captcha_timeout = 0.02
+        page = FakeCaptchaPage(["Enter the characters you see below"])
+        page.wait_for_timeout = lambda _ms: asyncio.sleep(1)
+        for family, expected_prompts in (("family-one", 1), ("family-one", 1), ("family-two", 2)):
+            with trace_scope(familyRequestId=family), self.assertRaises(FetchFailure) as caught:
+                await pool._wait_for_captcha(page, "https://amazon.com/dp/B012345678", None)
+            self.assertEqual(caught.exception.reason, "captcha_skipped")
+            self.assertEqual(len(notifications), expected_prompts)
 
     async def test_non_amazon_manual_challenge_behavior_is_preserved(self) -> None:
         notifications = []
@@ -383,7 +425,7 @@ class PlaywrightPoolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(FetchFailure) as caught:
             await pool._fetch_with_retries("https://amazon.com/dp/B012345678", None)
         self.assertEqual(caught.exception.reason, "captcha_skipped")
-        self.assertEqual(attempts, [("direct", False)])
+        self.assertEqual(attempts, [("direct", True)])
 
     async def test_headed_customize_can_solve_captcha_on_direct_profile(self) -> None:
         pool = PlaywrightPool(

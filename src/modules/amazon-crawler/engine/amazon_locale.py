@@ -8,7 +8,7 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
-from .amazon_availability import product_is_unavailable
+from .amazon_availability import has_buying_options, product_is_unavailable
 
 AMAZON_ORIGIN = "https://www.amazon.com"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/148 Safari/537.36"
@@ -53,13 +53,17 @@ def html_is_location_blocked(html: str) -> bool:
         return False
     markers = (
         "This item cannot be shipped to your selected delivery location",
-        "No featured offers available",
         "Deliver to Vietnam",
         "Currently unavailable for your location",
     )
-    if not any(marker.casefold() in html.casefold() for marker in markers):
+    lowered = html.casefold()
+    location_warning = any(marker.casefold() in lowered for marker in markers)
+    if not location_warning and "no featured offers available" not in lowered:
         return False
-    if product_is_unavailable(BeautifulSoup(html, "html.parser"), html):
+    soup = BeautifulSoup(html, "html.parser")
+    if product_is_unavailable(soup, html):
         return False  # No featured offer also appears on genuine unavailable listings.
+    if not location_warning and has_buying_options(soup):
+        return False
     has_reliable_price = bool(re.search(r'class=["\'][^"\']*a-offscreen[^"\']*["\'][^>]*>\s*(?:US\s*)?\$', html, re.I))
     return not has_reliable_price

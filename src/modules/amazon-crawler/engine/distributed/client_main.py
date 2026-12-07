@@ -41,6 +41,8 @@ def _acquire_agent_lock(data_directory: Path, *, restart_command_id: str | None)
 def _configure_packaged_browser() -> None:
     bundle_directory = Path(str(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent)))
     candidates = [bundle_directory / "ms-playwright", Path(sys.executable).resolve().parent / "ms-playwright"]
+    if sys.prefix != sys.base_prefix and not getattr(sys, "frozen", False):
+        candidates.append(Path(sys.prefix).parent / "ms-playwright")
     packaged_browsers = next((candidate for candidate in candidates if candidate.is_dir()), None)
     if packaged_browsers is not None:
         os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(packaged_browsers))

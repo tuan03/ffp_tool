@@ -1,19 +1,26 @@
 """Identify Amazon Custom controls and form links belonging to a product offer."""
 
+from __future__ import annotations
+
+import asyncio
 import html
 import json
 import re
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
+
+if TYPE_CHECKING:
+    from playwright.async_api import Locator, Page
 
 
 BUY_BOX_IDS = ("desktop_buybox", "buybox", "buyBox", "buybox_feature_div", "mobile_buybox", "buyBoxAccordion", "apex_desktop")
 BUY_BOX = ", ".join("#" + name for name in BUY_BOX_IDS)
 ACTION_LABEL = re.compile(r"^(?:customi[sz]e|personali[sz]e)(?:\s+(?:now|(?:this|your) (?:item|product)))?$", re.I)
 ACTION_IDS = {"customizenow", "customize-now-button", "customize-button", "customize-button-id", "gestalt-popover-button-announce"}
-_RELATED = re.compile(r"(?:^sims-|recommendation|similarities|productbundle|frequently[-_]?bought)", re.I)
+_RELATED = re.compile(r"(?:^sims(?:[-_]|$)|recommendation|similarities|productbundle|frequently[-_]?bought)", re.I)
 _SCRIPT_LINK = re.compile(r'''["']customizationFormLink["']\s*:\s*["']([^"']+)''', re.I)
 
 
@@ -48,7 +55,30 @@ def outside_offer(node: Tag) -> bool:
     return any(_RELATED.search(str(ancestor.get("id", ""))) for ancestor in node.parents)
 
 
-def _actionable(node: Tag) -> bool:
+async def open_customization_form(page: Page, button: Locator, asin: str, timeout_ms: int) -> str | None:
+    """Observe only the form for this ASIN opened by the chosen offer's control."""
+    from playwright.async_api import TimeoutError as PlaywrightTimeout
+
+    form = asyncio.get_running_loop().create_future()
+
+    def capture(request):
+        matched = customization_form_url(request.url, asin)
+        if matched and not form.done():
+            form.set_result(matched)
+
+    page.on("request", capture)
+    try:
+        await button.click(timeout=timeout_ms)
+        return await asyncio.wait_for(form, timeout_ms / 1000)
+    except (PlaywrightTimeout, asyncio.TimeoutError):
+        return None
+    finally:
+        page.remove_listener("request", capture)
+        if not form.done():
+            form.cancel()
+
+
+def is_actionable(node: Tag) -> bool:
     if node.name == "input" and str(node.get("type") or "").lower() not in {"button", "submit", "image"}:
         return False
     for ancestor in (node, *node.parents):
@@ -62,7 +92,7 @@ def _actionable(node: Tag) -> bool:
 
 
 def has_standard_purchase(soup: BeautifulSoup) -> bool:
-    return any(_actionable(node) for node in soup.select("#add-to-cart-button, #buy-now-button"))
+    return any(is_actionable(node) for node in soup.select("#add-to-cart-button, #buy-now-button"))
 
 
 def offer_customization_entry(soup: BeautifulSoup, asin: str) -> tuple[dict, str | None, Tag | None]:
@@ -115,7 +145,7 @@ def offer_customization_entry(soup: BeautifulSoup, asin: str) -> tuple[dict, str
             identified = any(str(control.get(attr, "")).lower() in ACTION_IDS for attr in ("id", "name"))
             if not (form or named or identified):
                 continue
-            if not _actionable(control):
+            if not is_actionable(control):
                 continue
             if form:
                 return state, form, control

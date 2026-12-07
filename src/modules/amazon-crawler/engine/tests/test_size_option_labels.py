@@ -56,24 +56,24 @@ class SizeOptionLabelTests(unittest.TestCase):
             source_variant("B012345678", "3x3 ft - S (Popular)"),
             source_variant("B012345679", "3x3 ft - S (Recommended)"),
         ])
-        products = self.project(family)
-        self.assertEqual([product["sourceVariants"][0]["options"]["Size"] for product in products], [
+        product, = self.project(family)
+        self.assertEqual([v["options"]["Size"] for v in product["sourceVariants"]], [
             "3x3 ft - S (Popular)", "3x3 ft - S (Recommended)",
         ])
-        self.assertTrue(all(any("size label" in warning.lower() and "collision" in warning.lower() for warning in product["warnings"]) for product in products))
+        self.assertTrue(any("size label" in warning.lower() and "collision" in warning.lower() for warning in product["warnings"]))
 
-    def test_size_split_cleans_title_without_changing_source_key_or_group_id(self) -> None:
+    def test_one_color_keeps_both_display_sizes_and_their_source_identities(self) -> None:
         family = family_for([
             source_variant("B012345678", "3x3 ft - S - For entryways"),
             source_variant("B012345679", "Medium: 4x6ft (Popular) - Fits 7x10ft room"),
         ])
-        default_products = self.project(family)
-        original_products = self.project(family, "jeminise")
-        self.assertEqual([product["id"] for product in default_products], [product["id"] for product in original_products])
-        self.assertEqual([product["sourceKey"] for product in default_products], [product["sourceKey"] for product in original_products])
-        self.assertEqual([product["variants"][0]["id"] for product in default_products], [product["variants"][0]["id"] for product in original_products])
-        self.assertEqual([product["title"] for product in default_products], ["Canvas Bag - 3x3 ft - S", "Canvas Bag - Medium: 4x6ft"])
-        self.assertEqual(default_products[0]["sourceVariants"][0]["options"]["Size"], "3x3 ft - S")
+        product, = self.project(family)
+        original, = self.project(family, "jeminise")
+        self.assertEqual(product["id"], original["id"])
+        self.assertEqual(product["sourceKey"], original["sourceKey"])
+        self.assertEqual([v["id"] for v in product["variants"]], [v["id"] for v in original["variants"]])
+        self.assertEqual(product["title"], "Canvas Bag - Blue")
+        self.assertEqual([v["options"]["Size"] for v in product["sourceVariants"]], ["3x3 ft - S", "Medium: 4x6ft"])
 
     def test_size_notes_do_not_erase_real_size(self) -> None:
         from engine.size_option_labels import clean_size_label

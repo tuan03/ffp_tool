@@ -2035,6 +2035,9 @@ class DistributedCrawlerAgent:
                 "trace_contexts": {str(assignment["asin"]): {
                     "taskId": assignment["taskId"], "leaseId": assignment["leaseId"], "agentId": self.client_id,
                     "requestId": assignment.get("requestId", assignment["taskId"]), "taskAttempt": assignment.get("taskAttempt", 1),
+                    "unverifiedOfferAsins": assignment.get("unverifiedOfferAsins", []),
+                    "deferredAccessAsins": assignment.get("deferredAccessAsins", []),
+                    "unresolvedAccessAsins": assignment.get("unresolvedAccessAsins", []),
                 } for assignment in batch},
                 "on_telemetry": self._record_telemetry,
             } if isinstance(crawler, (AmazonCrawler, ProcessCrawler)) else {}

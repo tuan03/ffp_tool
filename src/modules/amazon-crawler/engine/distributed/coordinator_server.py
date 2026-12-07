@@ -1638,7 +1638,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             receipts.append({"taskId": task_id, "leaseId": lease_id, **accepted})
         return {"results": receipts}
 
-    @app.put("/api/v1/worker/tasks/{task_id}/products/{product_key}")
+    # ASGI decodes %2F before routing, including slashes in Amazon design names.
+    @app.put("/api/v1/worker/tasks/{task_id}/products/{product_key:path}")
     async def upload_product(
         task_id: str,
         product_key: str,
@@ -1651,6 +1652,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             principal = security.authenticate(request.headers.get("authorization", ""))
             if principal.agent_id != x_client_id:
                 raise HTTPException(status_code=403, detail="AGENT_IDENTITY_MISMATCH")
+        if not product_key:
+            raise HTTPException(status_code=404, detail="Product key is required.")
         try:
             body = await read_request_body_limited(request, maximum_bytes=50 * 1024 * 1024)
             if request.headers.get("content-encoding", "").casefold() == "gzip":

@@ -70,8 +70,21 @@ export function resolveCrawlStatus(input: {
   };
   if (input.isRunning) {
     const progress = input.progress;
+    if (progress?.amazonAccessRetry) {
+      const { asin, retryAt, reason } = progress.amazonAccessRetry;
+      const time = new Date(retryAt).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+      return { title: "Đang chờ kiểm tra lại Amazon",
+        detail: [reason === "timeout" ? "Lượt trước đã hết thời gian chờ." : "", `ASIN ${asin} · Agent sẽ tự thử lại từ ${time}.`, counts].filter(Boolean).join(" "), tone: "warning" };
+    }
     if (progress?.phase === "captcha") return { title: "Cần xử lý CAPTCHA trên Agent", detail: counts || "Mở Agent để kiểm tra yêu cầu từ trang sản phẩm.", tone: "warning" };
     const crawled = progress && progress.total > 0 && progress.completed >= progress.total;
+    const variants = progress?.variantProgress;
+    if (!crawled && variants) return {
+      title: `Đang cào các biến thể của ${variants.sourceAsin}`,
+      detail: [`Đã kiểm tra ${variants.completed}/${variants.total} biến thể`,
+        progress?.currentAsin ? `ASIN con ${progress.currentAsin}` : null,
+        progress && !batch ? `${progress.completed}/${progress.total} link` : null, counts].filter(Boolean).join(" · "), tone: "working",
+    };
     return { title: crawled ? "Đã cào xong link · Đang nhận dữ liệu và bàn giao SEO Queue" : progress?.phase === "queued" ? "Đang chờ Agent nhận việc" : batch ? "Đang cào lô tự động · Mỗi lần một link" : "Đang cào sản phẩm",
       detail: [progress && !batch ? `${progress.completed}/${progress.total} link` : null, counts, progress?.currentAsin].filter(Boolean).join(" · ") || "Đang chờ số liệu từ server…", tone: "working" };
   }

@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from queue import Queue
+from threading import Event
+from unittest.mock import patch
 
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, event, select, text
 from sqlalchemy.engine import make_url
 
 from engine.distributed.coordinator_models import ArchivedTaskAttempt, CrawlProductItem, CrawlTask, TaskAttempt, create_database_engine, create_session_factory
@@ -20,6 +25,70 @@ POSTGRES_TEST_URL = os.environ.get("TEST_AMAZON_COORDINATOR_DATABASE_URL", "").s
 
 @unittest.skipUnless(POSTGRES_TEST_URL, "TEST_AMAZON_COORDINATOR_DATABASE_URL is not configured")
 class PostgreSqlCoordinatorIntegrationTests(unittest.TestCase):
+    def test_last_concurrent_seo_handoffs_finish_the_crawl_job(self) -> None:
+        schema = f"crawler_handoff_test_{uuid.uuid4().hex}"
+        admin = create_engine(POSTGRES_TEST_URL)
+        with admin.begin() as connection:
+            connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+        url = make_url(POSTGRES_TEST_URL).update_query_dict({"options": f"-csearch_path={schema}"})
+        engine = create_database_engine(url.render_as_string(hide_password=False))
+        try:
+            create_coordinator_test_schema(engine)
+            first = CoordinatorStore(create_session_factory(engine))
+            second = CoordinatorStore(create_session_factory(engine))
+            job_id = first.create_job({"urls": ["B0TEST0001"]})["id"]
+            with first.sessions.begin() as session:
+                task = session.scalars(select(CrawlTask).where(CrawlTask.job_id == job_id)).one()
+                task.status = "completed"
+                for key in ("one", "two"):
+                    session.add(CrawlProductItem(
+                        id=key, job_id=job_id, task_id=task.id, source_key=key, product_id=key,
+                        client_id="agent", lease_id="lease", checksum=key, raw_payload={}, status="seo", claimed_by=key,
+                    ))
+                first._refresh_job(session, job_id)
+
+            before_first_commit, release_first = Event(), Event()
+            second_pid = Queue()
+
+            @event.listens_for(first.sessions, "before_commit", once=True)
+            def hold_first_receipt(_session):
+                before_first_commit.set()
+                if not release_first.wait(timeout=15):
+                    raise TimeoutError("Second handoff did not reach the database")
+
+            @event.listens_for(second.sessions, "after_begin", once=True)
+            def identify_second_writer(_session, _transaction, connection):
+                second_pid.put(connection.scalar(text("SELECT pg_backend_pid()")))
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                one = workers.submit(first.defer_external_seo, "one", worker_id="one", external_job_id="seo-one")
+                try:
+                    self.assertTrue(before_first_commit.wait(timeout=10))
+                    two = workers.submit(second.defer_external_seo, "two", worker_id="two", external_job_id="seo-two")
+                    pid = second_pid.get(timeout=10)
+                    # Let the other writer finish or reach the lock while the first receipt is still uncommitted.
+                    deadline = time.monotonic() + 10
+                    with engine.connect() as observer:
+                        while not two.done() and not observer.scalar(text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}):
+                            if time.monotonic() >= deadline:
+                                self.fail("Second handoff neither finished nor waited for the first")
+                            time.sleep(0.01)
+                finally:
+                    release_first.set()
+                self.assertTrue(one.result())
+                self.assertTrue(two.result())
+
+            self.assertIsNone(first.active_job_id())
+            summary = first.job_summary(job_id)
+            self.assertEqual(summary["status"], "review_pending")
+            self.assertEqual(summary["seoQueueHandoff"]["handedOver"], 2)
+            self.assertEqual(summary["seoQueueHandoff"]["pending"], 0)
+        finally:
+            engine.dispose()
+            with admin.begin() as connection:
+                connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+            admin.dispose()
+
     def test_job_summary_counts_terminal_product_skips_on_postgres(self) -> None:
         schema = f"crawler_skip_test_{uuid.uuid4().hex}"
         admin_engine = create_engine(POSTGRES_TEST_URL, pool_pre_ping=True)
@@ -83,7 +152,9 @@ class PostgreSqlCoordinatorIntegrationTests(unittest.TestCase):
             with engine.begin() as connection:
                 connection.execute(text("INSERT INTO gpt_jobs(id,status) VALUES ('gpt-ready','REVIEW_READY')"))
 
-            resumed = store.claim_product_items(worker_id="pipeline-2", store_id="store-1", limit=1)
+            # The worker scans for completed external jobs once per second.
+            with patch("engine.distributed.coordinator_store.time.monotonic", return_value=time.monotonic() + 2):
+                resumed = store.claim_product_items(worker_id="pipeline-2", store_id="store-1", limit=1)
 
             self.assertEqual([item["id"] for item in resumed], [claim["id"]])
             self.assertEqual(resumed[0]["product"], product)

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
-from engine.crawler_core import AmazonCrawler, CrawlSettings
+from engine.crawler_core import AmazonCrawler, CrawlSettings, normalize_amazon_input
 from engine.distributed.retry_taxonomy import classify_task_error
 from engine.playwright_pool import PlaywrightPool
 from engine.retry_policy import FetchFailure, captcha_skip_failure, html_is_captcha, response_failure
@@ -58,8 +58,8 @@ class CaptchaSkipTests(unittest.TestCase):
     def test_captcha_skips_input_without_browser_retry_and_can_be_checked_again(self):
         with tempfile.TemporaryDirectory() as directory:
             browser = ErrorBrowser(AssertionError("Must not wait for CAPTCHA"))
-            fetcher = StatusFetcher(404, proxy=True, body=CHALLENGE)
-            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(), fetcher=fetcher, browser_pool=browser)
+            fetcher = StatusFetcher(404, proxy=True, body=CHALLENGE, retry_after="")
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(headless=True), fetcher=fetcher, browser_pool=browser)
             result = crawler.run(job_id="captcha", sources=["B012345678"], write_export=False)
             error = result["errors"][0]
             self.assertEqual(error["reason"], "captcha_skipped")
@@ -69,10 +69,35 @@ class CaptchaSkipTests(unittest.TestCase):
             self.assertEqual(fetcher.calls, ["direct"])
             self.assertIsNone(crawler.cache.load_failure("B012345678:90001:us-v1"))
 
+    def test_visible_http_challenge_gets_one_operator_visit_on_the_same_route(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fetcher = StatusFetcher(403, proxy=True, body=CHALLENGE, retry_after="")
+            fetcher.operator_verification = True
+            browser = FakeBrowser(PRODUCT_HTML)
+            browser.fetch_for_verification = Mock(return_value=PRODUCT_HTML)
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(headless=False), fetcher=fetcher, browser_pool=browser)
+            child, diagnostics = crawler._fetch_parsed(normalize_amazon_input("B012345678"))
+            self.assertEqual(child["price"]["amount"], 19.99)
+            self.assertTrue(diagnostics["captchaEncountered"])
+            self.assertEqual(diagnostics["fetchMode"], "playwright")
+            self.assertEqual(fetcher.calls, ["direct"])
+            browser.fetch_for_verification.assert_called_once_with("https://www.amazon.com/dp/B012345678",
+                                                                  proxy_name=None, form=False, cancel_event=crawler.cancel_event)
+            fetcher = StatusFetcher(429, proxy=True, body=CHALLENGE, retry_after="120")
+            fetcher.operator_verification = True
+            crawler.fetcher = fetcher
+            with self.assertRaises(FetchFailure) as caught:
+                crawler._read_amazon_document("https://www.amazon.com/dp/B012345678")
+            self.assertEqual(caught.exception.reason, "access_cooldown")
+            self.assertGreaterEqual(caught.exception.delay, 120)
+            self.assertEqual(fetcher.calls, ["direct"])
+            self.assertEqual(browser.fetch_for_verification.call_count, 1)
+
     def test_browser_captcha_does_not_open_manual_wait_or_click_challenge(self):
         pool = object.__new__(PlaywrightPool)
         pool.captcha_timeout = 180
         pool.source_platform = "amazon"
+        pool.headless = True
         pool.on_captcha = Mock()
         page = AsyncMock()
         with self.assertRaises(FetchFailure) as caught:

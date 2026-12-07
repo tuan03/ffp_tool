@@ -294,6 +294,119 @@ def cache_partial() -> dict:
 
 
 class CoreTests(unittest.TestCase):
+    def test_grouped_sizes_compare_the_form_instead_of_the_amazon_offer(self) -> None:
+        family = cache_family()
+        first = source_variant("B012345678", "Ocean", "Small")
+        second = source_variant("B012345679", "Ocean", "Medium")
+        for variant in (first, second):
+            asin = variant["asin"]
+            variant["customizationComplete"] = True
+            variant["customizationRaw"] = {
+                "asin": asin, "sku": asin, "offerListingId": asin,
+                "buybox": {"basePrice": variant["options"]["Size"], "addToCartParams": {"offerListingId": asin}},
+                "sellerConfigComponents": {"type": "PageContainerComponent", "identifier": f"page-{asin}", "children": [
+                    {"type": "TextInputComponent", "identifier": f"field-{asin}", "label": "Name", "maxLength": 100},
+                    {"type": "OptionChooserComponent", "identifier": f"choice-{asin}", "label": "Finish",
+                     "options": [{"identifier": "gold", "label": "Gold", "additionalCost": 2}]},
+                ]},
+                "productImageUrl": "https://img.example.test/bag.jpg",
+            }
+        other_design = {**source_variant("B012345680", "Forest", "Small"), "customizationComplete": True}
+        family["sourceVariants"] = [first, second, other_design]
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = FixtureCrawler(family, root=Path(directory), settings=CrawlSettings())
+            product = crawler._products_from_family(family)[0]
+            self.assertEqual(crawler._product_publish_blockers(product), [])
+            self.assertNotIn("syncBlockers", product)
+            self.assertNotEqual(*[v["customizationFingerprint"] for v in product["sourceVariants"]])
+            for difference in ("limit", "price", "image", "rule", "unknown", "missing"):
+                with self.subTest(difference=difference):
+                    changed = deepcopy(family)
+                    variant = changed["sourceVariants"][1]
+                    config = variant["customizationRaw"]
+                    controls = config["sellerConfigComponents"]["children"]
+                    if difference == "limit":
+                        controls[0]["maxLength"] = 1000
+                    elif difference == "price":
+                        controls[1]["options"][0]["additionalCost"] = 3
+                    elif difference == "image":
+                        config["productImageUrl"] += "?design=other"
+                    elif difference == "rule":
+                        # Same rule text in both forms, but it points to a field in only one.
+                        rule = [{"dependentId": f"field-{first['asin']}"}]
+                        for sibling in changed["sourceVariants"][:2]:
+                            sibling["customizationRaw"]["sellerConfigComponents"]["children"][1]["conditionalDisplayRules"] = rule
+                    elif difference == "unknown":
+                        controls[0]["newSellerRestriction"] = {"required": True}
+                    else:
+                        variant["customizationRaw"] = None
+                    report = FixtureCrawler(changed, root=Path(directory), settings=CrawlSettings()).run(
+                        job_id="different-forms", sources=[first["asin"]], write_export=False)
+                    grouped = report["products"][0]
+                    if difference in {"limit", "price", "image", "unknown"}:
+                        self.assertEqual(crawler._product_publish_blockers(grouped), [])
+                        forms = grouped["customizationByAsin"]
+                        self.assertEqual(set(forms), {first["asin"], second["asin"]})
+                        form = forms[second["asin"]]
+                        self.assertEqual(form["textInputs"][0]["maxLength"], 1000 if difference == "limit" else 100)
+                        self.assertEqual(form["product"]["productImageUrl"], config["productImageUrl"])
+                        self.assertEqual(form["sellerConfigComponents"], config["sellerConfigComponents"])
+                        self.assertNotIn("offerListingId", form)
+                        self.assertTrue(grouped["syncBlockers"])
+                        prices = {v["sourceAsin"]: v["price"]["amount"] for v in grouped["variants"]}
+                        self.assertEqual(prices, {first["asin"]: 22, second["asin"]: 23 if difference == "price" else 22})
+                    else:
+                        self.assertIn("customization_incomplete", crawler._product_publish_blockers(grouped))
+                        self.assertEqual(report["status"], "partial")
+                        self.assertIn("Ocean", report["errors"][0]["message"])
+                        self.assertFalse(report["errors"][0]["retryable"])
+
+    def test_only_real_sizes_are_kept_as_variants_of_one_product(self) -> None:
+        family = cache_family()
+        family["sourceVariants"] = [source_variant("B012345678", "Ocean", "Small"),
+                                    source_variant("B012345679", "Ocean", "Large")]
+        with tempfile.TemporaryDirectory() as directory:
+            products = FixtureCrawler(family, root=Path(directory), settings=CrawlSettings())._products_from_family(family)
+        self.assertEqual(len(products), 1)
+        self.assertEqual(products[0]["splitContext"]["attribute"], "Design")
+        self.assertEqual([v["options"] for v in products[0]["variants"]], [{"Size": "Small"}, {"Size": "Large"}])
+        for v in family["sourceVariants"]:
+            del v["options"]["Design"]
+        with tempfile.TemporaryDirectory() as directory:
+            products = FixtureCrawler(family, root=Path(directory), settings=CrawlSettings())._products_from_family(family)
+        self.assertEqual(len(products), 1)
+        self.assertIsNone(products[0]["splitContext"]["attribute"])
+
+    def test_verified_plain_size_does_not_inherit_the_other_sizes_form_or_surcharge(self) -> None:
+        family = cache_family()
+        small = source_variant("B012345678", "Ocean", "Small")
+        small.update(customizationComplete=True, hasCustomizationSignal=False)
+        large = source_variant("B012345679", "Ocean", "Large")
+        large.update(customizationComplete=True, customizationRaw={
+            "asin": large["asin"], "sellerConfigComponents": {"type": "OptionChooserComponent", "label": "Print",
+            "identifier": "print", "options": [{"identifier": "gold", "label": "Gold", "additionalCost": 7}]}})
+        family["sourceVariants"] = [small, large]
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = FixtureCrawler(family, root=Path(directory), settings=CrawlSettings())
+            product, = crawler._products_from_family(family)
+            self.assertEqual(crawler._product_publish_blockers(product), [])
+            self.assertIsNone(product["customizationByAsin"][small["asin"]])
+            self.assertEqual([(v["options"], v["price"]["amount"]) for v in product["variants"]],
+                             [({"Size": "Small"}, 20), ({"Size": "Large", "Print": "None"}, 20),
+                              ({"Size": "Large", "Print": "Gold"}, 27)])
+            large["customizationRaw"]["asin"] = small["asin"]
+            self.assertIn("customization_incomplete", crawler._product_publish_blockers(crawler._products_from_family(family)[0]))
+
+    def test_paid_custom_size_never_replaces_the_amazon_choice_of_size(self) -> None:
+        base = {"id": "base", "sku": "BASE", "sourceAsin": "B012345678", "options": {"Size": "Large"},
+                "price": money(20), "metadata": {}}
+        form, _ = normalize_customization({"sellerConfigComponents": {
+            "type": "OptionChooserComponent", "identifier": "print-size", "label": "Size", "required": True,
+            "options": [{"identifier": "wide", "label": "Wide", "additionalCost": 3}]}})
+        variant, = expand_paid_variants([base], form, customization_by_asin={base["sourceAsin"]: form})
+        self.assertEqual(variant["options"], {"Size": "Large", "Size (Customize)": "Wide"})
+        self.assertEqual(variant["price"]["amount"], 23)
+
     def test_accepts_preaurem_crawl_profile(self) -> None:
         settings = CrawlSettings.from_api({"profileSlug": "preaurem"})
 

@@ -10,16 +10,20 @@ import json
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TypeVar
 from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
-from .amazon_customization_entry import ACTION_LABEL, BUY_BOX_IDS, RenderedCustomizationEntry, customization_form_url, has_standard_purchase, offer_customization_entry
+from .amazon_buying_options import OfferUnconfirmed, SellerOffer, read_buying_options
+from .amazon_customization_entry import ACTION_LABEL, BUY_BOX_IDS, RenderedCustomizationEntry, has_standard_purchase, offer_customization_entry, open_customization_form
 from .amazon_locale import USER_AGENT, force_us_profile_url, html_is_location_blocked, playwright_us_cookies
 from .proxy_profiles import ProxyAssignment
-from .retry_policy import FetchFailure, captcha_skip_failure, html_is_captcha, parser_failure, response_failure, retry_delay
+from .retry_policy import AmazonAccessCooldown, AmazonAccessGate, FetchFailure, captcha_skip_failure, has_checkpoint_form, html_is_captcha, is_amazon_checkpoint, parser_failure, response_failure, retry_delay
 from .timeouts import CrawlTimeout, async_bounded_method, await_stage, check_deadline, remaining_seconds, timeout_scope, transport_context
 
 
@@ -29,6 +33,31 @@ class PlaywrightUnavailable(RuntimeError):
 
 class CaptchaTimeout(RuntimeError):
     pass
+
+
+_seller_timeout: ContextVar[asyncio.Timeout | None] = ContextVar("seller_timeout", default=None)
+
+
+@contextmanager
+def _operator_wait():
+    # Only the seller lookup's short network budget pauses. Child/job deadlines and cancellation still apply.
+    timer = _seller_timeout.get()
+    expires = timer.when() if timer is not None else None
+    if timer is None or expires is None:
+        yield
+        return
+    clock = asyncio.get_running_loop().time
+    remaining = max(0, expires - clock())
+    timer.reschedule(None)
+    try:
+        yield
+    finally:
+        timer.reschedule(clock() + remaining)
+
+
+def _verification_visible(page: Any, html: str) -> bool:
+    url = getattr(page, "url", None)
+    return is_amazon_checkpoint(url) or has_checkpoint_form(html, url) or html_is_captcha(html)
 
 
 def _has_button_only_continue_challenge(html: str) -> bool:
@@ -63,6 +92,46 @@ T = TypeVar("T")
 ProfileOperation = Callable[[int, Any], Awaitable[T]]
 
 
+def _stop_at_checkpoint(read):
+    """A product can redirect after navigation commits, while a selector or seller drawer is still loading."""
+    @wraps(read)
+    async def guarded(page, *args, **kwargs):
+        if is_amazon_checkpoint(getattr(page, "url", None)):
+            raise AmazonAccessCooldown()
+        if not callable(getattr(page, "on", None)):
+            return await read(page, *args, **kwargs)
+        checkpoint = asyncio.get_running_loop().create_future()
+
+        def navigated(frame):
+            if frame == page.main_frame and is_amazon_checkpoint(frame.url) and not checkpoint.done():
+                checkpoint.set_result(AmazonAccessCooldown())
+
+        def received(response):
+            if (not checkpoint.done() and is_amazon_checkpoint(response.url)
+                    and response.request.is_navigation_request() and response.frame == page.main_frame):
+                checkpoint.set_result(AmazonAccessCooldown.from_headers(response.headers, getattr(response, "status", None)))
+
+        page.on("framenavigated", navigated)
+        page.on("response", received)
+        operation = asyncio.create_task(read(page, *args, **kwargs))
+        try:
+            await asyncio.wait((operation, checkpoint), return_when=asyncio.FIRST_COMPLETED)
+            if checkpoint.done():
+                # Keep a server-supplied Retry-After when the response was available simultaneously.
+                if operation.done() and not operation.cancelled() and isinstance(operation.exception(), AmazonAccessCooldown):
+                    return await operation
+                raise checkpoint.result()
+            return await operation
+        finally:
+            page.remove_listener("framenavigated", navigated)
+            page.remove_listener("response", received)
+            checkpoint.cancel()
+            if not operation.done():
+                operation.cancel()
+            await asyncio.gather(operation, return_exceptions=True)
+    return guarded
+
+
 class PlaywrightPool:
     def __init__(
         self,
@@ -79,7 +148,9 @@ class PlaywrightPool:
         source_platform: str = "amazon",
         proxy_assignments: list[ProxyAssignment] | None = None,
         on_captcha: Callable[[str], None] | None = None,
+        on_verified: Callable[[str], None] | None = None,
         on_activity: Callable[[dict[str, Any]], None] | None = None,
+        access_gate: AmazonAccessGate | None = None,
     ) -> None:
         self.profile_root = profile_root
         self.profiles = max(1, profiles)
@@ -91,6 +162,7 @@ class PlaywrightPool:
         self.customization_timeout = customization_timeout
         self.zip_code = zip_code
         self.source_platform = source_platform
+        self.access_gate = access_gate or AmazonAccessGate()
         configured_proxies = [assignment for assignment in proxy_assignments or [] if assignment.is_enabled][:self.profiles]
         direct_assignments = [
             ProxyAssignment(index=index, name=f"direct-{index + 1}")
@@ -111,12 +183,15 @@ class PlaywrightPool:
         self.proxy_profile_indices = list(range(self.profiles, len(self.proxy_assignments)))
         self.total_profiles = len(self.proxy_assignments)
         self.on_captcha = on_captcha
+        self.on_verified = on_verified
         self.on_activity = on_activity
 
         self._runtime: Any = None
         self._contexts: list[Any | None] = [None] * self.total_profiles
         self._us_profile_applied: dict[int, bool] = {}
         self._blocked_until: dict[int, float] = {}
+        self._unanswered_families: set[str] = set()
+        self._verification_locks: dict[str, asyncio.Lock] = {}
         self._start_lock: asyncio.Lock | None = None
         self._context_locks: list[asyncio.Lock] | None = None
         self._profile_slots: list[asyncio.Semaphore] | None = None
@@ -269,7 +344,12 @@ class PlaywrightPool:
         proxy = self.proxy_assignments[index].playwright_proxy()
         if proxy:
             options["proxy"] = proxy
-        context = await self._runtime.chromium.launch_persistent_context(str(profile), **options)
+        try:
+            context = await self._runtime.chromium.launch_persistent_context(str(profile), **options)
+        except Exception as error:
+            if "executable doesn't exist" in str(error).casefold():
+                raise PlaywrightUnavailable("Agent thiếu Chromium của Playwright. Kiểm tra bộ cài trình duyệt trên máy Agent.") from error
+            raise
         if self.source_platform == "etsy":
             return context
         try:
@@ -302,8 +382,9 @@ class PlaywrightPool:
         try:
             response = await await_stage(page.goto(home_url, wait_until="commit", timeout=timeout_ms), "navigation", timeout_ms / 1000)
             html = await await_stage(page.content(), "selector", min(5, self.selector_timeout))
-            failure = response_failure(getattr(response, "status", None), html, getattr(response, "headers", {}))
-            if failure is not None and failure.reason != "captcha":
+            failure = response_failure(getattr(response, "status", None), html, getattr(response, "headers", {}), url=getattr(page, "url", None))
+            if (failure is not None and failure.reason != "captcha"
+                    and not (isinstance(failure, AmazonAccessCooldown) and failure.manual_allowed and allow_manual_captcha and not self.headless)):
                 raise failure
             try:
                 await await_stage(page.wait_for_selector("body", state="attached", timeout=min(5, self.selector_timeout) * 1000), "selector", min(5, self.selector_timeout))
@@ -357,26 +438,35 @@ class PlaywrightPool:
             await page.close()
 
     @staticmethod
+    @_stop_at_checkpoint
     async def _load_product_page(page: Any, url: str, navigation_timeout: float = 60, selector_timeout: float = 15) -> str:
         response = await await_stage(page.goto(force_us_profile_url(url), wait_until="commit", timeout=navigation_timeout * 1000), "navigation", navigation_timeout)
         status = getattr(response, "status", None)
         headers = getattr(response, "headers", {})
         html = await await_stage(page.content(), "selector", selector_timeout)
-        if html_is_captcha(html):
+        failure = response_failure(status, html, headers, verified=True, url=getattr(response, "url", None))
+        if failure and failure.reason == "captcha":
             return html
-        failure = response_failure(status, html, headers, verified=True)
         if failure is not None and failure.reason != "not_found_unverified":
             raise failure
         try:
-            await await_stage(page.wait_for_selector("#productTitle, #ppd, #dp-container", state="attached", timeout=selector_timeout * 1000), "selector", selector_timeout)
+            marker = await await_stage(page.wait_for_selector(
+                '#productTitle, #ppd, #dp-container, form[action^="/checkpoint" i], form[action*=".amazon.com/checkpoint" i]',
+                state="attached", timeout=selector_timeout * 1000), "selector", selector_timeout)
+            if marker is not None and await marker.evaluate("el => el.tagName === 'FORM'"):
+                failure = response_failure(status, await page.content(), headers, verified=True, url=getattr(page, "url", None))
+                if failure is not None:
+                    raise failure
+        except FetchFailure:
+            raise
         except CrawlTimeout as error:
             check_deadline()  # Preserve child/family/job deadlines rather than treating them as parser failures.
             if error.details["stage"] != "selector":
                 raise
             html = await await_stage(page.content(), "selector", selector_timeout)
-            if html_is_captcha(html):
+            failure = response_failure(status, html, headers, verified=True, url=getattr(page, "url", None))
+            if failure and failure.reason == "captcha":
                 return html
-            failure = response_failure(status, html, headers, verified=True)
             if failure is not None:
                 raise failure
             if BeautifulSoup(html, "html.parser").get_text(" ", strip=True):
@@ -452,6 +542,7 @@ class PlaywrightPool:
         return await page.content()
 
     @staticmethod
+    @_stop_at_checkpoint
     async def _load_customization_page(
         page: Any,
         url: str,
@@ -464,9 +555,9 @@ class PlaywrightPool:
         started = time.monotonic()
         response = await await_stage(page.goto(force_us_profile_url(url), wait_until="commit", timeout=navigation_timeout * 1000), "navigation", navigation_timeout)
         html = await await_stage(page.content(), "selector", selector_timeout)
-        if html_is_captcha(html):
+        failure = response_failure(getattr(response, "status", None), html, getattr(response, "headers", {}), url=getattr(response, "url", None))
+        if failure and failure.reason == "captcha":
             return html
-        failure = response_failure(getattr(response, "status", None), html, getattr(response, "headers", {}))
         if failure is not None:
             raise failure
         try:
@@ -478,6 +569,10 @@ class PlaywrightPool:
         attempts = max(1, timeout_ms // 250)
         html = await page.content()
         for _ in range(attempts):
+            if "/checkpoint" in html.casefold():
+                failure = response_failure(None, html, url=getattr(page, "url", None))
+                if isinstance(failure, AmazonAccessCooldown):
+                    raise failure
             if (
                 any(marker.casefold() in html.casefold() for marker in markers)
                 or html_is_captcha(html)
@@ -593,6 +688,8 @@ class PlaywrightPool:
         cancel_event: threading.Event | None = None,
         allow_manual_captcha: bool = True,
     ) -> T:
+        if self.source_platform == "amazon":
+            self.access_gate.check()
         self._ensure_async_state()
         queue = self._direct_slot_queue if route == "direct" else self._proxy_slot_queue
         if queue is None:
@@ -602,9 +699,15 @@ class PlaywrightPool:
             raise RuntimeError(f"No {route} browser profiles are configured.")
         queued = False
         index: int | None = None
+        cooling_slots: list[int] = []
         try:
-            slot_count = len(route_indices) * self.tabs_per_profile
-            for _ in range(slot_count):
+            while index is None:
+                now = time.monotonic()
+                next_ready = min(self._blocked_until.get(i, 0) for i in route_indices)
+                if next_ready > now:
+                    if self.source_platform == "amazon":
+                        raise AmazonAccessCooldown(next_ready - now, checkpoint=False)
+                    raise RuntimeError(f"All {route} browser profiles are temporarily cooling down.")
                 try:
                     candidate = queue.get_nowait()
                 except asyncio.QueueEmpty:
@@ -618,10 +721,11 @@ class PlaywrightPool:
                     candidate = await await_stage(queue.get(), "browser_slot", self.navigation_timeout)
                 if self._blocked_until.get(candidate, 0) <= time.monotonic():
                     index = candidate
-                    break
+                else:
+                    cooling_slots.append(candidate)
+            for candidate in cooling_slots:
                 queue.put_nowait(candidate)
-            if index is None:
-                raise RuntimeError(f"All {route} browser profiles are temporarily cooling down.")
+            cooling_slots.clear()
             if queued:
                 if route == "direct":
                     self._queued_direct -= 1
@@ -636,14 +740,19 @@ class PlaywrightPool:
                 "browser_attempt", stage=trace_fields().get("stage", "browser"),
                 attempt=trace_fields().get("attempt", 1), profile=self.proxy_assignments[index].name, route=route,
             ):
-                context = await self._ensure_context(index, cancel_event, allow_manual_captcha)
-                self._emit_activity(url, index)
-                return await operation(index, context)
+                if self.source_platform == "amazon":
+                    self.access_gate.check()
+                return await self._run_with_profile_index(index, operation, cancel_event=cancel_event,
+                                                          allow_manual_captcha=allow_manual_captcha)
         except Exception as error:
+            if isinstance(error, AmazonAccessCooldown):
+                self.access_gate.observe(error)
             if index is not None:
                 setattr(error, "browser_profile_index", index)
             raise
         finally:
+            for candidate in cooling_slots:
+                queue.put_nowait(candidate)
             if index is None:
                 if queued:
                     if route == "direct":
@@ -658,13 +767,19 @@ class PlaywrightPool:
                 queue.put_nowait(index)
             self._emit_activity(url, index)
 
-    async def _run_with_profile_index(self, index: int, operation: ProfileOperation[T]) -> T:
+    async def _run_with_profile_index(self, index: int, operation: ProfileOperation[T], *,
+                                      cancel_event: threading.Event | None = None, allow_manual_captcha: bool = True) -> T:
         self._ensure_async_state()
         if self._profile_slots is None:
             raise RuntimeError("Playwright profile slots were not initialized.")
         async with self._profile_slots[index]:
             try:
-                context = await self._ensure_context(index)
+                if self.source_platform == "amazon":
+                    self.access_gate.check()
+                    delay = self._blocked_until.get(index, 0) - time.monotonic()
+                    if delay > 0:
+                        raise AmazonAccessCooldown(delay, checkpoint=False)
+                context = await self._ensure_context(index, cancel_event, allow_manual_captcha)
                 return await operation(index, context)
             except Exception as error:
                 setattr(error, "browser_profile_index", index)
@@ -679,17 +794,39 @@ class PlaywrightPool:
         allow_manual: bool = True,
     ) -> str:
         html = await await_stage(page.content(), "selector", self.selector_timeout)
-        if not html_is_captcha(html):
+        if (is_amazon_checkpoint(getattr(page, "url", None)) or has_checkpoint_form(html, getattr(page, "url", None))) and (self.headless or not allow_manual):
+            raise AmazonAccessCooldown()
+        if not _verification_visible(page, html):
             return html
-        return await self._solve_captcha(page, url, cancel_event, html=html, allow_manual=allow_manual)
+        family = trace_fields().get("familyRequestId") if self.source_platform == "amazon" and not self.headless and allow_manual else None
+        async def wait_for_operator(challenge: str) -> str:
+            try:
+                return await self._solve_captcha(page, url, cancel_event, html=challenge, allow_manual=allow_manual)
+            except CrawlTimeout as error:
+                if self.source_platform != "amazon" or error.details["stage"] != "captcha":
+                    raise
+                if family:
+                    self._unanswered_families.add(family)
+                raise captcha_skip_failure() from error
+
+        if not family:
+            return await wait_for_operator(html)
+        # Give the operator one window at a time. An unanswered prompt does not block all later sizes.
+        with _operator_wait():
+            async with self._verification_locks.setdefault(family, asyncio.Lock()):
+                if family in self._unanswered_families:
+                    raise captcha_skip_failure()
+                html = await page.content()
+                return await wait_for_operator(html) if _verification_visible(page, html) else html
 
     @async_bounded_method("captcha", "captcha_timeout")
     async def _solve_captcha(self, page: Any, url: str, cancel_event: threading.Event | None,
                              *, html: str, allow_manual: bool) -> str:
         mark_captcha()
         if self.source_platform == "amazon":
-            raise captcha_skip_failure()
-        if _has_button_only_continue_challenge(html):
+            if self.headless or not allow_manual:
+                raise captcha_skip_failure()
+        elif _has_button_only_continue_challenge(html):
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Crawler job cancelled while waiting for CAPTCHA.")
             try:
@@ -708,17 +845,48 @@ class PlaywrightPool:
                 html = await page.content()
         if self.headless or not allow_manual:
             raise CaptchaTimeout("CAPTCHA requires a headed browser profile or another proxy.")
-        await page.bring_to_front()
-        if self.on_captcha:
-            self.on_captcha(url)
-        deadline = time.monotonic() + self.captcha_timeout
-        while html_is_captcha(html):
+        with _operator_wait():
             if cancel_event and cancel_event.is_set():
                 raise InterruptedError("Crawler job cancelled while waiting for CAPTCHA.")
-            if time.monotonic() >= deadline:
-                raise CrawlTimeout("captcha", started=deadline - self.captcha_timeout)
-            await page.wait_for_timeout(1000)
+            await page.bring_to_front()
+            if self.on_captcha:
+                self.on_captcha(url)
+            while _verification_visible(page, html) or not html.strip():
+                if cancel_event and cancel_event.is_set():
+                    raise InterruptedError("Crawler job cancelled while waiting for CAPTCHA.")
+                await page.wait_for_timeout(500)
+                try:
+                    html = await page.content()
+                except Exception as error:
+                    if "navigat" not in str(error).casefold():
+                        raise
+                    html = ""
+        if self.on_verified:
+            self.on_verified(url)
+        return html
+
+    async def _read_verified_page(self, page: Any, url: str, cancel_event: threading.Event | None,
+                                  allow_manual: bool, read: Callable[[], Awaitable[str]]) -> str:
+        try:
+            html = await read()
+        except (AmazonAccessCooldown, OfferUnconfirmed) as error:
+            if self.headless or not allow_manual or (isinstance(error, AmazonAccessCooldown) and not error.manual_allowed):
+                raise
             html = await page.content()
+            if not _verification_visible(page, html):
+                raise
+        if not _verification_visible(page, html):
+            return html
+        await self._wait_for_captcha(page, url, cancel_event, allow_manual=allow_manual)
+        # Verification can return the operator to the homepage. Reopen this exact ASIN/offer once in the same tab.
+        try:
+            html = await read()
+        except AmazonAccessCooldown as error:
+            if error.manual_allowed:
+                raise captcha_skip_failure() from error
+            raise
+        if _verification_visible(page, html):
+            raise captcha_skip_failure()
         return html
 
     async def _fetch_once(
@@ -730,6 +898,7 @@ class PlaywrightPool:
         allow_manual_captcha: bool,
         customization_markers: tuple[str, ...] | None = None,
         inspect_page: Callable[[Any], Awaitable[None]] | None = None,
+        profile_index: int | None = None,
     ) -> tuple[str, int]:
         async def fetch_from_context(index: int, context: Any) -> tuple[str, int]:
             page: Any = None
@@ -737,21 +906,19 @@ class PlaywrightPool:
                 await self._ensure_us_profile(index, context, cancel_event, allow_manual_captcha)
                 page = await context.new_page()
                 self._emit_activity(url, index)
-                if customization_markers is None:
-                    html = await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
-                else:
-                    html = await await_stage(self._load_customization_page(
-                        page,
-                        url,
-                        markers=customization_markers,
-                        navigation_timeout=self.navigation_timeout, selector_timeout=self.selector_timeout,
-                    ), "customization", self.customization_timeout)
-                html = await self._wait_for_captcha(
-                    page,
-                    url,
-                    cancel_event,
-                    allow_manual=allow_manual_captcha,
-                )
+
+                async def read() -> str:
+                    if customization_markers is None:
+                        html = await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
+                    else:
+                        html = await await_stage(self._load_customization_page(
+                            page, url, markers=customization_markers, navigation_timeout=self.navigation_timeout,
+                            selector_timeout=self.selector_timeout), "customization", self.customization_timeout)
+                    if inspect_page is not None and not _verification_visible(page, html) and not html_is_location_blocked(html):
+                        await inspect_page(page)
+                    return html
+
+                html = await self._read_verified_page(page, url, cancel_event, allow_manual_captcha, read)
                 if html_is_location_blocked(html):
                     if not await self._set_amazon_zip(
                         context,
@@ -760,21 +927,7 @@ class PlaywrightPool:
                     ):
                         raise RuntimeError(f"Unable to switch Amazon profile to US ZIP {self.zip_code}.")
                     self._us_profile_applied[index] = True
-                    if customization_markers is None:
-                        html = await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
-                    else:
-                        html = await await_stage(self._load_customization_page(
-                            page,
-                            url,
-                            markers=customization_markers,
-                            navigation_timeout=self.navigation_timeout, selector_timeout=self.selector_timeout,
-                        ), "customization", self.customization_timeout)
-                    html = await self._wait_for_captcha(
-                        page,
-                        url,
-                        cancel_event,
-                        allow_manual=allow_manual_captcha,
-                    )
+                    html = await self._read_verified_page(page, url, cancel_event, allow_manual_captcha, read)
                     if html_is_location_blocked(html):
                         raise RuntimeError(
                             f"Amazon still returned a location-blocked offer after applying US ZIP {self.zip_code}."
@@ -784,8 +937,6 @@ class PlaywrightPool:
                     for marker in customization_markers
                 ):
                     raise parser_failure("customization")
-                if inspect_page is not None:
-                    await inspect_page(page)
                 return html, index
             except Exception as error:
                 message = str(error).casefold()
@@ -799,6 +950,9 @@ class PlaywrightPool:
                     except Exception:
                         pass
 
+        if profile_index is not None:
+            return await self._run_with_profile_index(profile_index, fetch_from_context, cancel_event=cancel_event,
+                                                      allow_manual_captcha=allow_manual_captcha)
         return await self._run_with_profile_slot(
             fetch_from_context,
             route=route,
@@ -829,9 +983,8 @@ class PlaywrightPool:
             if route == "direct" and skip_remaining_direct:
                 continue
             is_last_route = attempt == len(routes)
-            allow_manual_captcha = self.source_platform != "amazon" and not self.headless and (
-                is_last_route or (route == "direct" and attempt == 1)
-            )
+            allow_manual_captcha = not self.headless and (self.source_platform == "amazon" or
+                is_last_route or (route == "direct" and attempt == 1))
             try:
                 fetch_options: dict[str, Any] = {
                     "route": route,
@@ -871,11 +1024,15 @@ class PlaywrightPool:
                 check_deadline()
                 last_error = error
                 profile_index = getattr(error, "browser_profile_index", None)
+                if isinstance(error, AmazonAccessCooldown):
+                    diagnostics.append(self._browser_error_trace(attempt, profile_index, error, "access_cooldown"))
+                    error.diagnostics = diagnostics
+                    raise
                 message = str(error).casefold()
                 if route == "direct" and "all direct browser profiles are temporarily cooling down" in message:
                     skip_remaining_direct = True
                 should_cooldown_profile = (
-                    not (isinstance(error, FetchFailure) and error.reason == "captcha_skipped")
+                    (not isinstance(error, FetchFailure) or error.retryable)
                     and
                     "closed" not in message
                     and "target page" not in message
@@ -968,6 +1125,63 @@ class PlaywrightPool:
     def fetch_proxy_fallback(self, url: str, *, cancel_event: threading.Event | None = None) -> str:
         return self.fetch(url, cancel_event=cancel_event, prefer_proxy=True)
 
+    def fetch_for_verification(self, url: str, *, proxy_name: str | None, form: bool, cancel_event: threading.Event | None) -> str:
+        """Present a challenge on the HTTP request's original route, without rotating or replaying it elsewhere."""
+        if self.headless or trace_fields().get("familyRequestId") in self._unanswered_families:
+            raise captcha_skip_failure()
+        profile_index = None
+        if proxy_name is not None:
+            profile_index = next((i for i in self.proxy_profile_indices if self.proxy_assignments[i].name == proxy_name), None)
+            if profile_index is None:
+                raise captcha_skip_failure()
+        markers = ("gc-widget", "sellerConfigComponents", "customizationConfig", "OptionChooserComponent") if form else None
+        try:
+            html, index = self._submit(self._fetch_once(url, cancel_event, route="direct" if proxy_name is None else "proxy",
+                                      allow_manual_captcha=True, customization_markers=markers, profile_index=profile_index))
+        except AmazonAccessCooldown as error:
+            self.access_gate.observe(error)
+            raise
+        except (FetchFailure, InterruptedError, CrawlTimeout, PlaywrightUnavailable):
+            raise
+        except Exception as error:
+            raise FetchFailure("Không đọc được trang Amazon trong trình duyệt xác minh của Agent.",
+                               status="access_blocked", reason="access_recheck_exhausted", retryable=False, delay=0) from error
+        self._thread_diagnostics.attempts = [{"profile": self.proxy_assignments[index].name,
+                                              "networkRoute": self._route_kind(index), "outcome": "success"}]
+        return html
+
+    def fetch_variant_offer(self, url: str, *, prefer_proxy: bool, cancel_event: threading.Event | None = None) -> tuple[str, SellerOffer | None]:
+        """Verify one child in one browser visit; the caller owns its retry budget."""
+        offer = None
+        asin = urlsplit(url).path.rstrip("/").split("/")[-1].upper()
+
+        @_stop_at_checkpoint
+        async def inspect(page: Any) -> None:
+            nonlocal offer
+            offer = await read_buying_options(page, asin, self.zip_code)
+
+        self._thread_diagnostics.attempts = []
+        route = "proxy" if prefer_proxy and self.proxy_profile_indices else "direct"
+        async def visit() -> tuple[str, int]:
+            started = time.monotonic()
+            timer = asyncio.timeout(min(self.navigation_timeout, self.selector_timeout * 2))
+            try:
+                async with timer:
+                    token = _seller_timeout.set(timer)
+                    try:
+                        return await self._fetch_once(url, cancel_event, route=route,
+                                                      allow_manual_captcha=not self.headless, inspect_page=inspect)
+                    finally:
+                        _seller_timeout.reset(token)
+            except TimeoutError as error:
+                if not timer.expired():
+                    raise
+                raise CrawlTimeout("offer_verification", started=started) from error
+        html, index = self._submit(visit())
+        self._thread_diagnostics.attempts = [{"profile": self.proxy_assignments[index].name, "networkRoute": route,
+                                              "amazonZip": self.zip_code, "usProfileApplied": True, "outcome": "success"}]
+        return html, offer
+
     @observed_stage("media")
     def fetch_gallery(self, url: str, *, cancel_event: threading.Event | None = None) -> str:
         """Render the complete image gallery using the normal direct/proxy routing."""
@@ -1035,30 +1249,14 @@ class PlaywrightPool:
             role = "link" if action.name == "a" and action.get("role") != "button" else "button"
             button = scope.get_by_role(role, name=ACTION_LABEL).first
 
-        received = asyncio.Event()
-        def capture(request: Any) -> None:
-            nonlocal form
-            candidate = customization_form_url(request.url, asin)
-            if candidate and not form:
-                form = candidate
-                received.set()
-
-        page.on("request", capture)
-        try:
-            try:
-                await button.click(timeout=timeout_ms)
-                await asyncio.wait_for(received.wait(), timeout=timeout_ms / 1000)
-            except (PlaywrightTimeout, asyncio.TimeoutError):
-                pass
-            if not form:
-                # Some popovers insert the configuration into the product DOM without navigating.
-                current = await page.content()
-                selected = BeautifulSoup(current, "html.parser").select_one("input#ASIN")
-                if selected and str(selected.get("value", "")).upper() == asin:
-                    html = current
-            return RenderedCustomizationEntry(html, form)
-        finally:
-            page.remove_listener("request", capture)
+        form = await open_customization_form(page, button, asin, timeout_ms)
+        if not form:
+            # Some popovers insert the configuration into the product DOM without navigating.
+            current = await page.content()
+            selected = BeautifulSoup(current, "html.parser").select_one("input#ASIN")
+            if selected and str(selected.get("value", "")).upper() == asin:
+                html = current
+        return RenderedCustomizationEntry(html, form)
 
     def fetch_customization_entry(
         self,
@@ -1071,6 +1269,7 @@ class PlaywrightPool:
         asin = urlsplit(url).path.rstrip("/").split("/")[-1].upper()
         entry: RenderedCustomizationEntry | None = None
 
+        @_stop_at_checkpoint
         async def verify(page: Any) -> None:
             nonlocal entry
             entry = await self._open_customization_entry(page, asin)
@@ -1107,15 +1306,15 @@ class PlaywrightPool:
             self._emit_activity(url, index)
             pages: list[str] = []
             seen_asins: set[str] = set()
+            async def load_family() -> str:
+                return await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
             try:
-                html = await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
-                html = await self._wait_for_captcha(page, url, cancel_event)
+                html = await self._read_verified_page(page, url, cancel_event, not self.headless, load_family)
                 if html_is_location_blocked(html):
                     if not await self._set_amazon_zip(context, cancel_event):
                         raise RuntimeError(f"Unable to switch Amazon profile to US ZIP {self.zip_code}.")
                     self._us_profile_applied[index] = True
-                    html = await self._load_product_page(page, url, self.navigation_timeout, self.selector_timeout)
-                    html = await self._wait_for_captcha(page, url, cancel_event)
+                    html = await self._read_verified_page(page, url, cancel_event, not self.headless, load_family)
                 pages.append(html)
                 selectors = [
                     "#twister li[data-asin]:not(.a-disabled)",
@@ -1141,6 +1340,8 @@ class PlaywrightPool:
                             current_asin = await page.locator("#ASIN").get_attribute("value") or asin
                             if current_asin:
                                 seen_asins.add(str(current_asin).upper())
+                        except (FetchFailure, InterruptedError, CrawlTimeout):
+                            raise
                         except Exception:
                             continue
                 return pages

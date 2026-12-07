@@ -6,6 +6,30 @@ import { resolveCrawlStatus } from "../ui/crawl-status";
 import { CrawlStatusNotice } from "../ui/components/CrawlStatusNotice";
 
 const base = { isRunning: false, isChecking: false, isStale: false, blockers: [], errors: [], summary: { totalProducts: 18, handedOver: 10, pending: 8, notHandedOver: 0 } };
+test("the sticky shows checked variants under their input and distinguishes a network retry", () => {
+  const progress = { completed: 0, total: 1, phase: "product" as const, message: "", currentAsin: "B012345679",
+    batch: { skippedShopify: 0, skippedPipeline: 0, covered: 0, attention: 0 },
+    variantProgress: { sourceAsin: "B012345678", completed: 2, total: 24 } };
+  const active = resolveCrawlStatus({ ...base, isRunning: true, progress });
+  assert.match(active.detail, /2\/24 biến thể/);
+  assert.match(active.title, /B012345678/);
+  assert.match(active.detail, /0\/1 link/);
+  const waiting = resolveCrawlStatus({ ...base, isRunning: true, progress: {
+    ...progress, amazonAccessRetry: { asin: "B012345678", retryAt: "2026-01-03T11:35:16Z", reason: "timeout" },
+  } });
+  assert.match(waiting.detail, /hết thời gian/i);
+  assert.equal(waiting.tone, "warning");
+});
+test("the crawler shows the automatic Amazon recheck and preserves handoff progress during cooldown", () => {
+  const progress = { completed: 1, total: 8, phase: "product" as const, message: "",
+    amazonAccessRetry: { asin: "B012345678", retryAt: "2026-01-03T11:35:16Z" } };
+  const status = resolveCrawlStatus({ ...base, isRunning: true, progress });
+  assert.equal(status.title, "Đang chờ kiểm tra lại Amazon");
+  assert.equal(status.tone, "warning");
+  assert.match(status.detail, /B012345678.*\d{2}:\d{2}/);
+  assert.match(status.detail, /10\/18/);
+  assert.notEqual(resolveCrawlStatus({ ...base, isRunning: true, progress, isStale: true }).title, status.title);
+});
 test("a stopped input reports agent confirmation independently of SEO handoff and sibling progress", () => {
   const task = { taskId: "task-1", asin: "B0FR4MSS2H", agentName: "Station A", state: "stopped" as const };
   const progress = { completed: 1, total: 1, phase: "export" as const, message: "", taskControls: [task] };
