@@ -87,8 +87,10 @@ class AutoSyncTests(unittest.TestCase):
                     "productType": "Handbag", "reason": "Visual identity", "taxonomyCategoryId": attributes["categoryId"], "categoryMetafields": attributes}})
             review = store.get_product_review(claim["id"], "sample")
             self.assertEqual(review["target"]["categoryMetafields"], attributes)
+            collection_ids = ["gid://shopify/Collection/10", "gid://shopify/Collection/11"]
             updated = store.update_product_review(claim["id"], expected_version=review["version"], patch={
-                "classification": {"collectionId": "gid://shopify/Collection/10", "productType": "Handbag"}})
+                "classification": {"collectionIds": collection_ids, "productType": "Handbag"}})
+            self.assertEqual(updated["target"]["collectionIds"], collection_ids)
             self.assertEqual(updated["target"]["categoryMetafields"], attributes)
             self.assertEqual(updated["target"]["taxonomyCategoryId"], attributes["categoryId"])
 

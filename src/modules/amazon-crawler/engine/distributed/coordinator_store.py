@@ -3852,7 +3852,11 @@ class CoordinatorStore(CoordinatorObservability):
                 "priceAddition": float(settings.get("priceAddition") or 0),
                 "discountPercent": float(settings.get("discountPercent") or 0),
                 **({
-                    "collectionIds": [review["classification"]["collectionId"]] if review["classification"].get("collectionId") else [],
+                    "collectionIds": (
+                        [entry["collectionId"] for entry in review["classification"]["collections"]]
+                        if isinstance(review["classification"].get("collections"), list)
+                        else [review["classification"]["collectionId"]] if review["classification"].get("collectionId") else []
+                    ),
                     "productType": review["classification"].get("productType"),
                     "taxonomyCategoryId": review["classification"].get("taxonomyCategoryId"),
                     "categoryMetafields": review["classification"].get("categoryMetafields"),
@@ -4082,13 +4086,29 @@ class CoordinatorStore(CoordinatorObservability):
             product = dict(item.normalized_payload or {})
             classification_patch = patch.get("classification")
             if isinstance(classification_patch, dict):
-                collection_id = str(classification_patch.get("collectionId") or "").strip()
+                legacy_id = classification_patch.get("collectionId")
+                collection_ids = classification_patch.get("collectionIds", [legacy_id] if legacy_id else [])
                 product_type = " ".join(str(classification_patch.get("productType") or "").split())
-                if (collection_id and not re.fullmatch(r"gid://shopify/Collection/\d+", collection_id)) or len(product_type) > 255:
+                if (not isinstance(collection_ids, list)
+                        or any(not isinstance(value, str) or not re.fullmatch(r"gid://shopify/Collection/\d+", value) for value in collection_ids)
+                        or len(set(collection_ids)) != len(collection_ids) or len(product_type) > 255):
                     return {"invalidClassification": True}
-                classification_ready = bool(collection_id and product_type)
-                review["classification"] = {**dict(review.get("classification") or {}), "status": "ready" if classification_ready else "needs_review", "collectionId": collection_id,
-                                            "productType": product_type, "reason": "Operator selection" if classification_ready else "Cần chọn collection và loại sản phẩm."}
+                previous = dict(review.get("classification") or {})
+                entries = {entry["collectionId"]: entry for entry in previous.pop("collections", [])
+                           if isinstance(entry, dict) and entry.get("collectionId")}
+                previous_id = previous.pop("collectionId", None)
+                evidence = previous.pop("evidence", None)
+                if previous_id and isinstance(evidence, dict) and evidence.get("matchBasis"):
+                    entries[previous_id] = {"collectionId": previous_id, "evidence": {
+                        key: value for key, value in evidence.items() if key != "alternatives"}}
+                for key in ("manualCollectionIds", "collectionMembership", "collectionTags", "issueCode"):
+                    previous.pop(key, None)
+                classification_ready = bool(collection_ids and product_type)
+                review["classification"] = {
+                    **previous, "status": "ready" if classification_ready else "needs_review",
+                    "collections": [entries.get(value, {"collectionId": value}) for value in collection_ids],
+                    "productType": product_type, "reason": "Operator selection" if classification_ready else "Cần chọn collection và loại sản phẩm.",
+                }
             field_map = {
                 "productTitle": "title",
                 "productDescription": "descriptionHtml",

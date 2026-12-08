@@ -90,7 +90,7 @@ def scoped_rpc(gateway, token, lease, message):
                 schema["properties"] = {k: v for k, v in schema.get("properties", {}).items() if k not in hidden}
                 schema["required"] = [k for k in schema.get("required", []) if k not in hidden]
                 permitted.append({**tool, "inputSchema": schema})
-        permitted.append({"name": "job_report_blocker", "description": "Record the product blocker after permitted repairs. For classification include up to three affected collectionIds from this store. Report equally plausible collections as CLASSIFICATION_AMBIGUOUS.",
+        permitted.append({"name": "job_report_blocker", "description": "Record the product blocker after permitted repairs. For classification include up to three affected collectionIds from this store. Use CLASSIFICATION_AMBIGUOUS for unresolved, mutually exclusive interpretations. Independently justified collections can be submitted together.",
                           "inputSchema": {"type": "object", "properties": {"code": {"type": "string",
                               "enum": sorted(PRODUCT_BLOCKERS)}, "collectionIds": {"type": "array", "maxItems": 3,
                               "items": {"type": "string", "maxLength": 100, "pattern": "^gid://shopify/Collection/[0-9]+$"}}},

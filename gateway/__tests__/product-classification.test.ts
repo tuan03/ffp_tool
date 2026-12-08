@@ -8,6 +8,46 @@ import { testSearchIntents } from "./search-intent-fixtures";
 const catalog = { collections: [{ id: "gid://shopify/Collection/1", title: "Cats", description: "Cat designs" }], productTypes: ["Handbag"] };
 const taxonomyCategory = { id: "gid://shopify/TaxonomyCategory/aa-1-1", name: "Handbags", fullName: "Apparel & Accessories > Handbags", isLeaf: true };
 
+test("grounded manual and smart collections survive live validation and project separately at sync", async () => {
+  const manual = catalog.collections[0];
+  const smart = { id: "gid://shopify/Collection/2", title: "Floral", description: "Flowers",
+    assignment: { mode: "tags" as const, tags: ["Floral"] } };
+  const combined = { ...catalog, collections: [manual, smart] };
+  const candidate = {
+    status: "ready", productType: "Handbag", taxonomyCategoryId: taxonomyCategory.id, reason: "Both themes are visible",
+    collections: [manual, smart].map(entry => ({ collectionId: entry.id,
+      evidence: { imageIds: ["front"], matchBasis: "visual_theme", visualTheme: entry.title, collectionTheme: entry.description } })),
+    searchIntents: testSearchIntents("cat floral handbag", ["front"]),
+    seoTagProfile: { product: "Handbag", theme: "Cats and flowers", audience: "", occasion: "", isPersonalized: false },
+  };
+  const prepared = requireProductClassification(candidate, combined, { imageIds: ["front"] });
+  const queried: unknown[] = [];
+  const live = await validateLiveProductClassification({
+    catalog: combined, candidate: prepared, taxonomyCategory, store: {} as StoreConfig,
+    client: { query: async <T>(_store: StoreConfig, _query: string, variables?: Record<string, unknown>) => {
+      queried.push(variables?.id);
+      return { collection: { id: variables?.id, title: variables?.id === manual.id ? manual.title : smart.title,
+        ruleSet: variables?.id === manual.id ? null : { appliedDisjunctively: false,
+          rules: [{ column: "TAG", relation: "EQUALS", condition: "Live Floral" }] } } } as T;
+    } },
+  });
+  assert.deepEqual(queried, [manual.id, smart.id]);
+  assert.equal(live.status, "ready");
+  assert.deepEqual(live.collections?.map(entry => entry.collectionId), queried);
+  const projected = buildClassificationSyncFields({ classification: live, collectionIds: [manual.id, smart.id], tags: [] });
+  assert.deepEqual(projected.collectionsToJoin, [manual.id]);
+  assert.ok(projected.tags.includes("Live Floral"));
+  assert.ok(!projected.tags.includes("Floral"));
+  assert.throws(() => requireProductClassification({ ...candidate,
+    collections: [candidate.collections[0], candidate.collections[0]] }, combined), /CLASSIFICATION_COLLECTION_INVALID/);
+  assert.throws(() => requireProductClassification({ ...candidate, collections: [candidate.collections[0],
+    { ...candidate.collections[1], evidence: { ...candidate.collections[1].evidence, imageIds: ["other-job"] } }] },
+  combined, { imageIds: ["front"] }), /CLASSIFICATION_EVIDENCE_REQUIRED/);
+  assert.throws(() => requireProductClassification({ ...candidate, collections: [candidate.collections[0],
+    { ...candidate.collections[1], evidence: { ...candidate.collections[1].evidence, matchBasis: "physical_product" } }] },
+  combined, { imageIds: ["front"] }), /CLASSIFICATION_RULES_NOT_MET/);
+});
+
 test("search-intent tags require valid image provenance and reject technical or unsupported custom tags", () => {
   const searchIntent = { tag: "cat bedding", intent: "theme", imageIds: ["front"], reason: "Cat motif on bedding" };
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Bedding", reason: "Cat design",

@@ -55,7 +55,7 @@ function EditModalInner({
   const [seoTitle, setSeoTitle] = useState(product.seoTitle.value);
   const [seoDescription, setSeoDescription] = useState(product.seoDescription.value);
   const [handle, setHandle] = useState(product.handle.value);
-  const [classification, setClassification] = useState({ collectionId: product.coordinatorReview?.target?.collectionIds[0] ?? "",
+  const [classification, setClassification] = useState({ collectionIds: product.coordinatorReview?.target?.collectionIds ?? [],
     productType: product.coordinatorReview?.target?.productType ?? "" });
   const [imageAlts, setImageAlts] = useState(
     product.images.map((img) => ({ id: img.id, alt: img.alt.value })),
@@ -124,7 +124,7 @@ function EditModalInner({
         {/* Form Body */}
         <form onSubmit={(event) => void handleSubmit(event)} className="flex-1 overflow-y-auto p-6 space-y-5 text-sm">
           {product.coordinatorReview?.target?.classificationMode === "automatic" && <ClassificationFields
-            storeId={product.storeId ?? ""} collectionId={classification.collectionId} productType={classification.productType}
+            storeId={product.storeId ?? ""} collectionIds={classification.collectionIds} productType={classification.productType}
             reason={product.coordinatorReview.target.classificationStatus === "needs_review" ? product.coordinatorReview.target.classificationReason : undefined}
             onChange={setClassification} />}
           {/* Synced Store Notice Banner */}

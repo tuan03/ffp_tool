@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { extractDescriptionText, findExcludedLiteral } from "../internal/literal-text-guard";
 import { detectPersonalizationEvidence } from "../internal/content-generation/content-fact-sheet";
+import { validateFinalContent } from "../internal/content-generation/content-result-validator";
 import { buildB5ContentInput, executeB5ContentGeneration } from "../internal/stages/b5-content-generation";
 import { createInitialContext } from "../internal/pipeline-context";
 import { TEST_STORE_PROFILE } from "./test-profile";
@@ -31,13 +32,21 @@ test("B5 removes forbidden literals from derived framing without discarding safe
   assert.equal(findExcludedLiteral(keywords, understanding.typography.excludedLiteralTexts), undefined);
 });
 
-test("B5 finalization accepts formatter strong tags but rejects a literal in the actual draft", async () => {
-  const context = { ...createInitialContext(input), productUnderstanding: understanding };
+test("B5 ignores HTML and JSON-LD keys while rejecting excluded literals in content values", async () => {
+  const context = { ...createInitialContext(input), productUnderstanding: { ...understanding, typography: {
+    ...understanding.typography, excludedLiteralTexts: [...understanding.typography.excludedLiteralTexts, "NAME"],
+  } } };
   const draft = { productTitle: "Floral handbag", intro: "Blue floral artwork anchors this composition.",
     bullets: [{ label: "Design", text: "Floral motifs." }, { label: "Palette", text: "Blue accents." }],
     guidance: [], closing: "Explore the floral artwork.", productSeoTitle: "Floral handbag", productSeoDescription: "Discover blue floral artwork." };
   const completed = await executeB5ContentGeneration(context, { generator: { generate: async () => draft } });
   assert.match(completed.contentResult?.productDescription ?? "", /<strong>/);
+  const result = completed.contentResult;
+  assert.ok(result);
+  assert.match(result.aeo_json_ld ?? "", /"name": "Floral handbag\b/);
+  const { facts, keywords, constraints } = buildB5ContentInput(context);
+  assert.throws(() => validateFinalContent({ ...result, aeo_json_ld: '{"name":"Printed NAME"}' },
+    draft, facts, keywords, constraints), /aeo_json_ld\.name contains "NAME"/);
   await assert.rejects(executeB5ContentGeneration(context, { generator: { generate: async () => ({ ...draft, intro: "STRONG floral artwork." }) } }), /literal artwork/i);
   await assert.rejects(executeB5ContentGeneration(context, { generator: { generate: async () => ({
     ...draft, intro: "STRONG floral artwork.", closing: "COFFEE floral artwork.",

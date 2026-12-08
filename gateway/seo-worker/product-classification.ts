@@ -34,6 +34,8 @@ export interface SeoTagProfile {
 export interface ProductClassification {
   readonly status: "ready" | "needs_review";
   readonly collectionId?: string;
+  readonly collections?: readonly { readonly collectionId: string; readonly evidence?: CollectionEvidence }[];
+  readonly manualCollectionIds?: readonly string[];
   readonly collectionMembership?: "automatic";
   readonly issueCode?: Extract<MembershipDecision, { status: "needs_review" }>["issueCode"];
   readonly productType?: string;
@@ -106,6 +108,26 @@ const classificationEvidence = z.object({
   alternatives: z.array(z.object({ collectionId: z.string().min(1), whyNotChosen: z.string().trim().min(1).max(1000) }).strict()).max(3),
 }).strict();
 
+const collectionEvidence = classificationEvidence.omit({ alternatives: true }).required({ matchBasis: true });
+type CollectionEvidence = z.infer<typeof collectionEvidence>;
+export const classificationCollectionsSchema = z.array(z.object({
+  collectionId: z.string().min(1).max(100), evidence: collectionEvidence,
+}).strict()).min(1);
+const savedCollectionsSchema = z.array(z.object({
+  collectionId: z.string().min(1).max(100), evidence: collectionEvidence.optional(),
+}).strict()).min(1);
+
+function selectedIds(classification: Pick<ProductClassification, "collections" | "collectionId">): readonly string[] {
+  return classification.collections?.map(entry => entry.collectionId)
+    ?? (classification.collectionId ? [classification.collectionId] : []);
+}
+
+export function manualClassificationCollectionIds(classification: ProductClassification): readonly string[] {
+  if (classification.status !== "ready") return [];
+  if (classification.collections) return classification.manualCollectionIds ?? [];
+  return isAutomaticCollection(classification) ? [] : selectedIds(classification);
+}
+
 export function buildClassificationSyncFields(input: {
   readonly classification?: ProductClassification;
   readonly collectionIds: readonly string[];
@@ -119,7 +141,9 @@ export function buildClassificationSyncFields(input: {
       && tag.toLowerCase() !== "personalized") : input.tags;
   const discoveryTags = input.classification ? deriveSeoTags(input.classification) : [];
   return {
-    collectionsToJoin: isAutomaticCollection(input.classification) ? [] : [...input.collectionIds],
+    collectionsToJoin: input.classification?.collections
+      ? [...manualClassificationCollectionIds(input.classification)]
+      : isAutomaticCollection(input.classification) ? [] : [...input.collectionIds],
     tags: removeTechnicalProductTags([...new Set([...baseTags, ...(input.classification?.collectionTags ?? []), ...discoveryTags])]),
     category: input.classification?.taxonomyCategoryId,
   };
@@ -137,6 +161,7 @@ export function requireProductClassification(value: unknown, catalog: Classifica
 } = {}): ProductClassification {
   if (value == null) throw new SeoWorkerError("CLASSIFICATION_REQUIRED");
   const parsed = z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
+    collections: classificationCollectionsSchema.optional(),
     productType: z.string().trim().min(1).max(255).optional(), taxonomyCategoryId: z.string().trim().min(1).max(255).optional(),
     reason: z.string().trim().min(1).max(1000), seoTagProfile, searchIntents: z.unknown().optional(), evidence: classificationEvidence.optional() }).strict().safeParse(value);
   if (!parsed.success) throw new SeoWorkerError("CLASSIFICATION_INVALID");
@@ -165,16 +190,22 @@ export function requireProductClassification(value: unknown, catalog: Classifica
       || (options.customizerAuditStatus !== "verified_custom" && parsed.data.seoTagProfile.isPersonalized)) {
     throw new SeoWorkerError("CLASSIFICATION_PERSONALIZATION_CONFLICT");
   }
-  const selected = catalog.collections.find(collection => collection.id === parsed.data.collectionId);
-  if (!selected) {
+  const ids = selectedIds(parsed.data);
+  if ((parsed.data.collections && (parsed.data.collectionId || parsed.data.evidence)) || !ids.length
+      || new Set(ids).size !== ids.length || ids.some(id => !catalog.collections.some(entry => entry.id === id))) {
     throw new SeoWorkerError("CLASSIFICATION_COLLECTION_INVALID");
   }
-  if (options.imageIds) {
+  if (parsed.data.collections) {
+    if (options.imageIds && parsed.data.collections.some(entry => entry.evidence.imageIds.some(id => !options.imageIds?.includes(id)))) {
+      throw new SeoWorkerError("CLASSIFICATION_EVIDENCE_REQUIRED");
+    }
+  } else if (options.imageIds) {
+    const selected = catalog.collections.find(collection => collection.id === ids[0]);
     const evidence = parsed.data.evidence;
     if (!evidence || evidence.imageIds.some(id => !options.imageIds?.includes(id))
-        || (selected.assignment?.mode === "tags" && !evidence.matchBasis)
+        || (selected?.assignment?.mode === "tags" && !evidence.matchBasis)
         || (catalog.collections.length > 1 && evidence.alternatives.length === 0)
-        || evidence.alternatives.some(alternative => alternative.collectionId === selected.id
+        || evidence.alternatives.some(alternative => alternative.collectionId === ids[0]
           || !catalog.collections.some(collection => collection.id === alternative.collectionId))) {
       throw new SeoWorkerError("CLASSIFICATION_EVIDENCE_REQUIRED");
     }
@@ -193,6 +224,7 @@ export function requiresProductClassification(job: GptSeoJob): boolean {
 
 function readClassificationCandidate(value: unknown, catalog: ClassificationCatalog): ProductClassification {
   const parsed = z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
+    collections: savedCollectionsSchema.optional(),
     productType: z.string().trim().min(1).max(255).optional(), taxonomyCategoryId: z.string().trim().min(1).max(255).optional(),
     reason: z.string().trim().min(1).max(1000), seoTagProfile: seoTagProfile.optional(),
     searchIntents: searchIntentsSchema.optional(), derivedSeoTags: z.array(z.string()).optional(), evidence: classificationEvidence.optional(),
@@ -201,8 +233,9 @@ function readClassificationCandidate(value: unknown, catalog: ClassificationCata
   const candidate = parsed.data;
   const name = candidate.productType?.normalize("NFKC").replace(/\s+/g, " ").trim();
   const productType = catalog.productTypes.find(type => type.normalize("NFKC").trim().toLowerCase() === name?.toLowerCase()) ?? name;
-  const selected = catalog.collections.find(collection => collection.id === candidate.collectionId);
-  if (candidate.status !== "ready" || !productType || !selected) {
+  const ids = selectedIds(candidate);
+  if (candidate.status !== "ready" || !productType || !ids.length || new Set(ids).size !== ids.length
+      || ids.some(id => !catalog.collections.some(collection => collection.id === id))) {
     return { status: "needs_review", productType, reason: "Cần chọn collection hợp lệ và loại sản phẩm trước khi sync." };
   }
   return { ...candidate, status: "ready", productType };
@@ -217,10 +250,30 @@ function applyMembership(candidate: ProductClassification, collection: Pick<Clas
   return { ...candidate, ...decision };
 }
 
+function applyCollections(candidate: ProductClassification, collections: ClassificationCatalog["collections"]): ProductClassification {
+  if (!candidate.collections) {
+    const selected = collections.find(collection => collection.id === candidate.collectionId);
+    return selected ? applyMembership(candidate, selected) : candidate;
+  }
+  const manualCollectionIds: string[] = [];
+  const collectionTags = new Set<string>();
+  for (const selection of candidate.collections) {
+    const collection = collections.find(entry => entry.id === selection.collectionId);
+    if (!collection) return { ...candidate, status: "needs_review", reason: "Collection đã bị xóa. Chọn lại tại Review." };
+    const decision = checkCollectionMembership(collection, {
+      productType: candidate.productType ?? "", tags: removeTechnicalProductTags(deriveSeoTags(candidate)),
+      isPhysicalFallback: selection.evidence?.matchBasis === "physical_product",
+    });
+    if (decision.status !== "ready") return { ...candidate, ...decision };
+    if (decision.collectionMembership !== "automatic") manualCollectionIds.push(collection.id);
+    for (const tag of decision.collectionTags ?? []) collectionTags.add(tag);
+  }
+  return { ...candidate, manualCollectionIds, ...(collectionTags.size ? { collectionTags: [...collectionTags] } : {}) };
+}
+
 export function validateProductClassification(value: unknown, catalog: ClassificationCatalog): ProductClassification {
   const candidate = readClassificationCandidate(value, catalog);
-  const selected = catalog.collections.find(collection => collection.id === candidate.collectionId);
-  return selected ? applyMembership(candidate, selected) : candidate;
+  return candidate.status === "ready" ? applyCollections(candidate, catalog.collections) : candidate;
 }
 
 const taxonomyCategorySchema = z.object({ id: z.string().min(1), name: z.string().min(1), fullName: z.string().min(1), isLeaf: z.boolean() });
@@ -268,15 +321,20 @@ export async function validateLiveProductClassification({ client, store, candida
     return { status: "needs_review", productType: classification.productType,
       reason: "Bắt buộc có Shopify Category hợp lệ. Chọn category lá và xác minh lại trước khi sync." };
   }
-  const live = await client.query<{ collection: { id: string; title: string; ruleSet: unknown } | null }>(store,
-    "query ClassificationBeforeSync($id:ID!){ collection(id:$id){ id title ruleSet { appliedDisjunctively rules { column relation condition } } } }", { id: classification.collectionId });
-  if (!live.collection || live.collection.id !== classification.collectionId) {
+  const liveCollections: ClassificationCatalog["collections"][number][] = [];
+  for (const id of selectedIds(classification)) {
+    const live = await client.query<{ collection: { id: string; title: string; ruleSet: unknown } | null }>(store,
+      "query ClassificationBeforeSync($id:ID!){ collection(id:$id){ id title ruleSet { appliedDisjunctively rules { column relation condition } } } }", { id });
+    if (live.collection?.id === id) {
+      liveCollections.push({ id, title: live.collection.title ?? catalog.collections.find(entry => entry.id === id)?.title ?? id,
+        description: "", assignment: readCollectionAssignment(live.collection.ruleSet) });
+    }
+  }
+  if (liveCollections.length !== selectedIds(classification).length) {
     return { status: "needs_review", productType: classification.productType,
       reason: "Collection đã bị xóa hoặc không thể gán trực tiếp. Chọn lại tại Review." };
   }
-  const selected = catalog.collections.find(collection => collection.id === classification.collectionId);
-  return applyMembership(classification, { title: live.collection.title ?? selected?.title ?? live.collection.id,
-    assignment: readCollectionAssignment(live.collection.ruleSet) });
+  return applyCollections(classification, liveCollections);
 }
 
 // Cache only complete catalogs, scoped to the connection, with concurrent reads coalesced.

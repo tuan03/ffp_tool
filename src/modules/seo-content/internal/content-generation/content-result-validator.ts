@@ -178,6 +178,12 @@ export function validateDraft(raw: unknown): GeneratedContentDraft {
   };
 }
 
+function jsonLdForLiteralCheck(value: string | undefined): unknown {
+  if (!value) return value;
+  try { return JSON.parse(value) as unknown; }
+  catch { return value; }
+}
+
 /**
  * Validates the finalized ContentResult against length, SEO constraints, HTML safety, and grounding.
  */
@@ -228,7 +234,8 @@ export function validateFinalContent(
     if (violations.length) throw new ContentGroundingViolationError(violations.join("; "), violations);
   }
   const literalViolations = findExcludedLiterals(
-    { result: { ...result, productDescription: descriptionText }, draft, keywords },
+    { result: { ...result, productDescription: descriptionText, aeo_json_ld: jsonLdForLiteralCheck(result.aeo_json_ld) },
+      draft: { ...draft, aeo_json_ld: jsonLdForLiteralCheck(draft.aeo_json_ld) }, keywords },
     facts.excludedLiteralTexts ?? [],
   );
   if (literalViolations.length > 0) {

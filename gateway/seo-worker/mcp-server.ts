@@ -10,6 +10,7 @@ import { registerPerformanceTools } from "../seo-performance/mcp-tools";
 import type { PerformanceService } from "../seo-performance/service";
 import { sizeOptionProposalSchema } from "./size-option-normalization";
 import { categoryMetafieldProposalSchema } from "./category-metafields";
+import { classificationCollectionsSchema } from "./product-classification";
 import { newAutoSeoTagProposalSchema, newProductSearchIntentsSchema } from "../../src/shared/product-search-tags";
 
 const label = z.string().min(1).max(200);
@@ -45,6 +46,7 @@ const submission = z.object({
   }).strict().optional().describe("Required when context supplies customizerAudit. Cite firstImageId as the sole visual evidence and choose static or custom. Current and source JSON are used to validate or repair the customizer after the visual verdict. A repair blocker retains the custom verdict."),
   sizeOptions: sizeOptionProposalSchema.optional().describe("Required only when job context supplies sizeOptions. Return every supplied group/choice ID with cleaned or unchanged labels. These are display-only edits; never use option metadata as SEO or collection evidence. Preserve actual sizes, units, codes and choices."),
   classification: z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
+    collections: classificationCollectionsSchema.optional().describe("Select every applicable collection independently. Cite image evidence for each. Use a general collection only when no thematic collection fits."),
     productType: z.string().min(1).max(255).optional(), taxonomyCategoryId: z.string().min(1).max(255),
     categoryMetafields: categoryMetafieldProposalSchema.describe("Required: first read job_get_category_metafields for the selected category. Return every field with set/keep/missing, evidence and reason. Use exact store choice IDs; preserve existing data when uncertain. No deletion or invented material/care claims."),
     reason: z.string().min(1).max(1000),
@@ -58,7 +60,7 @@ const submission = z.object({
       collectionTheme: z.string().min(1).max(1000), alternatives: z.array(z.object({ collectionId: z.string().min(1),
         whyNotChosen: z.string().min(1).max(1000) }).strict()).max(3) }).strict().optional(),
   }).strict().optional()
-    .describe("Required for every Amazon and Etsy crawler job in manual and automatic modes. Submit status ready, one exact catalog collectionId, productType, reason, seoTagProfile context and searchIntents based on viewed images. For every store including Jeminise, search Shopify taxonomy and submit one exact leaf taxonomyCategoryId; category is mandatory even when retaining the existing category. isPersonalized must agree with the customizer audit. Supply image-grounded searchIntents; never supply derivedSeoTags or collectionTags."),
+    .describe("Required for every Amazon and Etsy crawler job. Submit status ready, collections with exact catalog collectionIds and evidence for each, productType, reason, seoTagProfile and searchIntents based on viewed images. Use collectionId and evidence only for legacy single-collection submissions. Search Shopify taxonomy and submit one exact leaf taxonomyCategoryId even when retaining the category. isPersonalized must agree with the customizer audit. Supply image-grounded searchIntents; the server derives membership tags."),
   draft: z.object({ productTitle: z.string().min(1), intro: z.string().min(1),
     bullets: z.array(z.object({ label: z.string().min(1), text: z.string().min(1) }).strict()).min(2).max(5),
     guidance: z.array(z.string().min(1)).optional(), closing: z.string().min(1),
@@ -90,9 +92,9 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CUSTOMIZER_AUDIT_REQUIRED: "Keep the SEO draft. Refresh context, inspect customizerAudit and firstImageId, then include a complete customizerAudit with the same sourceHash and a new requestId.",
       CUSTOMIZER_AUDIT_INVALID: "Repair only customizerAudit against the current context. Preserve the SEO draft and other valid fields, then resubmit with a new requestId.",
       CUSTOMIZER_AUDIT_UNSAFE: "Use the main-image verdict and verify the configuration against current/source JSON. Submit a complete renderer target for rebuild_customizer; use mark_error when authoritative choices, URLs, assets, pricing or placements are unavailable. Never invent product-specific data merely to finish the job.",
-      CLASSIFICATION_REQUIRED: "Keep the existing SEO draft. Read job context and submit classification alongside draft/alts: status ready, exact catalog collectionId, productType and reason. Resubmit with a new requestId; do not redo SEO.",
+      CLASSIFICATION_REQUIRED: "Keep the existing SEO draft. Read job context and submit classification alongside draft/alts: status ready, collections with exact catalog IDs and evidence, productType and reason. Resubmit with a new requestId; do not redo SEO.",
       CLASSIFICATION_INVALID: "Read the classification schema and repair only its fields. Preserve draft/alts and existing checkpoints; resubmit the complete payload with a new requestId.",
-      CLASSIFICATION_COLLECTION_INVALID: "Refresh job context. Choose one exact collectionId from this store's catalog, not a title or another store's ID. Preserve SEO and resubmit with a new requestId.",
+      CLASSIFICATION_COLLECTION_INVALID: "Refresh job context. Use distinct exact collection IDs from this store's catalog. Use the collections list for multiple matches. Preserve SEO and resubmit with a new requestId.",
       CLASSIFICATION_PRODUCT_TYPE_REQUIRED: "Add a concise physical productType, preferring the catalog's existing types. Preserve SEO and resubmit with a new requestId.",
       CLASSIFICATION_PRODUCT_TYPE_FIXED: "This Jeminise job has a configured product type. Remove the replacement value or use fixedProductType exactly; preserve all other work.",
       CLASSIFICATION_TAXONOMY_INVALID: "Category is required for every store including Jeminise. View the images, call job_search_taxonomy_categories with a concise physical product query, and submit one exact leaf taxonomyCategoryId returned by Shopify. Preserve all other work.",
@@ -112,7 +114,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CLASSIFICATION_SEO_TAGS_INVALID: "Supply 9-50 distinct searchIntents covering the supported buyer intents, with a concise natural English tag, intent, valid imageIds and a specific evidence reason. Remove technical prefixes, long phrases and unsupported personalization. Keep seoTagProfile consistent with audit; preserve draft and resubmit.",
       CLASSIFICATION_PERSONALIZATION_CONFLICT: "Set seoTagProfile.isPersonalized true only with verified_custom, and false with verified_static or error. Reassess the main image: one plausible buyer-specific name, initials, date or number can be sufficient evidence when its placement fits personalization.",
       CLASSIFICATION_CATALOG_UNAVAILABLE: "Keep all SEO work. Retry reading context later; do not invent a collection or claim completion. If unavailable after bounded retries, report this blocker for operator recovery.",
-      CLASSIFICATION_UNRESOLVED: "Compare this variant's images with all relevant catalog entries. Prefer a grounded thematic match, then a clearly applicable general collection for the physical product. Report unresolved or ambiguous choices with their collectionIds.",
+      CLASSIFICATION_UNRESOLVED: "Compare this variant's images with all relevant catalog entries. Submit every independently grounded eligible theme, or a clearly applicable general collection for the physical product when no eligible theme exists. Report unresolved or ambiguous choices with their collectionIds.",
       CLASSIFICATION_RULES_UNSUPPORTED: "Refresh the store catalog. If membership still cannot be verified for an appropriate collection, report this code with its collectionId. Preserve the draft and the independently identified product type.",
       CLASSIFICATION_RULES_NOT_MET: "Check the catalog's any/all rules against the true outgoing product type and grounded tags. Use another collection only when the image supports it. Otherwise report this code with the collectionId.",
       CLASSIFICATION_CANDIDATES_REQUIRED: "Report two or three distinct catalog collectionIds for an ambiguous choice. Include the affected collectionId when its membership rules are not met.",
