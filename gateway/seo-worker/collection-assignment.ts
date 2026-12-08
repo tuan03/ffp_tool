@@ -48,6 +48,18 @@ export type MembershipDecision =
   | { readonly status: "ready"; readonly collectionMembership?: "automatic"; readonly collectionTags?: readonly string[] }
   | { readonly status: "needs_review"; readonly issueCode: "CLASSIFICATION_RULES_UNSUPPORTED" | "CLASSIFICATION_RULES_NOT_MET"; readonly reason: string };
 
+export function describeCollectionAssignment(assignment: CollectionAssignment | undefined): string | undefined {
+  if (!assignment || assignment.mode === "manual") return undefined;
+  if (assignment.mode === "unsupported") return "Có điều kiện Shopify chưa hỗ trợ kiểm tra tự động.";
+  const tags = assignment.tags.map(tag => `tag “${tag}”`);
+  const conditions = assignment.mode === "tags" ? tags : [
+    ...assignment.productTypes.map(type => `loại “${type}”`), ...tags,
+  ];
+  if (assignment.mode === "conditions" && assignment.hasOtherConditions) conditions.push("điều kiện Shopify khác");
+  const any = assignment.mode === "conditions" && assignment.match === "any";
+  return `Yêu cầu ${conditions.length > 1 && any ? "ít nhất một trong các mục " : ""}${conditions.join(any ? " hoặc " : " và ")}.`;
+}
+
 export function checkCollectionMembership(
   collection: { readonly title: string; readonly assignment?: CollectionAssignment },
   product: { readonly productType: string; readonly tags: readonly string[]; readonly isPhysicalFallback: boolean },

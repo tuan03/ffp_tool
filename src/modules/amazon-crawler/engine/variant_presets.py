@@ -167,29 +167,17 @@ def build_jeminise_blanket_variants(source_id: str) -> list[dict[str, Any]]:
     return variants
 
 
-def is_blanket_product(
-    product_type: str = "",
-    title: str = "",
-    categories: list[str] | None = None,
-) -> bool:
-    """Identify if a product represents a Blanket based on type, title or category taxonomy."""
-    pt = (product_type or "").strip().lower()
-    if pt:
-        if "blanket" in pt or "throw" in pt:
-            return True
-        if "bedding" in pt or "quilt" in pt or "comforter" in pt or "duvet" in pt:
-            return False
+_BEDDING_FORMAT = re.compile(r"\b(?:bedding sets?|bed sets?|duvet covers?|comforters?|quilts?)\b", re.I)
+_BLANKET_FORMAT = re.compile(r"\b(?:throw blankets?|(?:fleece|sherpa|hooded|wearable|plush) (?:blankets?|throws?))\b", re.I)
 
-    t = (title or "").lower()
-    if "blanket" in t:
-        return True
 
-    if categories:
-        for cat in categories:
-            if "blanket" in str(cat).lower():
-                return True
-
-    return False
+def _type_label(value: str) -> str | None:
+    label = " ".join(re.findall(r"[a-z]+", value.casefold()))
+    if re.fullmatch(r"(?:blankets?|throws?|throw blankets?|(?:fleece|sherpa|hooded) blankets?)", label):
+        return BLANKET_PRESET_ID
+    if label in {"bedding", "bedspreads", "bedspread", "duvet", "duvets"} or _BEDDING_FORMAT.fullmatch(label):
+        return BEDDING_PRESET_ID
+    return None
 
 
 def build_jeminise_preset_variants(
@@ -197,8 +185,22 @@ def build_jeminise_preset_variants(
     product_type: str = "",
     title: str = "",
     categories: list[str] | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    """Resolve and build the appropriate Jeminise preset variants (Blanket 8v or Bedding 47v)."""
-    if is_blanket_product(product_type=product_type, title=title, categories=categories):
+    *,
+    source_types: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Use the operator's selection or clear evidence of the source's sold format."""
+    preset = _type_label(product_type)
+    if preset is None:
+        evidence = {label for value in source_types or [] if (label := _type_label(value))}
+        if _BEDDING_FORMAT.search(title) or _type_label(title) == BEDDING_PRESET_ID:
+            evidence.add(BEDDING_PRESET_ID)
+        if _BLANKET_FORMAT.search(title):
+            evidence.add(BLANKET_PRESET_ID)
+        if not evidence:
+            evidence = {label for category in categories or [] if (label := _type_label(category))}
+        if len(evidence) != 1:
+            return [], None
+        preset = evidence.pop()
+    if preset == BLANKET_PRESET_ID:
         return build_jeminise_blanket_variants(source_id), BLANKET_PRESET_ID
     return build_jeminise_variants(source_id), BEDDING_PRESET_ID

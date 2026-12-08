@@ -359,10 +359,12 @@ test("collection blocker labels come only from the authenticated store, includin
   const workflow = createWorkerWorkflow(repository, { checkSource: async () => {}, classificationCatalog: async storeId => {
     calls.push(storeId);
     if (calls.length > 1) throw new Error("offline");
-    return { collections: [{ id: "local", title: "In this store", description: "" }], productTypes: [] };
+    return { collections: [{ id: "local", title: "In this store", description: "", assignment: { mode: "tags", tags: ["Sports"] } }], productTypes: [] };
   } });
-  assert.deepEqual(await workflow.classificationCollectionTitles("token", ["other-store", "local"]), ["In this store"]);
-  assert.deepEqual(await workflow.classificationCollectionTitles("token", ["local"]), []);
+  assert.deepEqual(await workflow.classificationCollectionDetails("token", ["other-store", "local"]), {
+    titles: ["In this store"], rules: ["In this store — Yêu cầu tag “Sports”."],
+  });
+  assert.deepEqual(await workflow.classificationCollectionDetails("token", ["local"]), { titles: [], rules: [] });
   assert.deepEqual(calls, ["current-store", "current-store"]);
 });
 

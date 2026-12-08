@@ -257,6 +257,7 @@ export function AmazonCrawlerPage({
   const session = useAmazonCrawlerSession();
   const {
     urlText,
+    jeminiseProductType,
     settings,
     isAdvancedOpen,
     isRunning,
@@ -1178,6 +1179,8 @@ export function AmazonCrawlerPage({
   }, [activeStoreId]);
   const hasSavedStoreConfig = storeConfig?.storeId === activeStoreId && Boolean(storeConfig.defaults && storeConfig.vendor?.trim()
     && imageProfiles.some((profile) => profile.slug === storeConfig.defaults?.imageProfileSlug));
+  const usesJeminisePreset = !isEtsy && storeConfig?.storeId === activeStoreId
+    && storeConfig.defaults?.profileSlug === "jeminise" && storeConfig.defaults.applyJeminisePreset;
   const activeShopDomain = selectedStoreProfile?.shopDomain || `${activeStoreId}.myshopify.com`;
 
   const currentStoreProductTypes = useMemo(() => {
@@ -1212,6 +1215,7 @@ export function AmazonCrawlerPage({
     setJobPage(0);
     setAsinPreflightError(null);
     setAsinPreflightMatches([]);
+    updateCrawlerSession({ jeminiseProductType: "" });
     const nextStoreLower = nextStore.trim().toLowerCase();
     updateSetting("storeId", nextStore);
     updateSetting("collectionId", "");
@@ -1362,7 +1366,8 @@ export function AmazonCrawlerPage({
     const jobSettings = { ...settings, ...storeConfig.defaults, sequentialBatch: true, vendor: storeConfig.vendor ?? undefined,
       ...(isEtsy ? { sourcePlatform: "etsy" as const, profileSlug: "default" as const, applyJeminisePreset: false } : {}),
       storeCrawlSettingsUpdatedAt: storeConfig.updatedAt ?? undefined, autoSyncAfterSeo: settings.autoSyncAfterSeo ?? true,
-      ...(settings.classificationMode !== "manual" ? { classificationMode: "automatic" as const, collectionIds: [], collectionId: "", productType: "" } : {}) };
+      ...(settings.classificationMode !== "manual" ? { classificationMode: "automatic" as const, collectionIds: [], collectionId: "", productType: "" } : {}),
+      ...(usesJeminisePreset ? { productType: jeminiseProductType } : {}) };
     await checkBeforeCrawl(sources, jobSettings.storeId || "capozen", async (
       allowedSources,
       existingShopifyAsins,
@@ -2688,7 +2693,7 @@ export function AmazonCrawlerPage({
                     <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">3. Collection, loại sản phẩm & định giá</h2>
                     <span aria-hidden="true" title="Thiết lập phân loại sản phẩm và quy tắc giá khi đồng bộ sang Shopify" className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">i</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings.classificationMode !== "manual" ? "Codex tự chọn collection và loại sản phẩm" : `${settings.productType || "Chưa chọn loại"} · ${activeCollectionIds.length} collection`} · Giá cộng thêm: {"$"}{settings.priceAddition ?? 0} · Compare-at: {settings.discountPercent ? "Giảm " + settings.discountPercent + "%" : "Không dùng"}</p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings.classificationMode !== "manual" ? "Collection tự động khi chạy SEO" : `${activeCollectionIds.length} collection`} · {usesJeminisePreset ? (jeminiseProductType || "Tự nhận diện loại sản phẩm") : (settings.classificationMode === "manual" ? settings.productType || "Chưa chọn loại" : "Loại sản phẩm tự động")} · Giá cộng thêm: {"$"}{settings.priceAddition ?? 0} · Compare-at: {settings.discountPercent ? "Giảm " + settings.discountPercent + "%" : "Không dùng"}</p>
                 </div>
                 <div className="mt-3">      {/* Cấu hình Đồng bộ Shopify, Phân loại & Định giá */}
       <section className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
@@ -2713,8 +2718,7 @@ export function AmazonCrawlerPage({
           {settings.storeId && (
             <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
               <span>{settings.storeId}</span>
-              {settings.productType && <span>• {settings.productType}</span>}
-              {selectedCollections.length > 0 && <span>• {selectedCollections.length} collections</span>}
+              {settings.classificationMode === "manual" && selectedCollections.length > 0 && <span>• {selectedCollections.length} collections</span>}
             </div>
           )}
         </div>
@@ -2722,14 +2726,27 @@ export function AmazonCrawlerPage({
 
         {/* Row 1: Collection & Product Type */}
         <label className="col-span-full flex flex-wrap items-center gap-3 text-sm font-medium text-slate-800 dark:text-slate-200">
-          Collection và loại sản phẩm
+          Collection
           <select aria-label="Chế độ phân loại" value={settings.classificationMode ?? "automatic"}
             onChange={event => updateSetting("classificationMode", event.target.value === "manual" ? "manual" : "automatic")}
             className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-            <option value="automatic">Tự động bằng Codex</option><option value="manual">Chọn thủ công</option>
+            <option value="automatic">Tự động khi chạy SEO</option><option value="manual">Chọn thủ công</option>
           </select>
           {settings.classificationMode !== "manual" && <span className="font-normal text-slate-500 dark:text-slate-400">Chọn riêng cho từng sản phẩm khi xử lý SEO.</span>}
         </label>
+        {usesJeminisePreset && <label className="col-span-full grid gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 sm:max-w-sm">
+          Loại sản phẩm cho lô
+          <select aria-label="Loại sản phẩm cho lô" value={jeminiseProductType} disabled={isRunning || isCheckingAsins}
+            onChange={(event) => {
+              const value = event.target.value;
+              updateCrawlerSession({ jeminiseProductType: value === "Bedding" || value === "Blanket" ? value : "" });
+            }}
+            className="rounded-lg border border-slate-300 bg-slate-50/70 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+            <option value="">Tự nhận diện theo từng sản phẩm</option>
+            <option value="Bedding">Bedding · 47 biến thể</option>
+            <option value="Blanket">Blanket · 8 biến thể</option>
+          </select>
+        </label>}
         <div className={settings.classificationMode === "manual" ? "contents" : "hidden"}>
           <div className="min-w-0 2xl:row-span-2">
           <CrawlerCollectionPicker key={activeStoreId} collections={availableCollections} selectedIds={activeCollectionIds}
@@ -2737,7 +2754,7 @@ export function AmazonCrawlerPage({
           </div>
 
           {/* Product Type selector */}
-          <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
+          {!usesJeminisePreset && <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 Loại sản phẩm
@@ -2877,7 +2894,7 @@ export function AmazonCrawlerPage({
                 ))}
               </select>
             </div>
-          </div>
+          </div>}
         </div>
 
         {/* Row 2: Price Addition & Compare-At Discount */}

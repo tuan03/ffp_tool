@@ -723,17 +723,17 @@ async function processClaim(
       }
     }
     if (!claim.externalSeo) {
-      if (isEtsyClaim) {
-        const evidenceBlockers = etsyCrawlEvidenceBlockers(claim.product);
-        if (evidenceBlockers.length > 0) {
-          await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/attention-review`, {
-            workerId,
-            blockers: evidenceBlockers,
-            normalizedProduct: claim.product,
-          });
-          return;
-        }
-      } else {
+      const evidenceBlockers = isEtsyClaim ? etsyCrawlEvidenceBlockers(claim.product)
+        : claim.settings.profileSlug === "jeminise" && claim.settings.applyJeminisePreset === true
+          && !claim.product.variants?.length && Array.isArray(claim.product.syncBlockers)
+          ? claim.product.syncBlockers.filter((reason): reason is string => typeof reason === "string" && !!reason.trim()) : [];
+      if (evidenceBlockers.length > 0) {
+        await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/attention-review`, {
+          workerId, blockers: evidenceBlockers, normalizedProduct: claim.product,
+        });
+        return;
+      }
+      if (!isEtsyClaim) {
         const blockers = productBlockers(claim.product);
         if (blockers.length > 0) {
           await failClaim(claim, workerId, new Error(blockers.join(" ")), {
@@ -797,7 +797,8 @@ async function processClaim(
                         ? "Bedding"
                         : String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_blanket_")
                         ? "Blanket"
-                        : baseNormalizedProduct.productType,
+                        : claim.settings.productType === "Bedding" || claim.settings.productType === "Blanket"
+                        ? claim.settings.productType : baseNormalizedProduct.productType,
                   }
                 : {}),
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),

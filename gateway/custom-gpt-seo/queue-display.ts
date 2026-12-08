@@ -12,9 +12,11 @@ export function buildQueueDisplay(job: Pick<GptSeoJob, "original" | "checkpoints
     return null;
   }
   const stages = ["analysis", "research", "keywords", "submission"] as const;
+  const configuredProductType = readLabel(["crawlerConfiguredProductType"], 80);
   return {
     sourceTitle: readLabel(["title", "sourceTitle"], 500),
     sourceHandle: readLabel(["handle"], 250),
     checkpointStages: stages.filter(stage => Object.hasOwn(job.checkpoints, stage)),
+    ...(configuredProductType ? { configuredProductType } : {}),
   };
 }

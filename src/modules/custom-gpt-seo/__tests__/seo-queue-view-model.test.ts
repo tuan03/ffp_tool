@@ -107,6 +107,9 @@ test("queue explains collection blockers with the store's candidate titles and s
   assert.match(summary ?? "", /Florals.*Botanical/);
   assert.match(getJobIssueSummary({ ...job, error: "CLASSIFICATION_RULES_NOT_MET" }) ?? "", /điều kiện/i);
   assert.match(getJobIssueSummary({ ...job, error: "CLASSIFICATION_UNRESOLVED" }) ?? "", /collection/i);
+  const mismatch = getJobIssueSummary({ ...job, error: "CLASSIFICATION_RULES_NOT_MET", original: { crawlerConfiguredProductType: "Blanket" },
+    classificationCollectionTitles: ["Bedding Sets"], classificationCollectionRules: ["Bedding Sets — Yêu cầu loại “Bedding”."] });
+  assert.match(mismatch ?? "", /Blanket.*Bedding Sets.*Yêu cầu loại “Bedding”/);
 });
 
 test("falls back to readable values when the server introduces a new provider or status", () => {

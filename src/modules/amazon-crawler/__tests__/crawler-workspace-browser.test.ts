@@ -151,3 +151,46 @@ test("crawler workspace preserves drafts, isolates maintenance, and opens access
     await browser.close();
   }
 });
+
+test("Jeminise preserves the sold format when collections run automatically", { skip: !uiUrl, timeout: 30000 }, async () => {
+  assert.ok(uiUrl);
+  assert.ok(["127.0.0.1", "localhost"].includes(new URL(uiUrl).hostname));
+  const browser = await chromium.launch({ headless: true, channel: process.env.FFP_CRAWLER_UI_BROWSER_CHANNEL || undefined });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.route("**/api/shopify", (route) => {
+      const body: unknown = route.request().postDataJSON();
+      const isStores = typeof body === "object" && body !== null && "operation" in body && body.operation === "stores.list";
+      return route.fulfill({ json: { success: true, data: isStores ? { stores: [
+        { storeId: "capozen", shopDomain: "capozen.example.myshopify.com" },
+        { storeId: "jeminise", shopDomain: "jeminise.example.myshopify.com" },
+      ] } : { collections: [] } } });
+    });
+    await page.goto(`${uiUrl}/amazon-crawler`, { waitUntil: "domcontentloaded" });
+    await page.getByRole("navigation", { name: "Khu vực crawler" }).waitFor();
+    assert.ok(await page.getByText(/^mock$/i).isVisible(), "Use an isolated mock crawler");
+    const crawl = page.locator("#crawler-panel-crawl");
+    await crawl.getByLabel("Store nhận sản phẩm", { exact: true }).selectOption("jeminise");
+    await crawl.getByLabel("Vendor Shopify", { exact: true }).fill("Test Brand");
+    await crawl.getByLabel("Profile cào", { exact: true }).selectOption("jeminise");
+    await crawl.getByLabel("Profile xử lý ảnh", { exact: true }).selectOption("default");
+    await crawl.getByRole("checkbox", { name: /Thay variants bằng preset Jeminise/ }).check();
+    await crawl.getByRole("button", { name: "Lưu cấu hình store", exact: true }).click();
+    const collectionMode = crawl.getByLabel("Chế độ phân loại", { exact: true });
+    const productType = crawl.getByLabel("Loại sản phẩm cho lô", { exact: true });
+    assert.equal(await collectionMode.inputValue(), "automatic");
+    assert.equal(await productType.inputValue(), "");
+    await productType.selectOption("Bedding");
+    await collectionMode.selectOption("manual");
+    await collectionMode.selectOption("automatic");
+    assert.equal(await productType.inputValue(), "Bedding");
+    await crawl.getByLabel("Amazon URLs hoặc ASIN, mỗi dòng một giá trị").fill("B0MOCK1003");
+    await crawl.getByRole("button", { name: /^Bắt đầu cào/ }).click();
+    await page.waitForFunction(() => {
+      const job = JSON.parse(localStorage.getItem("ffp_amazon_crawler_session_v1") ?? "null")?.output?.settings;
+      return job?.productType === "Bedding" && job?.classificationMode === "automatic" && job?.collectionIds?.length === 0;
+    });
+  } finally {
+    await browser.close();
+  }
+});

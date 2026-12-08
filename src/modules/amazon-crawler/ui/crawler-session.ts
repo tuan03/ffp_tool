@@ -20,9 +20,11 @@ import { resolveCrawlerSeoHandoffSummary, resolveInlineCrawlerHandoff } from "./
 import { notifyUser } from "../../../shared/utils";
 
 export type ResultTab = "overview" | "source" | "final" | "customize" | "json";
+export type JeminiseProductType = "" | "Bedding" | "Blanket";
 
 export interface AmazonCrawlerSessionState {
   urlText: string;
+  jeminiseProductType: JeminiseProductType;
   settings: AmazonCrawlerSettings;
   isAdvancedOpen: boolean;
   isRunning: boolean;
@@ -41,6 +43,7 @@ export interface AmazonCrawlerSessionState {
 interface PersistedCrawlerSession {
   pricingDraftVersion?: 1;
   urlText: string;
+  jeminiseProductType?: JeminiseProductType;
   settings: AmazonCrawlerSettings;
   isAdvancedOpen: boolean;
   output: AmazonCrawlerOutput | null;
@@ -62,6 +65,7 @@ function useCurrentAmazonZip(settings: AmazonCrawlerSettings): AmazonCrawlerSett
 
 const DEFAULT_SESSION_STATE: AmazonCrawlerSessionState = {
   urlText: "",
+  jeminiseProductType: "",
   settings: DEFAULT_AMAZON_CRAWLER_SETTINGS,
   isAdvancedOpen: false,
   isRunning: false,
@@ -118,6 +122,8 @@ function readPersistedSession(): AmazonCrawlerSessionState {
     return {
       ...DEFAULT_SESSION_STATE,
       urlText: typeof parsed.urlText === "string" ? parsed.urlText : "",
+      jeminiseProductType: parsed.jeminiseProductType === "Bedding" || parsed.jeminiseProductType === "Blanket"
+        ? parsed.jeminiseProductType : "",
       settings,
       isAdvancedOpen: typeof parsed.isAdvancedOpen === "boolean" ? parsed.isAdvancedOpen : false,
       output,
@@ -141,6 +147,7 @@ function persistSession(state: AmazonCrawlerSessionState): void {
   const dataToSave: PersistedCrawlerSession = {
     pricingDraftVersion: 1,
     urlText: state.urlText,
+    jeminiseProductType: state.jeminiseProductType,
     settings: state.settings,
     isAdvancedOpen: state.isAdvancedOpen,
     output: state.output,
@@ -543,6 +550,7 @@ export function resetCrawlerSettings(): void {
   sessionState = {
     ...sessionState,
     settings: { ...DEFAULT_AMAZON_CRAWLER_SETTINGS },
+    jeminiseProductType: "",
   };
   persistSession(sessionState);
   notifyListeners();

@@ -227,7 +227,11 @@ export function getJobIssueSummary(job: GptSeoJob): string | null {
     const explanation = describeCliReason(job.error);
     if (explanation !== job.error) {
       const titles = job.classificationCollectionTitles?.map(title => `“${title}”`).join(", ");
-      return titles ? `${explanation} Collection liên quan gồm ${titles}.` : explanation;
+      const original = job.original && typeof job.original === "object" && "crawlerConfiguredProductType" in job.original
+        ? job.original.crawlerConfiguredProductType : undefined;
+      const productType = job.queueDisplay?.configuredProductType ?? (typeof original === "string" ? original.slice(0, 80) : undefined);
+      return [explanation, productType && `Loại sản phẩm đang gửi là “${productType}”.`,
+        titles && `Collection liên quan gồm ${titles}.`, ...job.classificationCollectionRules ?? []].filter(Boolean).join(" ");
     }
   }
   const issue = job.error?.toLowerCase() ?? "";

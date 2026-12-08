@@ -276,6 +276,25 @@ test("a physical-product fallback cannot introduce the missing seasonal tag of a
     { imageIds: ["plain"] }), /CLASSIFICATION_EVIDENCE_REQUIRED/);
 });
 
+test("a fixed bedding preset can enter both a type-based and a theme-based smart collection", () => {
+  const bedding = { id: "bedding", title: "Bedding Sets", description: "Bedding sets",
+    assignment: { mode: "conditions" as const, match: "any" as const, productTypes: ["Bedding"], tags: [], hasOtherConditions: false } };
+  const sports = { id: "sports", title: "Sports & Athletics", description: "Sports designs",
+    assignment: { mode: "tags" as const, tags: ["Sports"] } };
+  const evidence = { imageIds: ["front"], visualTheme: "Pickleball paddles on a duvet cover" };
+  const result = requireProductClassification({ status: "ready", reason: "The photo shows a duvet cover set with pickleball artwork.",
+    searchIntents: testSearchIntents("pickleball bedding", ["front"]),
+    seoTagProfile: { product: "Bedding", theme: "Pickleball", audience: "", occasion: "", isPersonalized: false },
+    collections: [
+      { collectionId: bedding.id, evidence: { ...evidence, matchBasis: "physical_product", collectionTheme: "Bedding sets" } },
+      { collectionId: sports.id, evidence: { ...evidence, matchBasis: "visual_theme", collectionTheme: "Sports artwork" } },
+    ],
+  }, { collections: [bedding, sports], productTypes: ["Bedding", "Blanket"] }, { imageIds: ["front"], fixedProductType: "Bedding" });
+  assert.equal(result.productType, "Bedding");
+  assert.deepEqual(result.collections?.map(collection => collection.collectionId), [bedding.id, sports.id]);
+  assert.ok(buildClassificationSyncFields({ classification: result, collectionIds: [], tags: [] }).tags.includes("Sports"));
+});
+
 test("automatic classification requires image evidence and comparison, not just an available ID", () => {
   const twoCollections = { ...catalog, collections: [...catalog.collections, { id: "other", title: "Seasonal", description: "Seasonal theme" }] };
   const candidate = { status: "ready", collectionId: catalog.collections[0].id, productType: "Handbag", reason: "Visible cat",

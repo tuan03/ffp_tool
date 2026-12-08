@@ -46,7 +46,7 @@ const submission = z.object({
   }).strict().optional().describe("Required when context supplies customizerAudit. Cite firstImageId as the sole visual evidence and choose static or custom. Current and source JSON are used to validate or repair the customizer after the visual verdict. A repair blocker retains the custom verdict."),
   sizeOptions: sizeOptionProposalSchema.optional().describe("Required only when job context supplies sizeOptions. Return every supplied group/choice ID with cleaned or unchanged labels. These are display-only edits; never use option metadata as SEO or collection evidence. Preserve actual sizes, units, codes and choices."),
   classification: z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
-    collections: classificationCollectionsSchema.optional().describe("Select every applicable collection independently. Cite image evidence for each. Use a general collection only when no thematic collection fits."),
+    collections: classificationCollectionsSchema.optional().describe("Select applicable collections independently and cite image evidence for each. A core collection with a verified product-type match can coexist with thematic collections."),
     productType: z.string().min(1).max(255).optional(), taxonomyCategoryId: z.string().min(1).max(255),
     categoryMetafields: categoryMetafieldProposalSchema.describe("Required: first read job_get_category_metafields for the selected category. Return every field with set/keep/missing, evidence and reason. Use exact store choice IDs; preserve existing data when uncertain. No deletion or invented material/care claims."),
     reason: z.string().min(1).max(1000),
@@ -114,7 +114,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CLASSIFICATION_SEO_TAGS_INVALID: "Supply 9-50 distinct searchIntents covering the supported buyer intents, with a concise natural English tag, intent, valid imageIds and a specific evidence reason. Remove technical prefixes, long phrases and unsupported personalization. Keep seoTagProfile consistent with audit; preserve draft and resubmit.",
       CLASSIFICATION_PERSONALIZATION_CONFLICT: "Set seoTagProfile.isPersonalized true only with verified_custom, and false with verified_static or error. Reassess the main image: one plausible buyer-specific name, initials, date or number can be sufficient evidence when its placement fits personalization.",
       CLASSIFICATION_CATALOG_UNAVAILABLE: "Keep all SEO work. Retry reading context later; do not invent a collection or claim completion. If unavailable after bounded retries, report this blocker for operator recovery.",
-      CLASSIFICATION_UNRESOLVED: "Compare this variant's images with all relevant catalog entries. Submit every independently grounded eligible theme, or a clearly applicable general collection for the physical product when no eligible theme exists. Report unresolved or ambiguous choices with their collectionIds.",
+      CLASSIFICATION_UNRESOLVED: "Compare this variant's images with the catalog and its membership rules. A core collection whose type rule matches the sold product can coexist with an eligible theme. Submit each verified match. Report unresolved or ambiguous choices with their collectionIds.",
       CLASSIFICATION_RULES_UNSUPPORTED: "Refresh the store catalog. If membership still cannot be verified for an appropriate collection, report this code with its collectionId. Preserve the draft and the independently identified product type.",
       CLASSIFICATION_RULES_NOT_MET: "Check the catalog's any/all rules against the true outgoing product type and grounded tags. Use another collection only when the image supports it. Otherwise report this code with the collectionId.",
       CLASSIFICATION_CANDIDATES_REQUIRED: "Report two or three distinct catalog collectionIds for an ambiguous choice. Include the affected collectionId when its membership rules are not met.",
@@ -179,12 +179,12 @@ export function createWorkerMcpServer(repository: SeoWorkerRepository, workflow:
   }, input => safe(async () => {
     const collectionIds = [...new Set(input.collectionIds)];
     if (!input.retryable && ((input.code === "CLASSIFICATION_AMBIGUOUS" && collectionIds.length < 2)
-      || (input.code === "CLASSIFICATION_RULES_NOT_MET" && !collectionIds.length))) {
+      || (["CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED"].includes(input.code) && !collectionIds.length))) {
       throw new SeoWorkerError("CLASSIFICATION_CANDIDATES_REQUIRED");
     }
-    const titles = input.code.startsWith("CLASSIFICATION_") && !input.retryable && collectionIds.length
-      ? await workflow.classificationCollectionTitles(token, collectionIds) : [];
-    return repository.release(token, input.lease, input, titles);
+    const collections = input.code.startsWith("CLASSIFICATION_") && !input.retryable && collectionIds.length
+      ? await workflow.classificationCollectionDetails(token, collectionIds) : undefined;
+    return repository.release(token, input.lease, input, collections);
   }));
   registerPerformanceTools(server, "", "", performance, () => repository.identify(token));
   server.registerTool("worker_select_store", {

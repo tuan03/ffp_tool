@@ -1586,6 +1586,32 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(t_bedding_v), 47)
         self.assertEqual(td_id, BEDDING_PRESET_ID)
 
+    def test_jeminise_bedding_set_beats_generic_blanket_in_marketplace_title(self) -> None:
+        title = "Custom Pickleball Art Bedding Set, Pickleball Team Bed Set Blanket Bedspread"
+        variants, preset = build_jeminise_preset_variants("pickleball", title=title)
+        self.assertEqual(preset, BEDDING_PRESET_ID)
+        self.assertEqual(len(variants), 47)
+
+    def test_jeminise_respects_explicit_type_and_flags_conflicting_automatic_evidence(self) -> None:
+        title = "Duvet Cover Set or Fleece Throw Blanket with Custom Artwork"
+        self.assertEqual(build_jeminise_preset_variants("conflict", title=title), ([], None))
+        variants, preset = build_jeminise_preset_variants("override", product_type="Blanket", title=title)
+        self.assertEqual(preset, BLANKET_PRESET_ID)
+        self.assertEqual(len(variants), 8)
+        self.assertEqual(build_jeminise_preset_variants("generic", title="Personalized Holiday Gift Blanket"), ([], None))
+
+    def test_jeminise_preserves_source_when_sold_formats_conflict(self) -> None:
+        family = cache_family()
+        family["sourceTitle"] = "Custom Duvet Cover Set or Sherpa Throw Blanket"
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="jeminise", apply_jeminise_preset=True),
+                                    browser_pool=FakeBrowser(PRODUCT_HTML))
+            product, = crawler._products_from_family(family)
+        self.assertIsNone(product["preset"])
+        self.assertEqual(product["variants"], [])
+        self.assertEqual(product["sourceVariants"][0]["asin"], "B012345678")
+        self.assertIn("Chọn Bedding hoặc Blanket", product["syncBlockers"][0])
+
     def test_versioned_cache_invalidates_incomplete_matrix(self) -> None:
         family = cache_family()
         family["variantMatrix"]["complete"] = False

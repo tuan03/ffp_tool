@@ -147,6 +147,7 @@ export interface GptSeoJob extends GptSeoEnqueue {
     readonly sourceTitle: string | null;
     readonly sourceHandle: string | null;
     readonly checkpointStages: readonly GptStage[];
+    readonly configuredProductType?: string;
   };
   readonly id: string;
   /** Persisted operational columns retained for queue/query compatibility. */
@@ -167,6 +168,7 @@ export interface GptSeoJob extends GptSeoEnqueue {
   readonly error?: string;
   /** Titles resolved from this store's catalog when a worker reports a classification blocker. */
   readonly classificationCollectionTitles?: readonly string[];
+  readonly classificationCollectionRules?: readonly string[];
   readonly finalizeAttempts?: number;
   readonly nextAttemptAt?: number;
   readonly finalizerToken?: string;

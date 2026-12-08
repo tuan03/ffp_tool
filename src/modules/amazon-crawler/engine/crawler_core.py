@@ -2399,14 +2399,22 @@ class AmazonCrawler:
                     "surcharge": None,
                     "metadata": {"priceInference": deepcopy(variant.get("priceInference"))},
                 })
+            sync_blockers: list[str] = []
             if self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset:
+                source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
+                                if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
+                                for value in values]
                 final_variants, preset = build_jeminise_preset_variants(
                     group_key,
                     product_type=self.settings.product_type,
-                    title=title,
+                    title=family["sourceTitle"],
                     categories=categories,
+                    source_types=source_types,
                 )
-                customization = remove_option_choosers(customization)
+                if preset:
+                    customization = remove_option_choosers(customization)
+                else:
+                    sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
             else:
                 final_variants = expand_paid_variants(
                     base_variants,
@@ -2474,6 +2482,7 @@ class AmazonCrawler:
                     if key != "diagnostics" or variant.get("diagnostics") is not None
                 } for variant in source_variants],
                 "variants": final_variants, "variantMatrix": matrix, "customization": customization,
+                **({"syncBlockers": sync_blockers} if sync_blockers else {}),
                 "customizationAuditSource": customization_audit_source,
                 # The product owns its representative's form. Child forms retain each size's price evidence.
                 **({"customizationByAsin": size_forms} if size_forms is not None else {}),

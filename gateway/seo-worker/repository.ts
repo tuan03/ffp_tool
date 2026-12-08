@@ -537,13 +537,18 @@ export class SeoWorkerRepository {
     });
   }
 
-  private async projectStatus(sql: WorkerSql, jobId: string, status: string, collectionTitles: readonly string[] = []): Promise<void> {
-    const update = { status, updatedAt: this.now(), ...(collectionTitles.length ? { classificationCollectionTitles: collectionTitles } : {}) };
-    await sql.query(`UPDATE gpt_jobs SET status=$2,payload=((payload::jsonb - 'classificationCollectionTitles') || $3::jsonb)::text WHERE id=$1`,
+  private async projectStatus(sql: WorkerSql, jobId: string, status: string,
+    collections?: { readonly titles: readonly string[]; readonly rules: readonly string[] }): Promise<void> {
+    const update = { status, updatedAt: this.now(),
+      ...(collections?.titles.length ? { classificationCollectionTitles: collections.titles } : {}),
+      ...(collections?.rules.length ? { classificationCollectionRules: collections.rules } : {}) };
+    await sql.query(`UPDATE gpt_jobs SET status=$2,
+      payload=((payload::jsonb - 'classificationCollectionTitles' - 'classificationCollectionRules') || $3::jsonb)::text WHERE id=$1`,
       [jobId, status, JSON.stringify(update)]);
   }
 
-  private async endLease(sql: WorkerSql, row: Record<string, unknown>, code: string, retryable: boolean, collectionTitles: readonly string[] = []): Promise<void> {
+  private async endLease(sql: WorkerSql, row: Record<string, unknown>, code: string, retryable: boolean,
+    collections?: { readonly titles: readonly string[]; readonly rules: readonly string[] }): Promise<void> {
     if (await this.settleReview(sql, row)) return;
     // The finalizer has committed a draft. Only the delivery outbox may retry now;
     // generating another draft here would duplicate work after a delivery timeout.
@@ -555,7 +560,7 @@ export class SeoWorkerRepository {
     await sql.query(`UPDATE seo_worker_jobs SET state=$2,lease_id=NULL,expires_at=NULL,last_error_code=$3,
       retry_at=$4,updated_at=$5,pipeline_active=($2!='CANCELLED') WHERE job_id=$1`,
     [row.job_id, state, code, state === "RETRY_WAIT" ? this.now() + getRetryDelay(Number(row.attempt_count), this.jitter()) : null, this.now()]);
-    await this.projectStatus(sql, String(row.job_id), state === "CANCELLED" ? "CANCELLED" : state === "BLOCKED" ? "WAITING_INPUT" : "FAILED", collectionTitles);
+    await this.projectStatus(sql, String(row.job_id), state === "CANCELLED" ? "CANCELLED" : state === "BLOCKED" ? "WAITING_INPUT" : "FAILED", collections);
     // A reclaimed attempt must never share a finalizer or keyword/submission checkpoint.
     await sql.query(`UPDATE gpt_jobs SET batch_id=NULL,payload=(payload::jsonb - 'finalizerToken' - 'finalizerUntil' - 'nextAttemptAt'
       || jsonb_build_object('checkpoints',COALESCE(payload::jsonb->'checkpoints','{}'::jsonb)-'submission'-'keywords'))::text WHERE id=$1`, [row.job_id]);
@@ -601,7 +606,7 @@ export class SeoWorkerRepository {
   }
 
   async release(token: string, lease: WorkerLease, input: { code: string; retryable: boolean; requestId: string; collectionIds?: readonly string[] },
-    collectionTitles: readonly string[] = []): Promise<{ released: true }> {
+    collections?: { readonly titles: readonly string[]; readonly rules: readonly string[] }): Promise<{ released: true }> {
     if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(input.code)) throw new SeoWorkerError("INVALID_ERROR_CODE");
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
@@ -609,7 +614,7 @@ export class SeoWorkerRepository {
       return this.idempotent(sql, `${principal.tokenId}:release`, input.requestId, { lease, code: input.code, retryable: input.retryable,
         ...(input.collectionIds?.length ? { collectionIds: input.collectionIds } : {}) }, async () => {
         const row = await this.assertLease(sql, principal, lease);
-        await this.endLease(sql, row, input.code, input.retryable, collectionTitles);
+        await this.endLease(sql, row, input.code, input.retryable, collections);
         return { released: true as const };
       });
     });
@@ -633,7 +638,7 @@ export class SeoWorkerRepository {
         expires_at=NULL,last_progress_at=NULL,retry_at=NULL,last_error_code=NULL,updated_at=$3
         WHERE store_id=$1 AND job_id=$2`, [storeId, jobId, this.now()]);
       await sql.query(`UPDATE gpt_jobs SET status='PENDING',batch_id=NULL,payload=(
-        payload::jsonb - 'error' - 'result' - 'finalizerToken' - 'finalizerUntil' - 'nextAttemptAt' - 'classificationCollectionTitles'
+        payload::jsonb - 'error' - 'result' - 'finalizerToken' - 'finalizerUntil' - 'nextAttemptAt' - 'classificationCollectionTitles' - 'classificationCollectionRules'
         || jsonb_build_object(
           'status','PENDING',
           'updatedAt',$3::bigint,

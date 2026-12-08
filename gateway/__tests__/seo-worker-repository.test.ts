@@ -427,10 +427,12 @@ test("operator retry returns a blocked worker job to READY without weakening sta
       result: { output: { title: "invalid" } },
     })]);
     await f.repository.release(worker.token, claimed.lease, {
-      code: "VALIDATION_NEEDS_OPERATOR_REVIEW",
+      code: "CLASSIFICATION_RULES_NOT_MET",
       retryable: false,
       requestId: "block-job",
-    });
+    }, { titles: ["Bedding Sets"], rules: ["Bedding Sets — Yêu cầu loại “Bedding”."] });
+    const blocked = (await f.pg.query<{ payload: string }>("SELECT payload FROM gpt_jobs WHERE id=$1", [jobId])).rows[0];
+    assert.deepEqual(JSON.parse(blocked.payload).classificationCollectionRules, ["Bedding Sets — Yêu cầu loại “Bedding”."]);
     // Reproduce the production drift: the legacy projection says pending while
     // the durable worker row remains blocked.
     await f.pg.query("UPDATE gpt_jobs SET status='PENDING',payload=(payload::jsonb || '{\"status\":\"PENDING\"}'::jsonb)::text WHERE id=$1", [jobId]);
@@ -454,6 +456,7 @@ test("operator retry returns a blocked worker job to READY without weakening sta
     assert.equal(checkpoints.submission, undefined);
     assert.equal(payload.error, undefined);
     assert.equal(payload.result, undefined);
+    assert.equal(payload.classificationCollectionRules, undefined);
     assert.deepEqual(await f.repository.retryTerminalJob("store-a", jobId), { handled: true, retried: false });
   } finally { await f.pg.close(); }
 });
