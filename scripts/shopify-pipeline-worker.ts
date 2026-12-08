@@ -724,8 +724,7 @@ async function processClaim(
     }
     if (!claim.externalSeo) {
       const evidenceBlockers = isEtsyClaim ? etsyCrawlEvidenceBlockers(claim.product)
-        : claim.settings.profileSlug === "jeminise" && claim.settings.applyJeminisePreset === true
-          && !claim.product.variants?.length && Array.isArray(claim.product.syncBlockers)
+        : !claim.product.variants?.length && Array.isArray(claim.product.syncBlockers)
           ? claim.product.syncBlockers.filter((reason): reason is string => typeof reason === "string" && !!reason.trim()) : [];
       if (evidenceBlockers.length > 0) {
         await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/attention-review`, {

@@ -10,6 +10,11 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
+from .design_choices import (
+    choice_dependencies, component_type as _component_type, identifier as _identifier, label as _label,
+    option_cost as _additional_cost, priced_selections, project_design_choices,
+)
+
 OPTION_CHOOSER = "OptionChooserComponent"
 SCHEMA_VERSION = 1
 
@@ -56,18 +61,6 @@ def money(value: Any, default: Decimal = Decimal("0")) -> dict[str, Any]:
     return {"raw": raw or f"${amount:.2f}", "amount": float(amount), "currency": currency}
 
 
-def _component_type(component: dict[str, Any]) -> str:
-    return str(component.get("type") or component.get("componentType") or component.get("__typename") or "UnknownComponent")
-
-
-def _identifier(value: dict[str, Any], fallback: str = "") -> str:
-    return str(value.get("identifier") or value.get("id") or value.get("componentId") or fallback)
-
-
-def _label(value: dict[str, Any], fallback: str) -> str:
-    return str(value.get("label") or value.get("name") or value.get("displayName") or value.get("title") or fallback).strip()
-
-
 def _image(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
@@ -87,13 +80,6 @@ def _default_option_id(component: dict[str, Any]) -> str:
         if isinstance(option, dict) and any(option.get(key) for key in ("selected", "isSelected", "default", "isDefault")):
             return _identifier(option)
     return ""
-
-
-def _additional_cost(option: dict[str, Any]) -> Any:
-    for key in ("additionalCost", "cost", "priceDelta", "price", "additionalPrice"):
-        if key in option:
-            return option[key]
-    return 0
 
 
 def _is_true_flag(value: Any) -> bool:
@@ -217,7 +203,7 @@ def customization_form_signature(raw: Any) -> str | None:
 def scoped_seller_components(raw: Any) -> Any:
     """Keep the seller's control definitions, separate from the offer and checkout/session payload."""
     config = _find_config_root(raw)
-    return deepcopy(config["sellerConfigComponents"]) if config else None
+    return deepcopy(project_design_choices(config["sellerConfigComponents"], _is_unavailable)[0]) if config else None
 
 
 def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]:
@@ -225,6 +211,7 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
         return None, ["Customization payload is missing or malformed."]
     config = _find_config_root(raw)
     traversal_root: Any = config.get("sellerConfigComponents") if config is not None else raw
+    traversal_root, design_selection = project_design_choices(traversal_root, _is_unavailable)
     source_config = config or (raw if isinstance(raw, dict) else {})
     preview = source_config.get("preview") if isinstance(source_config.get("preview"), dict) else {}
     preview_size = int(preview.get("previewSize") or 400)
@@ -299,7 +286,8 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
                 if default_option_id not in available_option_ids:
                     default_option_id = str(options[0].get("id") or "") if required and options else ""
                 control = {"id": component_id, "type": component_type, "label": label, "required": required, "defaultOptionId": default_option_id, "instructions": str(value.get("instructions") or ""), "options": options, "displayHint": "choice-grid" if options and all(option.get("thumbnailImage") or option.get("overlayImage") for option in options) else "select"}
-                if any(float(option["price"]["amount"]) > 0 for option in options):
+                if (any(float(option["price"]["amount"]) > 0 for option in options)
+                        or design_selection and component_id in design_selection["choiceGroupIds"]):
                     if not required and not any(float(option["price"]["amount"]) == 0 for option in options):
                         options.insert(0, {"id": f"{component_id}__none", "label": "None", "price": money(0), "isAvailable": True, "overlayImage": None, "thumbnailImage": None})
                     paid_groups.append(control)
@@ -350,6 +338,21 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
         "pricing": {"currencyCode": "USD", "mode": "product_variants", "paidOptionGroups": paid_summary},
         "fingerprint": hashlib.sha256(encoded).hexdigest()[:16],
     }
+    if design_selection:
+        normalized["pricing"]["designSelection"] = design_selection
+        # A free choice that controls a paid branch also identifies the purchasable SKU.
+        free = {group["id"]: group for group in option_groups}
+        for group in paid_summary:
+            for rule in choice_dependencies(normalized, group["id"]):
+                controller = free.pop(rule["matcher"].get("componentIdentifier"), None)
+                if controller is not None:
+                    if not controller["required"] and not controller["defaultOptionId"]:
+                        controller["options"].insert(0, {"id": f"{controller['id']}__none", "label": "None", "price": money(0)})
+                    paid_summary.append(controller)
+        migrated = {g["id"] for g in option_groups} - free.keys()
+        if migrated:
+            normalized["optionGroups"] = list(free.values())
+            normalized["controlOrder"] = [entry for entry in control_order if entry["id"] not in migrated]
     return normalized, warnings
 
 
@@ -577,7 +580,17 @@ def expand_paid_variants(
     warnings: list[str] | None = None,
     *,
     customization_by_asin: dict[str, dict[str, Any] | None] | None = None,
+    sync_blockers: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    forms = ([customization] if customization_by_asin is None else list(customization_by_asin.values()))
+    if any((form or {}).get("pricing", {}).get("designSelection") for form in forms):
+        try:
+            return _expand_design_variants(base_variants, customization, customization_by_asin, max_variants)
+        except ValueError as error:
+            if sync_blockers is None:
+                raise
+            sync_blockers.append(str(error))
+            return []
     if not base_variants or (customization_by_asin is None and not _paid_groups(customization)):
         return deepcopy(base_variants)
 
@@ -615,20 +628,7 @@ def expand_paid_variants(
         return deepcopy(base_variants)
 
     # A personalization control may have the same label as an Amazon dimension (e.g. both are "Size").
-    source_names = {name.casefold() for base in base_variants for name in base.get("options", {})}
-    labels = dict.fromkeys(str(group["label"]) for groups in applicable_per_base for group in groups)
-    used_names = source_names | {label.casefold() for label in labels}
-    option_names = {}
-    for label in labels:
-        name = label
-        if label.casefold() in source_names:
-            name = f"{label} (Customize)"
-            sequence = 2
-            while name.casefold() in used_names:
-                name = f"{label} (Customize {sequence})"
-                sequence += 1
-            used_names.add(name.casefold())
-        option_names[label] = name
+    option_names = _variant_option_names(base_variants, applicable_per_base)
 
     # 3. Generate expanded variants per base variant
     expanded: list[dict[str, Any]] = []
@@ -647,31 +647,81 @@ def expand_paid_variants(
                 if warnings is not None:
                     warnings.append(f"Variants capped at safety limit of {max_variants}.")
                 break
-            selected = list(selected_tuple)
-            surcharge = sum((Decimal(str(option["price"]["amount"])) for option in selected), Decimal("0"))
-            suffix_source = "|".join(f"{group.get('id')}:{option.get('id')}" for group, option in zip(applicable_groups, selected))
-            suffix = hashlib.sha1(suffix_source.encode("utf-8")).hexdigest()[:10].upper()
-            options = deepcopy(base.get("options", {}))
-            paid_options = []
-            for group, option in zip(applicable_groups, selected):
-                options[option_names[str(group["label"])]] = str(option["label"])
-                paid_options.append({
-                    "groupId": str(group.get("id") or ""),
-                    "groupLabel": str(group.get("label") or "Option"),
-                    "optionId": str(option.get("id") or ""),
-                    "label": str(option.get("label") or "Option"),
-                    "price": deepcopy(option.get("price")),
-                })
-            expanded.append({
-                **deepcopy(base),
-                "id": f"{base['id']}-{suffix}",
-                "sku": f"{base['sku']}-{suffix}",
-                "options": options,
-                "price": _add_money(base.get("price"), surcharge),
-                "surcharge": money(surcharge),
-                "metadata": {**deepcopy(base.get("metadata", {})), "customization": True, "paidOptions": paid_options},
-            })
+            expanded.append(_priced_variant(base, list(zip(applicable_groups, selected_tuple)), option_names, Decimal(0)))
 
+    return expanded
+
+
+def _variant_option_names(bases: list[dict], groups_per_base: list[list[dict]]) -> dict[str, str]:
+    source_names = {name.casefold() for base in bases for name in base.get("options", {})}
+    labels = dict.fromkeys(str(group["label"]) for groups in groups_per_base for group in groups)
+    used_names = source_names | {label.casefold() for label in labels}
+    names = {}
+    for label in labels:
+        name = label
+        if label.casefold() in source_names:
+            name = f"{label} (Customize)"
+            sequence = 2
+            while name.casefold() in used_names:
+                name = f"{label} (Customize {sequence})"
+                sequence += 1
+            used_names.add(name.casefold())
+        names[label] = name
+    return names
+
+
+def _priced_variant(base: dict, path: list[tuple[dict, dict]], names: dict[str, str], fixed: Decimal) -> dict:
+    surcharge = sum((Decimal(str(option["price"]["amount"])) for _, option in path), fixed)
+    variant = deepcopy(base)
+    if path:
+        signature = "|".join(f"{group['id']}:{option['id']}" for group, option in path)
+        suffix = hashlib.sha1(signature.encode("utf-8")).hexdigest()[:10].upper()
+        variant.update(id=f"{base['id']}-{suffix}", sku=f"{base['sku']}-{suffix}")
+    variant.setdefault("options", {}).update({names[group["label"]]: option["label"] for group, option in path})
+    variant["price"] = _add_money(base.get("price"), surcharge)
+    variant["surcharge"] = money(surcharge)
+    variant["metadata"] = {**variant.get("metadata", {}), "customization": True, "paidOptions": [
+        {"groupId": group["id"], "groupLabel": group["label"], "optionId": option["id"],
+         "label": option["label"], "price": deepcopy(option["price"])} for group, option in path]}
+    return variant
+
+
+def _expand_design_variants(bases: list[dict], customization: dict | None, by_asin: dict | None, limit: int) -> list[dict]:
+    forms = [customization if by_asin is None else by_asin[base["sourceAsin"]] for base in bases]
+    names = _variant_option_names(bases, [_paid_groups(form) for form in forms])
+    expanded = []
+    for base, form in zip(bases, forms):
+        selection = (form or {}).get("pricing", {}).get("designSelection")
+        if not selection:
+            # Other sizes of the same product can have a regular form or no customization.
+            notes: list[str] = []
+            expanded.extend(expand_paid_variants([base], form, limit, notes))
+            if notes:
+                raise ValueError(notes[0])
+        else:
+            if selection.get("blockers"):
+                raise ValueError(f"{base['sourceAsin']}: {' '.join(selection['blockers'])}")
+            inference = (base.get("metadata") or {}).get("priceInference") or {}
+            if not base.get("price") or base["price"].get("currency", "USD") != "USD" or inference.get("isInferred"):
+                raise ValueError(f"{base['sourceAsin']}: chưa xác minh được giá gốc USD của mẫu có thiết kế.")
+            fixed = sum((Decimal(str(choice["amount"])) for choice in selection["fixedChoices"]), Decimal(0))
+            for path in priced_selections(form):
+                if len({group["label"].casefold() for group, _ in path}) != len(path):
+                    raise ValueError(f"{base['sourceAsin']}: hai mục tính phí cùng hiển thị và trùng tên.")
+                expanded.append(_priced_variant(base, path, names, fixed))
+                if len(expanded) > limit:
+                    break
+        if len(expanded) > limit:
+            raise ValueError(f"Mẫu có thiết kế vượt giới hạn {limit} tổ hợp biến thể. Cần kiểm tra trước khi đồng bộ.")
+    axes = list(dict.fromkeys(name for variant in expanded for name in variant["options"]))
+    combinations = set()
+    for variant in expanded:
+        for axis in axes:
+            variant["options"].setdefault(axis, "Not applicable")
+        values = tuple(variant["options"][axis].casefold() for axis in axes)
+        if values in combinations:
+            raise ValueError("Hai biến thể của mẫu có thiết kế trùng tổ hợp lựa chọn trên Shopify.")
+        combinations.add(values)
     return expanded
 
 

@@ -108,6 +108,8 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
             if (await read())["delivered"]:
                 return "delivered"
 
+    if work.get("resetConversation"):
+        thread.unlink(missing_ok=True)
     status = await read()
     followup = False
     local_stalls = 0
@@ -121,6 +123,7 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         if status.get("blocker") or status.get("status") == "NEEDS_CHANGES" and status.get("repairCount", 0) >= 2:
             return "PRODUCT_FAILED"
         if not status.get("canContinue", True) or local_stalls >= 2:
+            thread.unlink(missing_ok=True)
             return "CLI_NO_PROGRESS"
         prompt = prompt_for(work["jobId"], not thread.exists())
         if followup:

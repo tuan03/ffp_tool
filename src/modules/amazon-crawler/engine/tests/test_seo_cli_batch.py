@@ -336,7 +336,11 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual(s.activity(batch)["reason"], "CLI_NO_PROGRESS")
         s.action("store-a", batch, "resume")
         work = s.claim("machine")
+        self.assertTrue(work.get("resetConversation"))
         self.assertTrue(observed("keywords"))
+        s.disconnected("machine")
+        work = s.claim("machine")
+        self.assertFalse(work.get("resetConversation"))
 
     def test_selected_jobs_are_scoped_ordered_and_retried_individually(self):
         from engine.distributed.seo_cli_routes import SelectedJob

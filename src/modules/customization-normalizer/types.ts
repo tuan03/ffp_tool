@@ -66,6 +66,12 @@ export interface CustomizationPricing {
   readonly currencyCode?: string;
   readonly mode?: string;
   paidOptionGroups?: CustomizationOptionGroup[];
+  readonly designSelection?: {
+    readonly version: number;
+    readonly fixedChoices: readonly { readonly componentId: string; readonly optionId: string; readonly amount: number }[];
+    readonly choiceGroupIds: readonly string[];
+    readonly blockers?: readonly string[];
+  };
   readonly amounts?: readonly number[];
 }
 

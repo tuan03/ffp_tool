@@ -85,7 +85,11 @@ def clean_customization_size_options(
         if not is_size_name(name):
             continue
         candidate_name = clean_size_label(name)
-        if candidate_name.casefold() in names or (candidate_name.casefold() in original_group_names and candidate_name.casefold() != name.casefold()):
+        # Design branches can legitimately reuse an unchanged label. Expansion checks simultaneously
+        # active groups by ID and disambiguates collisions with outer Amazon dimensions.
+        unchanged_design_axis = pricing.get("designSelection") and candidate_name == name
+        if not unchanged_design_axis and (candidate_name.casefold() in names or (
+                candidate_name.casefold() in original_group_names and candidate_name.casefold() != name.casefold())):
             warnings.append(f"Size label name collision in Customize group '{name}'; original name was retained.")
         else:
             group["label"] = candidate_name

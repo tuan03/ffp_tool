@@ -85,6 +85,27 @@ test("customizer audit removes false-positive JSON and verifies a static design"
   assert.equal(validated?.normalizedCustomization, null);
 });
 
+test("a verified Amazon designed offer keeps the purchased form when the main image looks static", () => {
+  const target = job();
+  const form = { ...source, pricing: { designSelection: { version: 1,
+    fixedChoices: [{ componentId: "style", optionId: "full", amount: 19.99 }], choiceGroupIds: [] } } };
+  const designedJob = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: form,
+  } } };
+  const context = getCustomizerAuditContext(designedJob);
+  assert.ok(context);
+  assert.match(context.instructions, /designed offer/i);
+  const validated = validateCustomizerAuditSubmission(designedJob, {
+    version: 2, sourceHash: context.sourceHash, outcome: "static", action: "remove_customizer",
+    confidence: 0.95, hasVisibleCustomizationEvidence: false, reason: "The main image shows the finished design.",
+    imageEvidence: [{ imageId: "first", observation: "The lettering is printed on the rug." }],
+    sourceEvidence: ["The main image is a finished example."],
+  });
+  assert.deepEqual(validated?.normalizedCustomization, form);
+  assert.equal(validated?.action, "keep_current");
+  assert.equal(applyCustomizerAudit({ customization: form }, validated).customizerAuditStatus, "verified_custom");
+});
+
 test("customizer audit verifies static artwork when crawler correctly returned no JSON", () => {
   const target = job();
   const noCustomizerJob = {

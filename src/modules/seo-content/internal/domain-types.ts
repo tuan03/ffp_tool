@@ -126,6 +126,8 @@ export interface SeoPipelineContext {
   readonly effectiveNiche?: string;
   readonly storeProfile: SeoStoreProfile;
   readonly productUnderstanding?: ProductUnderstanding;
+  /** Server-verified personalization support (e.g. verified_custom customizer audit or Etsy personalization). */
+  readonly verifiedPersonalization?: boolean;
   readonly shoppingContext?: ShoppingContext;
   readonly searchResearch?: SearchResearchResult;
   readonly conflictResult?: ConflictResult;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { validateExternalSeoAnalysis, finalizeExternalSeo, bindExternalSeoProduct } from "../external-seo";
 import { FileSeoConflictCorpus } from "../internal/conflict-control/file-seo-conflict-corpus";
-import { PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
+import { JEMINISE_BEDDING_PROFILE, PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -267,4 +267,141 @@ test("Amazon keyword ownership follows the Shopify identity without losing exist
     assert.equal((await corpus.findConflicts({ keyword: "cotton rug", owner: { storeId: "test", productId: "42" } })).length, 0);
     assert.equal((await corpus.findConflicts({ keyword: "cotton rug", owner: { storeId: "test", productId: "99" } })).length, 1);
   } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test("external SEO permits personalization claims only when server-verified custom", async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "external-seo-custom-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const corpus = new FileSeoConflictCorpus({ filePath: path.join(directory, "corpus.json") });
+  const blanketInput = {
+    niche: JEMINISE_BEDDING_PROFILE.niche,
+    storeProfile: JEMINISE_BEDDING_PROFILE,
+    images: [{ id: "front", url: "https://example.com/blanket.jpg" }],
+  };
+  const amazonExecution = {
+    ...execution,
+    storeId: "jeminise-real",
+    source: "amazon" as const,
+    productId: "amazon:B0DSC7G4FF:color:g5",
+    sourceIdentity: "amazon:B0DSC7G4FF:color:g5",
+  };
+  const analysis = {
+    physicalProductIdentity: "Throw Blanket",
+    visualEntities: "Vintage blue and white wildflowers with sage green botanical leaves and a cream nameplate banner.",
+    sceneContext: "Living room sofa lifestyle scene.",
+    confidence: 0.98,
+    reviewRequired: false,
+    typography: {
+      visibleTexts: ["MIMI", "LIAM"],
+      customizationSampleTexts: ["MIMI", "LIAM"],
+      styleSummary: "Classic brown serif lettering centered on a cream rectangular banner.",
+    },
+    shoppingContext: {
+      targetAudience: ["Grandmothers"],
+      suitableOccasions: ["Family Keepsake"],
+      useCases: ["Living room decor"],
+      buyerIntentKeywords: ["personalized blue wildflower blanket"],
+    },
+    evidence: [{ imageId: "front", observation: "Cream wildflower throw blanket with an editable nameplate banner." }],
+  };
+  const keywords = { keywords: ["personalized blue wildflower blanket"], reason: "Grounded in visible floral artwork and verified customizer." };
+  const draft = {
+    productTitle: "Personalized Blue Wildflower Throw Blanket - Custom Name Art",
+    intro: "Vintage blue wildflowers and sage green leaves frame a personalized custom name banner on a warm cream background.",
+    bullets: [
+      { label: "Botanical Artwork", text: "Detailed blue and white wildflowers pair with soft sage foliage." },
+      { label: "Personalized Accent", text: "A centered banner highlights custom name lettering in warm brown serif style." },
+    ],
+    closing: "Celebrate botanical artistry and a personalized family touch in one serene visual piece.",
+    productSeoTitle: "Personalized Blue Wildflower Blanket - Custom Name Floral",
+    productSeoDescription: "Discover a personalized blue wildflower throw blanket featuring vintage botanical artwork and a custom name banner.",
+    aeo_quick_summary: "This personalized throw blanket showcases vintage blue and white wildflowers paired with sage green leaves on a cream ground. A centered rectangular banner highlights custom name lettering in warm brown serif typography, creating an expressive botanical accent piece with harmonious colors and clear visual detail.",
+    aeo_faq: [
+      { question: "Can this throw blanket be personalized with a custom name?", answer: "Yes, the centered nameplate banner supports a custom name replacing the preview sample text." },
+      { question: "What artwork appears on the design?", answer: "Vintage blue and white wildflowers with sage green botanical leaves are arranged across a cream background." },
+      { question: "What color palette stands out?", answer: "Soft cream tones contrast with vibrant cobalt blue blooms, sage greenery, and warm brown serif lettering." },
+    ],
+  };
+  const alts = { front: "Cream throw blanket with blue wildflowers, sage leaves, and a custom name banner" };
+
+  // Without verified_custom (e.g. verified_static, error, or omitted), claim-guard must still reject personalization claims.
+  for (const customizerAudit of [
+    undefined,
+    { auditStatus: "verified_static", outcome: "static", action: "remove_customizer" },
+    { auditStatus: "error", outcome: "error", action: "mark_error" },
+  ]) {
+    await assert.rejects(
+      finalizeExternalSeo(
+        blanketInput,
+        analysis,
+        keywords,
+        { draft, alts, ...(customizerAudit ? { customizerAudit } : {}) },
+        { execution: amazonExecution, corpus },
+      ),
+      /Unsupported personalization claim/i,
+    );
+  }
+
+  // Ambiguous identity (reviewRequired: true) must still block personalization claims.
+  await assert.rejects(
+    finalizeExternalSeo(
+      blanketInput,
+      { ...analysis, reviewRequired: true },
+      keywords,
+      { draft, alts, customizerAudit: { auditStatus: "verified_custom", outcome: "valid", action: "keep_current" } },
+      { execution: amazonExecution, corpus },
+    ),
+    /Unsupported personalization claim/i,
+  );
+
+  // Server-verified customizerAudit allows grounded personalization claims while still excluding literal sample names.
+  await assert.rejects(
+    finalizeExternalSeo(
+      blanketInput,
+      analysis,
+      keywords,
+      {
+        draft: { ...draft, intro: "A personalized banner reading MIMI framed by blue wildflowers." },
+        alts,
+        customizerAudit: { auditStatus: "verified_custom", outcome: "valid", action: "keep_current" },
+      },
+      { execution: amazonExecution, corpus },
+    ),
+    /quotes literal artwork text/i,
+  );
+
+  const verifiedAmazon = await finalizeExternalSeo(
+    blanketInput,
+    analysis,
+    keywords,
+    { draft, alts, customizerAudit: { auditStatus: "verified_custom", outcome: "valid", action: "keep_current" } },
+    { execution: amazonExecution, corpus },
+  );
+  assert.match(verifiedAmazon.output.productTitle, /Personalized/i);
+
+  // Etsy verified_custom in originalSnapshot also permits personalization claims, whereas verified_static rejects them.
+  const etsyBase = {
+    ...amazonExecution,
+    source: "etsy" as const,
+    productId: "etsy:listing-1",
+    sourceIdentity: "etsy:listing-1",
+  };
+  await assert.rejects(
+    finalizeExternalSeo(
+      blanketInput,
+      analysis,
+      { keywords: ["etsy blue wildflower blanket"], reason: "Distinct Etsy keyword." },
+      { draft, alts },
+      { execution: { ...etsyBase, originalSnapshot: { sourceProductId: "123456", customizerAuditStatus: "verified_static" } }, corpus },
+    ),
+    /Unsupported personalization claim/i,
+  );
+  const verifiedEtsy = await finalizeExternalSeo(
+    blanketInput,
+    analysis,
+    { keywords: ["etsy custom floral blanket"], reason: "Distinct Etsy keyword." },
+    { draft, alts },
+    { execution: { ...etsyBase, originalSnapshot: { sourceProductId: "123456", customizerAuditStatus: "verified_custom" } }, corpus },
+  );
+  assert.match(verifiedEtsy.output.productTitle, /Personalized/i);
 });

@@ -1,3 +1,4 @@
+import { extractEtsySeoContext } from "./etsy-adapter";
 import { createInitialContext, evolveContext, finalizePipelineOutput } from "./internal/pipeline-context";
 import { executeB5ContentGeneration } from "./internal/stages/b5-content-generation";
 import { createB4ConflictControlStage } from "./internal/stages/b4-conflict-control";
@@ -56,6 +57,24 @@ function strings(value: unknown, field: string): readonly string[] {
 }
 function wordCount(value: string): number {
   return value.trim().split(/\s+/).filter(Boolean).length;
+}
+function hasVerifiedSubmissionPersonalization(
+  submission: Record<string, unknown>,
+  execution: SeoExecutionEnvelope,
+): boolean {
+  const customizerAudit = submission.customizerAudit;
+  if (
+    customizerAudit
+    && typeof customizerAudit === "object"
+    && !Array.isArray(customizerAudit)
+    && (customizerAudit as Record<string, unknown>).auditStatus === "verified_custom"
+  ) {
+    return true;
+  }
+  if (execution.source === "etsy") {
+    return extractEtsySeoContext(execution.originalSnapshot)?.personalization.auditStatus === "verified_custom";
+  }
+  return false;
 }
 function validateExternalAeo(draft: ReturnType<typeof validateDraft>): void {
   if (!draft.aeo_quick_summary) throw new Error("Missing or empty 'aeo_quick_summary' in external SEO draft");
@@ -223,8 +242,10 @@ export async function finalizeExternalSeo(input: SeoContentInput, analysisPayloa
     const safeId = id.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || `image-${index + 1}`;
     return { sourceUrl: image.url, alt, webp: { filename: `${safeId}.webp`, url: image.url } };
   });
+  const verifiedPersonalization = hasVerifiedSubmissionPersonalization(raw, options.execution);
   let context = evolveContext(createInitialContext(input), {
     productUnderstanding: analysis.understanding,
+    verifiedPersonalization,
     shoppingContext: analysis.shopping,
     conflictResult: check.autoSeoDecision ?? { approvedKeywords: keywords, discardedKeywords: [], conflictReasons: {}, corpusRevision: check.revision },
   });

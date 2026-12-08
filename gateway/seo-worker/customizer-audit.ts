@@ -52,6 +52,16 @@ function cloneCustomization(value: unknown): ProductCustomization | null {
   return JSON.parse(JSON.stringify(value)) as ProductCustomization;
 }
 
+function hasPurchasedDesignForm(form: ProductCustomization | null): boolean {
+  const selection = form?.pricing?.designSelection;
+  return selection?.version === 1 && !selection.blockers?.length
+    && ((Array.isArray(selection.fixedChoices) && selection.fixedChoices.some(choice =>
+      choice?.componentId && choice.optionId && Number.isFinite(choice.amount) && choice.amount >= 0))
+      || (Array.isArray(selection.choiceGroupIds) && selection.choiceGroupIds.some(id =>
+        form?.pricing?.paidOptionGroups?.some(group => group.id === id && group.options?.length))))
+    && Boolean(form?.textInputs?.length || form?.imageInputs?.length || form?.optionGroups?.length);
+}
+
 function snapshot(job: GptSeoJob): CustomizerAuditSnapshot | undefined {
   const original = job.execution.originalSnapshot;
   if (job.execution.source !== "amazon" || !isRecord(original)
@@ -105,7 +115,9 @@ export function getCustomizerAuditContext(job: GptSeoJob): {
         "Product-specific source, pricing, surfaces, assets, URLs and IDs are preserved from current/source or omitted; never invented.",
       ],
     },
-    instructions: `${MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS} Use firstImageId as the sole imageEvidence entry. For static submit static + remove_customizer. For custom, check current and source JSON for a matching control. Keep a fitting current graph, restore an exact fitting source, or rebuild with complete schemaVersion 1 renderer JSON. Preserve authoritative product, source, pricing, assets, surfaces and IDs. Repair all control references and omit invented data. Empty fontGroups or placements alone are not an error. If required authoritative data are unavailable, retain the custom verdict (hasVisibleCustomizationEvidence: true) and report the configuration issue with error + mark_error. The server validates and applies the exact target.`,
+    instructions: hasPurchasedDesignForm(audit.current)
+      ? "Amazon confirms a designed offer with editable controls. Preserve the purchased form and its pricing. Describe what is visible in firstImageId; the server retains the verified form even if the image shows only the finished artwork. Use verified_custom for the product classification."
+      : `${MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS} Use firstImageId as the sole imageEvidence entry. For static submit static + remove_customizer. For custom, check current and source JSON for a matching control. Keep a fitting current graph, restore an exact fitting source, or rebuild with complete schemaVersion 1 renderer JSON. Preserve authoritative product, source, pricing, assets, surfaces and IDs. Repair all control references and omit invented data. Empty fontGroups or placements alone are not an error. If required authoritative data are unavailable, retain the custom verdict (hasVisibleCustomizationEvidence: true) and report the configuration issue with error + mark_error. The server validates and applies the exact target.`,
   };
 }
 
@@ -302,21 +314,24 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     : action === "restore_source" ? audit.source
       : action === "rebuild_customizer" && targetCustomization ? targetCustomization
         : audit.current;
+  const keepPurchasedForm = hasPurchasedDesignForm(audit.current) && action !== "mark_error";
   return {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
-    outcome,
-    action,
+    outcome: keepPurchasedForm ? "valid" : outcome,
+    action: keepPurchasedForm ? "keep_current" : action,
     confidence: value.confidence,
-    reason: value.reason.trim(),
+    reason: keepPurchasedForm && action !== "keep_current"
+      ? `Amazon confirms the editable form for the offered design. Main image assessment: ${value.reason.trim()}`
+      : value.reason.trim(),
     hasVisibleCustomizationEvidence,
     imageEvidence: imageEvidence.map(entry => ({ imageId: String((entry as Record<string, unknown>).imageId),
       observation: String((entry as Record<string, unknown>).observation).trim() })),
     sourceEvidence,
-    verdict: hasVisibleCustomizationEvidence ? "custom" : "static",
-    ...(targetCustomization ? { targetCustomization } : {}),
-    auditStatus,
-    normalizedCustomization,
+    verdict: keepPurchasedForm || hasVisibleCustomizationEvidence ? "custom" : "static",
+    ...(targetCustomization && !keepPurchasedForm ? { targetCustomization } : {}),
+    auditStatus: keepPurchasedForm ? "verified_custom" : auditStatus,
+    normalizedCustomization: keepPurchasedForm ? audit.current : normalizedCustomization,
   };
 }
 

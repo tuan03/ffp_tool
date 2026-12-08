@@ -132,6 +132,25 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "", lambda _: {"delivered": False}, turn)
         turn.assert_awaited_once()
 
+    async def test_no_progress_and_resume_reset_clears_stuck_conversation_thread(self):
+        cli_process.remember(self.thread, "stuck-session")
+        result = await seo_cli_runner.run_product(
+            self.work, self.cwd, self.thread, "", lambda _: {"delivered": False, "canContinue": False}, AsyncMock())
+        self.assertEqual(result, "CLI_NO_PROGRESS")
+        self.assertFalse(self.thread.exists())
+
+        cli_process.remember(self.thread, "stale-session")
+        replies = iter([{"delivered": False, "status": "NEEDS_CHANGES", "repairCount": 1}, {"delivered": True}])
+        seen = []
+        async def turn(work, cwd, thread, url, prompt):
+            seen.append((thread.exists(), "1. Read context" in prompt or "Current job ID:" in prompt))
+            cli_process.remember(thread, "fresh-session")
+        result = await seo_cli_runner.run_product(
+            {**self.work, "resetConversation": True}, self.cwd, self.thread, "fixture", lambda _: next(replies), turn)
+        self.assertEqual(result, "delivered")
+        self.assertEqual(seen, [(False, True)])
+        self.assertEqual(self.thread.read_text("utf-8"), "fresh-session")
+
     async def test_waiting_for_review_never_starts_a_second_draft(self):
         replies = iter([{"delivered": False, "status": "VALIDATING"}, {"delivered": False, "status": "REVIEW_READY"}, {"delivered": True}])
         turn = AsyncMock()

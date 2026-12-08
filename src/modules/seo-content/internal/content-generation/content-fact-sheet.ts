@@ -62,11 +62,13 @@ export function buildContentFactSheet(
     trustedIdentityConfidence,
   );
 
-  const personalizationSupported = detectPersonalizationEvidence(
-    source,
-    productUnderstanding,
-    effectiveNiche,
-  );
+  const personalizationSupported =
+    (context.verifiedPersonalization === true && productUnderstanding?.reviewRequired !== true)
+    || detectPersonalizationEvidence(
+      source,
+      productUnderstanding,
+      effectiveNiche,
+    );
 
   const sanitizedNiche = sanitizeFactText(effectiveNiche);
   const sanitizedProductIdentity =

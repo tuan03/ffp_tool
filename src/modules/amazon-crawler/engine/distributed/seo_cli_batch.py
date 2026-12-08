@@ -47,7 +47,7 @@ def apply_outcome(batch, outcome, reason, db=None):
             db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id, SeoCliReservation.job_id == job))
         state["outcomes"] = [*state["outcomes"], {"jobId": job, "status": outcome, "reason": reason}]
         state["cursor"] += 1
-        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft"):
+        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -239,7 +239,10 @@ class SeoCli:
                 if batch.agent in self.fleet.machines:
                     self.fleet.choose(db, "seo", runner=batch.state["runner"], agent=batch.agent, expected=batch.state, exclude=batch.id)
                 batch.status = "queued"
+                reset_conversation = batch.state.get("reason") == "CLI_NO_PROGRESS"
                 state = {**batch.state, "pauseRequested": False, "reason": ""}
+                if reset_conversation:
+                    state["resetConversation"] = True
                 state.pop("turnProgress", None)
                 state.pop("deadline", None)
                 state.pop("secondsLeft", None)
@@ -434,11 +437,13 @@ class SeoCli:
         deadline = state.setdefault("deadline", int(time.time()) + state.pop("secondsLeft", 45 * 60))
         if deadline <= time.time():
             raise GatewayError("CHECK_DELIVERY" if job_status in AWAITING_DELIVERY else "CLI_TIMEOUT")
+        reset_conversation = bool(state.pop("resetConversation", False))
         state["reason"] = ""
         batch.state, batch.status = state, "running"
         return {"type": "seo_cli_assignment", "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
                 "productLabel": state["productLabel"], "processed": state["cursor"], "total": len(state["jobIds"]),
                 "awaitDelivery": job_status in AWAITING_DELIVERY, "secondsLeft": max(1, int(deadline - time.time())),
+                **({"resetConversation": True} if reset_conversation else {}),
                 **{k: state[k] for k in ("runner", "model", "effort")}}
 
     @staticmethod
