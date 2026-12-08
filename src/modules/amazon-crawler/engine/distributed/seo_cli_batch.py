@@ -47,7 +47,7 @@ def apply_outcome(batch, outcome, reason, db=None):
             db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id, SeoCliReservation.job_id == job))
         state["outcomes"] = [*state["outcomes"], {"jobId": job, "status": outcome, "reason": reason}]
         state["cursor"] += 1
-        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation"):
+        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -246,6 +246,7 @@ class SeoCli:
                 state.pop("turnProgress", None)
                 state.pop("deadline", None)
                 state.pop("secondsLeft", None)
+                state.pop("lastToolError", None)
                 batch.state = state
             elif action == "stop" and batch.status in ("paused", "queued"):
                 if batch.state.get("run"):
@@ -477,6 +478,18 @@ class SeoCli:
             if not self.authorized(batch, ticket):
                 raise HTTPException(403)
             batch.state = {**batch.state, "blocker": code, "blockerCollectionIds": distinct_ids}
+
+    def record_tool_error(self, batch_id, ticket, tool, code, summary):
+        with self.sessions.begin() as db:
+            batch = db.get(Batch, batch_id, with_for_update=True)
+            if not self.authorized(batch, ticket):
+                return
+            batch.state = {**batch.state, "lastToolError": {
+                "tool": str(tool)[:80],
+                "code": str(code)[:80],
+                "summary": str(summary)[:300],
+                "at": int(time.time()),
+            }}
 
     def turn_progress(self, batch_id, ticket, status, completed_turn=None):
         with self.sessions.begin() as db:

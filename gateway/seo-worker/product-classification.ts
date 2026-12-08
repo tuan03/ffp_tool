@@ -212,7 +212,9 @@ export function requireProductClassification(value: unknown, catalog: Classifica
   }
   const validated = validateProductClassification({ ...parsed.data, searchIntents: intents.data,
     ...(options.fixedProductType ? { productType: options.fixedProductType } : {}) }, catalog);
-  if (validated.status !== "ready") throw new SeoWorkerError(validated.issueCode ?? "CLASSIFICATION_UNRESOLVED");
+  if (validated.status !== "ready") {
+    throw new SeoWorkerError(validated.issueCode ?? "CLASSIFICATION_UNRESOLVED", validated.reason ? [validated.reason] : undefined);
+  }
   return { ...validated, derivedSeoTags: deriveSeoTags(validated) };
 }
 

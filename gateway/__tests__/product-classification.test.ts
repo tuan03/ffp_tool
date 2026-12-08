@@ -293,6 +293,29 @@ test("a fixed bedding preset can enter both a type-based and a theme-based smart
   assert.equal(result.productType, "Bedding");
   assert.deepEqual(result.collections?.map(collection => collection.collectionId), [bedding.id, sports.id]);
   assert.ok(buildClassificationSyncFields({ classification: result, collectionIds: [], tags: [] }).tags.includes("Sports"));
+
+  // A tag-condition collection whose required tags are missing must name the failing collection in error.reasons.
+  const gifts = { id: "gifts", title: "Gifts for Kids & Athletes", description: "Gift ideas",
+    assignment: { mode: "conditions" as const, match: "any" as const, productTypes: [], tags: ["Gifts for Kids", "Gifts for Athletes"], hasOtherConditions: false } };
+  assert.throws(
+    () => requireProductClassification({
+      status: "ready",
+      reason: "Motocross bedding set.",
+      searchIntents: testSearchIntents("motocross bedding", ["front"]),
+      seoTagProfile: { product: "Bedding", theme: "Motocross", audience: "Kids", occasion: "", isPersonalized: false },
+      collections: [
+        { collectionId: bedding.id, evidence: { ...evidence, matchBasis: "physical_product", collectionTheme: "Bedding sets" } },
+        { collectionId: gifts.id, evidence: { ...evidence, matchBasis: "visual_theme", collectionTheme: "Gifts for kids and athletes" } },
+      ],
+    }, { collections: [bedding, sports, gifts], productTypes: ["Bedding"] }, { imageIds: ["front"], fixedProductType: "Bedding" }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.equal(error.message, "CLASSIFICATION_RULES_NOT_MET");
+      const reasons = (error as { reasons?: readonly string[] }).reasons ?? [];
+      assert.ok(reasons.some(reason => reason.includes("Gifts for Kids & Athletes")));
+      return true;
+    },
+  );
 });
 
 test("automatic classification requires image evidence and comparison, not just an available ID", () => {

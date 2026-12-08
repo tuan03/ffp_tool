@@ -342,6 +342,29 @@ class DurableBatchTests(unittest.TestCase):
         work = s.claim("machine")
         self.assertFalse(work.get("resetConversation"))
 
+    def test_mcp_error_extraction_and_recording_on_batch(self):
+        from engine.distributed.seo_cli_gateway import extract_mcp_error
+        from engine.distributed.seo_cli_models import SeoCliBatch
+        self.assertIsNone(extract_mcp_error({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "{}"}]}}))
+        self.assertEqual(
+            extract_mcp_error({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": "Invalid input"}}),
+            ("-32602", "Invalid input"),
+        )
+        self.assertEqual(
+            extract_mcp_error({"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [
+                {"type": "text", "text": '{"error":{"code":"CLASSIFICATION_RULES_NOT_MET","reasons":["Collection Gifts failed"]}}'}
+            ]}}),
+            ("CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed"),
+        )
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        s.record_tool_error(batch, work["ticket"], "job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed")
+        with s.sessions() as db:
+            saved = db.get(SeoCliBatch, batch).state.get("lastToolError")
+        self.assertEqual((saved["tool"], saved["code"], saved["summary"]),
+                         ("job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed"))
+
     def test_selected_jobs_are_scoped_ordered_and_retried_individually(self):
         from engine.distributed.seo_cli_routes import SelectedJob
         self.body.mode = "selected"

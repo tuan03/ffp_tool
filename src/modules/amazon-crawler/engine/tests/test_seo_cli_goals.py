@@ -134,12 +134,14 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_progress_and_resume_reset_clears_stuck_conversation_thread(self):
         cli_process.remember(self.thread, "stuck-session")
+        self.thread.with_name(self.thread.name + ".job").write_text(self.work["jobId"], "utf-8")
         result = await seo_cli_runner.run_product(
             self.work, self.cwd, self.thread, "", lambda _: {"delivered": False, "canContinue": False}, AsyncMock())
         self.assertEqual(result, "CLI_NO_PROGRESS")
         self.assertFalse(self.thread.exists())
 
         cli_process.remember(self.thread, "stale-session")
+        self.thread.with_name(self.thread.name + ".job").write_text(self.work["jobId"], "utf-8")
         replies = iter([{"delivered": False, "status": "NEEDS_CHANGES", "repairCount": 1}, {"delivered": True}])
         seen = []
         async def turn(work, cwd, thread, url, prompt):
@@ -149,7 +151,42 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             {**self.work, "resetConversation": True}, self.cwd, self.thread, "fixture", lambda _: next(replies), turn)
         self.assertEqual(result, "delivered")
         self.assertEqual(seen, [(False, True)])
-        self.assertEqual(self.thread.read_text("utf-8"), "fresh-session")
+        self.assertFalse(self.thread.exists())
+
+    async def test_each_new_product_starts_a_fresh_conversation_while_same_job_resumes(self):
+        # Product 1 pauses mid-job (e.g. CLI_QUOTA) after creating a conversation.
+        async def quota_turn(work, cwd, thread, url, prompt):
+            cli_process.remember(thread, "job-1-session")
+            raise CliError("CLI_QUOTA")
+        with self.assertRaisesRegex(CliError, "^CLI_QUOTA$"):
+            await seo_cli_runner.run_product(
+                {**self.work, "jobId": "job-1"}, self.cwd, self.thread, "fixture", lambda _: {"delivered": False}, quota_turn)
+        self.assertEqual(self.thread.read_text("utf-8"), "job-1-session")
+
+        # Resuming the same job keeps its conversation.
+        resumed_same = []
+        replies_same = iter([{"delivered": False, "status": "IN_PROGRESS"}, {"delivered": True}])
+        async def resume_turn(work, cwd, thread, url, prompt):
+            resumed_same.append(thread.read_text("utf-8") if thread.exists() else None)
+        result = await seo_cli_runner.run_product(
+            {**self.work, "jobId": "job-1"}, self.cwd, self.thread, "fixture", lambda _: next(replies_same), resume_turn)
+        self.assertEqual(result, "delivered")
+        self.assertEqual(resumed_same, ["job-1-session"])
+        self.assertFalse(self.thread.exists())
+
+        # Starting a different job clears any leftover conversation from a prior job.
+        cli_process.remember(self.thread, "leftover-job-1")
+        self.thread.with_name(self.thread.name + ".job").write_text("job-1", "utf-8")
+        seen_new = []
+        replies_new = iter([{"delivered": False, "status": "IN_PROGRESS"}, {"delivered": True}])
+        async def next_job_turn(work, cwd, thread, url, prompt):
+            seen_new.append((thread.exists(), "1. Read context" in prompt))
+            cli_process.remember(thread, "job-2-session")
+        result = await seo_cli_runner.run_product(
+            {**self.work, "jobId": "job-2"}, self.cwd, self.thread, "fixture", lambda _: next(replies_new), next_job_turn)
+        self.assertEqual(result, "delivered")
+        self.assertEqual(seen_new, [(False, True)])
+        self.assertFalse(self.thread.exists())
 
     async def test_waiting_for_review_never_starts_a_second_draft(self):
         replies = iter([{"delivered": False, "status": "VALIDATING"}, {"delivered": False, "status": "REVIEW_READY"}, {"delivered": True}])

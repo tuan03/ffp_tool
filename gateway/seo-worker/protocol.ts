@@ -8,7 +8,7 @@ export const WORKER_DEFAULTS = {
 } as const;
 
 export class SeoWorkerError extends Error {
-  constructor(readonly code: string, readonly reasons?: readonly ProductIdentityBlockReason[]) { super(code); this.name = "SeoWorkerError"; }
+  constructor(readonly code: string, readonly reasons?: readonly string[]) { super(code); this.name = "SeoWorkerError"; }
 }
 
 export class PreaureumWalletContentError extends SeoWorkerError {

@@ -98,6 +98,21 @@ async def codex_turn(work, directory, thread, url, prompt):
         await drain
 
 
+def _prepare_thread(thread, job_id, reset=False):
+    marker = thread.with_name(thread.name + ".job")
+    previous = marker.read_text("utf-8").strip() if marker.is_file() else ""
+    if reset or (previous and previous != job_id) or (thread.exists() and not previous):
+        thread.unlink(missing_ok=True)
+    tmp = marker.with_suffix(".tmp")
+    tmp.write_text(job_id, "utf-8")
+    tmp.replace(marker)
+
+
+def _clear_thread(thread):
+    thread.unlink(missing_ok=True)
+    thread.with_name(thread.name + ".job").unlink(missing_ok=True)
+
+
 async def run_product(work, directory, thread, url, read_progress, run_turn):
     async def read(completed=None):
         return await asyncio.to_thread(read_progress, completed)
@@ -108,22 +123,23 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
             if (await read())["delivered"]:
                 return "delivered"
 
-    if work.get("resetConversation"):
-        thread.unlink(missing_ok=True)
+    _prepare_thread(thread, work["jobId"], bool(work.get("resetConversation")))
     status = await read()
     followup = False
     local_stalls = 0
     while True:
         if status["delivered"]:
+            _clear_thread(thread)
             return "delivered"
         if status.get("status") in ("VALIDATING", "REVIEW_READY"):
             await asyncio.sleep(3)
             status = await read()
             continue
         if status.get("blocker") or status.get("status") == "NEEDS_CHANGES" and status.get("repairCount", 0) >= 2:
+            _clear_thread(thread)
             return "PRODUCT_FAILED"
         if not status.get("canContinue", True) or local_stalls >= 2:
-            thread.unlink(missing_ok=True)
+            _clear_thread(thread)
             return "CLI_NO_PROGRESS"
         prompt = prompt_for(work["jobId"], not thread.exists())
         if followup:
@@ -135,6 +151,7 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         try:
             done, _ = await asyncio.wait((turn, heartbeat), return_when=asyncio.FIRST_COMPLETED)
             if heartbeat in done:
+                _clear_thread(thread)
                 return await heartbeat
             try:
                 await turn

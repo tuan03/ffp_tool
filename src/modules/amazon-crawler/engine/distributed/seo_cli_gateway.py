@@ -109,3 +109,30 @@ def scoped_rpc(gateway, token, lease, message):
     else:
         response["error"] = {"code": -32601, "message": "Method unavailable for this assignment"}
     return response
+
+
+def extract_mcp_error(response):
+    """Return (code, summary) when an MCP JSON-RPC reply reports an error; otherwise None."""
+    if not isinstance(response, dict):
+        return None
+    if isinstance(response.get("error"), dict):
+        err = response["error"]
+        return str(err.get("code", "RPC_ERROR"))[:80], str(err.get("message", ""))[:300]
+    result = response.get("result")
+    if not isinstance(result, dict) or not result.get("isError"):
+        return None
+    text = ""
+    content = result.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        text = str(content[0].get("text") or "")
+    try:
+        parsed = json.loads(text)
+    except (ValueError, TypeError):
+        return "TOOL_ERROR", text[:300]
+    err = parsed.get("error") if isinstance(parsed, dict) else None
+    if not isinstance(err, dict):
+        return "TOOL_ERROR", text[:300]
+    code = str(err.get("code") or "TOOL_ERROR")[:80]
+    reasons = err.get("reasons") if isinstance(err.get("reasons"), list) else []
+    detail = "; ".join(str(r) for r in reasons if r) or str(err.get("hint") or text)
+    return code, detail[:300]

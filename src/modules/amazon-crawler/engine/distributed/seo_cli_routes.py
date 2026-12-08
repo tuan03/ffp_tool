@@ -1,12 +1,15 @@
 import asyncio
 import json
+import logging
 import os
 import uuid
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from .operator_authorization import OperatorCredentials
-from .seo_cli_gateway import GatewayError, scoped_rpc
+from .seo_cli_gateway import GatewayError, extract_mcp_error, scoped_rpc
+
+logger = logging.getLogger(__name__)
 
 
 class SelectedJob(BaseModel):
@@ -172,7 +175,19 @@ def install_seo_cli(app, service, notify, require_actor):
             except HTTPException as error:
                 if error.status_code != 422:
                     raise
+                logger.warning("[seo-cli mcp error] batch=%s job=%s tool=job_report_blocker code=INVALID_BLOCKER summary=%s",
+                               batch_id, lease["jobId"], str(error.detail)[:300])
+                await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
+                                        "job_report_blocker", "INVALID_BLOCKER", str(error.detail))
                 return {"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": [
                     {"type": "text", "text": f"{error.detail} Use catalog collectionIds from this store."}]}}
             return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "Blocker recorded."}]}}
-        return await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)
+        reply = await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)
+        mcp_error = extract_mcp_error(reply)
+        if mcp_error:
+            tool_name = params.get("name") or message.get("method") or "mcp"
+            logger.warning("[seo-cli mcp error] batch=%s job=%s tool=%s code=%s summary=%s",
+                           batch_id, lease["jobId"], tool_name, mcp_error[0], mcp_error[1])
+            await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
+                                    tool_name, mcp_error[0], mcp_error[1])
+        return reply
