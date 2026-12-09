@@ -11,6 +11,7 @@ const snapshot = z.object({
   batches: z.array(z.object({ agentName: z.string().optional(), runner: z.string().optional(), effort: z.string().nullish(), id: z.string(), status: z.string(), agent: z.string(), model: z.string(),
     current: z.string().nullable(), productLabel: z.string().optional(),
     lastToolError: z.object({ tool: z.string(), code: z.string(), summary: z.string(), at: z.number().optional() }).nullish(),
+    diagnostic: z.string().nullish(),
     reservedJobIds: z.array(z.string()), pausing: z.boolean(), autoResume: z.boolean().optional(), total: z.number(), reason: z.string(), outcomes: z.array(z.object({
       jobId: z.string(), status: z.string(), reason: z.string(), detail: z.string().optional() })) })),
 });

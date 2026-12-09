@@ -411,6 +411,26 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual(w3_retry["jobId"], "p3")
         self.assertTrue(w3_retry.get("resetConversation"))
 
+    def test_no_progress_without_mcp_tool_calls_pauses_immediately_and_preserves_diagnostic(self):
+        s = self.service
+        self.service.gateway.admin.side_effect = None
+        self.service.gateway.admin.return_value = {"jobIds": ["p1", "p2"]}
+        batch = s.start("store-a", self.body)
+        w1 = s.claim("machine")
+        self.assertEqual(w1["jobId"], "p1")
+        # No tools/call succeeded or failed -> machine-level failure must pause on p1 without failing p1
+        s.receive("machine", {**w1, "reason": "CLI_NO_PROGRESS", "diagnostic": "Model quota exhausted for gemini-4-hydrogen-medium"})
+        snap = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(snap["status"], "paused")
+        self.assertEqual(snap["reason"], "CLI_NO_PROGRESS")
+        self.assertEqual(snap["current"], "p1")
+        self.assertEqual(snap["outcomes"], [])
+        self.assertEqual(snap["diagnostic"], "Model quota exhausted for gemini-4-hydrogen-medium")
+        # Resume clears stale diagnostic
+        s.action("store-a", batch, "resume")
+        resumed = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(resumed["diagnostic"], "")
+
     def test_selected_jobs_are_scoped_ordered_and_retried_individually(self):
         from engine.distributed.seo_cli_routes import SelectedJob
         self.body.mode = "selected"

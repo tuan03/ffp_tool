@@ -1520,11 +1520,14 @@ class DistributedCrawlerAgent:
                 await asyncio.sleep(1)
 
     async def _run_seo_cli(self, work):
+        diagnostics = {}
         try:
             self._dashboard_update("cli_activity", {**work, "kind": "seo", "status": "running"})
-            reason = await perform_seo_cli(self._local_cli_work(work, "seo"), self.config)
+            reason = await perform_seo_cli({**self._local_cli_work(work, "seo"), "_diagnostics": diagnostics}, self.config)
         except CliError as error:
             reason = str(error)
+            if error.details.get("diagnostic"):
+                diagnostics["detail"] = str(error.details["diagnostic"])[:300]
             if error.details:
                 self._debug_event("seo_cli_mcp_startup_failed", batchId=work["id"], runner=work["runner"],
                                   reason=reason, mcp=error.details)
@@ -1532,8 +1535,10 @@ class DistributedCrawlerAgent:
             reason = "CLI_UNAVAILABLE"
         finally:
             self._seo_tasks.pop(work["runner"], None)
-        await self.outbound_queue.put({"type": "seo_cli_result", "id": work["id"],
-                                       "ticket": work["ticket"], "reason": reason})
+        payload = {"type": "seo_cli_result", "id": work["id"], "ticket": work["ticket"], "reason": reason}
+        if diagnostics.get("detail"):
+            payload["diagnostic"] = diagnostics["detail"]
+        await self.outbound_queue.put(payload)
 
     def _local_cli_work(self, work, kind):
         runner = work["runner"]

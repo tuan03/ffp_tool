@@ -184,12 +184,13 @@ def install_seo_cli(app, service, notify, require_actor):
             return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "Blocker recorded."}]}}
         reply = await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)
         mcp_error = extract_mcp_error(reply)
-        if mcp_error:
-            tool_name = params.get("name") or message.get("method") or "mcp"
-            logger.warning("[seo-cli mcp error] batch=%s job=%s tool=%s code=%s summary=%s",
-                           batch_id, lease["jobId"], tool_name, mcp_error[0], mcp_error[1])
-            await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
-                                    tool_name, mcp_error[0], mcp_error[1])
-        elif message.get("method") == "tools/call":
-            await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:])
+        if message.get("method") == "tools/call":
+            if mcp_error:
+                tool_name = params.get("name") or "mcp"
+                logger.warning("[seo-cli mcp error] batch=%s job=%s tool=%s code=%s summary=%s",
+                               batch_id, lease["jobId"], tool_name, mcp_error[0], mcp_error[1])
+                await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
+                                        tool_name, mcp_error[0], mcp_error[1])
+            else:
+                await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:])
         return reply

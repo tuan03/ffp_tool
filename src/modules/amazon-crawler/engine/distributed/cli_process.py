@@ -17,6 +17,34 @@ AUTH_FAILURE = re.compile(r"\b(?:unauthori[sz]ed|unauthenticated|auth_required|i
                           r"(?:please|must|need to) (?:log ?in|sign in)|not (?:logged|signed) in(?:to)?)\b")
 
 
+QUOTA_PHRASES = (
+    "quota",
+    "resource_exhausted",
+    "rate limit",
+    "usage limit",
+    "capacity",
+    "exhausted",
+    "too many requests",
+    "limit reached",
+    "hit your limit",
+    "reached your limit",
+    "out of credits",
+    "daily limit",
+    "hourly limit",
+    "overloaded",
+    "insufficient_quota",
+    "allowance",
+)
+SECRET_SCRUB = re.compile(r"(?:bearer\s+\S+|(?:token|api[_-]?key|secret|password)\s*[:=]\s*\S+)", re.I)
+
+
+def sanitize_diagnostic(message, limit=240):
+    text = message.decode("utf-8", "replace") if isinstance(message, bytes) else str(message or "")
+    text = SECRET_SCRUB.sub("[redacted]", text)
+    text = " ".join(text.split())
+    return text[:limit]
+
+
 def classify(message):
     value = (message.decode("utf-8", "replace") if isinstance(message, bytes) else str(message)).lower()
     statuses = {match[1] or match[2] for match in HTTP_STATUS.finditer(value)}
@@ -24,11 +52,29 @@ def classify(message):
         return "CLI_EDGE_BLOCKED"
     if "mcp" in value and (statuses & {"401", "403"} or "forbidden" in value or "unauthorized" in value):
         return "CLI_MCP_DENIED"
-    if "429" in statuses or any(word in value for word in ("quota", "resource_exhausted", "rate limit", "usage limit", "capacity")):
+    if "429" in statuses or any(word in value for word in QUOTA_PHRASES):
         return "CLI_QUOTA"
     if "401" in statuses or AUTH_FAILURE.search(value):
         return "CLI_AUTH"
     return "CLI_UNAVAILABLE"
+
+
+def _acp_error_detail(error):
+    if not isinstance(error, dict):
+        return sanitize_diagnostic(error)
+    parts = []
+    for key in ("code", "message"):
+        if error.get(key) not in (None, ""):
+            parts.append(str(error[key]))
+    data = error.get("data")
+    if isinstance(data, dict):
+        for key in ("statusCode", "httpStatusCode", "status", "message", "error", "details"):
+            val = data.get(key)
+            if isinstance(val, (str, int)) and str(val).strip():
+                parts.append(str(val).strip())
+    elif isinstance(data, str) and data.strip():
+        parts.append(data.strip())
+    return sanitize_diagnostic(" · ".join(parts))
 
 
 def _acp_error_reason(error):
@@ -120,6 +166,7 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
         cwd=directory, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         limit=16_000_000, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     stderr_reason = "CLI_UNAVAILABLE"
+    stderr_lines = []
     session_ready = False
     async def read_errors():
         nonlocal stderr_reason
@@ -131,6 +178,11 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
             if session_ready and code == "CLI_AUTH" and not (
                     HTTP_STATUS.search(line) or re.search(r"\b(?:fatal|unauthenticated|unauthorized|invalid_grant|invalid_token)\b", line, re.I)):
                 continue
+            cleaned = sanitize_diagnostic(line, 180)
+            if cleaned:
+                stderr_lines.append(cleaned)
+                if len(stderr_lines) > 4:
+                    stderr_lines.pop(0)
             if code != "CLI_UNAVAILABLE":
                 stderr_reason = code
     stderr = asyncio.create_task(read_errors())
@@ -165,7 +217,7 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
                     code = _acp_error_reason(msg["error"])
                     if code == "CLI_UNAVAILABLE" and method == "session/set_config_option":
                         code = "CLI_MODEL_UNAVAILABLE"
-                    raise CliError(code)
+                    raise CliError(code, diagnostic=_acp_error_detail(msg["error"]))
                 return msg.get("result", {})
             elif msg.get("method") == "session/update":
                 notification = msg.get("params", {})
@@ -178,9 +230,14 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
                 elif method == "session/prompt" and update.get("sessionUpdate") == "agent_message_chunk":
                     response_text.append(update.get("content", {}).get("text", ""))
         await stderr
+        reply_text = "".join(response_text)
+        diag = sanitize_diagnostic(stderr_lines[-1] if stderr_lines else reply_text)
         if method == "session/prompt" and work.get("_goal") and stderr_reason == "CLI_UNAVAILABLE":
-            raise CliError("CLI_TURN_INTERRUPTED")
-        raise CliError(stderr_reason)
+            reply_code = classify(reply_text)
+            if reply_code in ("CLI_QUOTA", "CLI_AUTH", "CLI_EDGE_BLOCKED", "CLI_MCP_DENIED"):
+                raise CliError(reply_code, diagnostic=sanitize_diagnostic(reply_text))
+            raise CliError("CLI_TURN_INTERRUPTED", diagnostic=diag)
+        raise CliError(stderr_reason, diagnostic=diag)
 
     try:
         capabilities = (await rpc("initialize", {"protocolVersion": 1, "clientCapabilities": {}})).get("agentCapabilities", {})
@@ -217,9 +274,20 @@ async def agy_turn(work, directory, thread, url, prompt, *, server_name="ffp_seo
         if image:
             blocks.append({"type": "image", "mimeType": "image/jpeg", "data": base64.b64encode(image).decode()})
         response = await rpc("session/prompt", {"sessionId": sid, "prompt": blocks})
-        if response.get("stopReason") != "end_turn":
-            raise CliError("CLI_TURN_INTERRUPTED" if work.get("_goal") else "CLI_UNAVAILABLE")
-        return "".join(response_text)
+        reply_text = "".join(response_text)
+        stop_reason = response.get("stopReason")
+        if stop_reason != "end_turn":
+            concrete = stderr_reason if stderr_reason != "CLI_UNAVAILABLE" else classify(reply_text)
+            detail_parts = [f"stopReason={stop_reason}"]
+            if stderr_lines:
+                detail_parts.append(stderr_lines[-1])
+            elif reply_text.strip():
+                detail_parts.append(reply_text.strip())
+            diag = sanitize_diagnostic(" · ".join(detail_parts))
+            if concrete in ("CLI_QUOTA", "CLI_AUTH", "CLI_EDGE_BLOCKED", "CLI_MCP_DENIED"):
+                raise CliError(concrete, diagnostic=diag)
+            raise CliError("CLI_TURN_INTERRUPTED" if work.get("_goal") else "CLI_UNAVAILABLE", diagnostic=diag)
+        return reply_text
     finally:
         await stop_process(proc)
         await stderr

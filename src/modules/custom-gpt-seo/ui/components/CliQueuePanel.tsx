@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 
 import { changeCliQueue, describeCliReason, getCliAssignments, readCliQueue, startCliQueue } from "../../cli-queue";
 import type { CliAssignment, CliQueueSnapshot } from "../../cli-queue";
-import { QUEUE_FIELD_CLASS_NAME as field, QUEUE_PRIMARY_BUTTON_CLASS_NAME as primary, QUEUE_SECONDARY_BUTTON_CLASS_NAME as secondary } from "../queue-styles";
 
 export interface CliTarget {
   id: string;
@@ -130,61 +129,186 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
   for (const batch of data?.batches ?? []) {
     if (batch.agent === machine?.id && !visible.some(b => b.agent === batch.agent && b.runner === batch.runner)) visible.push(batch);
   }
-  return <><section id="cli-queue" aria-label="Xử lý SEO bằng Windows Agent" className="space-y-3 rounded-lg border border-slate-200 p-4 dark:border-slate-700">
-    <h2 className="font-semibold">Xử lý SEO bằng Windows Agent</h2>
-    <div className="flex flex-wrap items-end gap-3">
-      <label>Máy xử lý<select className={field + " block"} value={machine?.id ?? ""} onChange={e => save([e.target.value])}>
-        {!machine && <option value="">{data ? "Chưa có máy CLI kết nối" : "Đang tải máy…"}</option>}
-        {data?.machines.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
-      {lanes.length > 1 && machine && <label>CLI xử lý<select className={field + " block"} value={lane?.runner} onChange={e => save([machine.id, e.target.value])}>
-        {lanes.map(p => <option key={p.runner} value={p.runner}>{p.runner.toUpperCase()}{p.busyStore ? " · " + p.busyStore : p.reason ? " · chưa sẵn sàng" : " · sẵn sàng"}</option>)}
-      </select></label>}
-      {machine && <>{profile?.model && <span className="py-2 text-sm">{lanes.length <= 1 && profile.runner.toUpperCase() + " · "}{profile.model}
-        {profile.effort && " · " + profile.effort}</span>}
-        <button type="button" className={secondary} disabled={busy || Boolean(machine.busyStore)} onClick={() => void action(machine.granted ? "/revoke" : "/enable", {agent: machine.id})}>
-          {machine.granted ? "Thu hồi quyền SEO" : "Bật SEO cho máy"}</button></>}
-      {mode && !selectionCount && <>
-        <label>Số sản phẩm muốn giao<input className={field + " block w-28"} type="number" inputMode="numeric" min="1" step="1"
-          value={quantity} onChange={event => setQuantity(event.target.value)} /></label>
-        <button type="button" className={primary} disabled={Boolean(blockedReason) || !assignable}
-          onClick={() => start(undefined, assignable)}>{mode === "attention" ? "Thử lại và giao" : "Giao"} {assignable || ""} sản phẩm</button>
-      </>}
-      {selectionCount > 0 && <button type="button" className={primary} disabled={Boolean(blockedReason) || selected.length !== selectionCount}
-        onClick={() => start(selected)}>Xử lý đã chọn ({selectionCount})</button>}
-      {mode && !selectionCount && <button type="button" className={secondary} disabled={Boolean(blockedReason) || !availability?.available}
-        onClick={() => start()}>{mode === "attention" ? "Thử lại và xử lý tất cả" : "Xử lý tất cả đang chờ"}</button>}
-      {selectionCount > 0 && <button type="button" onClick={onClearSelection} className="px-2 py-2 text-sm text-blue-700 underline dark:text-blue-300">Bỏ chọn</button>}
-    </div>
-    {mode && <p className="text-sm text-slate-600 dark:text-slate-300">{availability
-      ? <>{availability.total} {mode === "attention" ? "cần xử lý" : "chờ"} · {availability.assigned} đã giao · <strong>{availability.available} có thể giao</strong></>
-      : data?.availabilityError && loadedFilter === filterKey ? describeCliReason(data.availabilityError) : "Đang kiểm tra số sản phẩm có thể giao…"}</p>}
-    {receipt && <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-300">{receipt}</p>}
-    {selectionCount > selected.length && <p className="text-sm">Để chạy CLI, chỉ chọn các dòng dùng Codex MCP.</p>}
-    {blockedReason && <p role="status" className="text-sm text-slate-600 dark:text-slate-300">{blockedReason}</p>}
-    {!machine && data && <p className="text-sm">Mở Windows Agent 5.3.18 trở lên trên máy đã đăng nhập Codex hoặc AGY.</p>}
-    {!selectionCount && query.trim() && mode && <p className="text-sm">Lô sẽ lấy sản phẩm khớp “{query.trim()}” trên mọi trang của store.</p>}
-    {(error || loadError) && <p role="alert" className="text-sm text-red-700">{error || loadError}</p>}
-    {visible.map(batch => <div key={batch.id} className="flex flex-wrap items-center gap-3 border-t pt-3 text-sm">
-      <strong>{batch.pausing ? "Sẽ dừng sau sản phẩm này" : batch.autoResume ? "Chờ tự tiếp tục" : statuses[batch.status] ?? batch.status}</strong>
-      <span>{batch.agentName || data?.machines.find(m => m.id === batch.agent)?.name || batch.agent} · {batch.runner?.toUpperCase()} · {batch.model}{batch.effort && " · " + batch.effort}</span>
-      <span>{batch.total} đã giao · {batch.outcomes.filter(o => o.status === "delivered").length} hoàn tất
-        {" · "}{Number(batch.status === "running")} đang chạy · {Math.max(0, batch.reservedJobIds.length - Number(batch.status === "running"))} chờ đến lượt</span>
-      {batch.outcomes.some(o => o.status !== "delivered") && <span>{batch.outcomes.filter(o => o.status === "failed").length} cần xử lý · {batch.outcomes.filter(o => o.status === "skipped").length} bỏ qua</span>}
-      {batch.status === "stopped" && batch.outcomes.length < batch.total && <span>{batch.total - batch.outcomes.length} đã trả về hàng đợi</span>}
-      {batch.current && !["stopped","done"].includes(batch.status) && <span>Job {batch.current}{batch.productLabel && batch.productLabel !== batch.current ? ` (${batch.productLabel})` : ""}</span>}
-      {batch.reason && <span role="status">{describeCliReason(batch.reason)}</span>}
-      {batch.status === "paused" && batch.lastToolError && (
-        <span className="basis-full text-xs text-amber-700 dark:text-amber-300">
-          Lỗi MCP gần nhất: {batch.lastToolError.tool} · {batch.lastToolError.code}
-          {batch.lastToolError.summary ? ` — ${batch.lastToolError.summary}` : ""}
-        </span>
+  const activeBatches = visible.filter(b => !["done", "stopped"].includes(b.status));
+  const finishedBatches = visible.filter(b => ["done", "stopped"].includes(b.status));
+  const compactField = "h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 transition focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
+  const compactSecondary = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800";
+  const compactPrimary = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50";
+
+  function renderBatchRow(batch: CliQueueSnapshot["batches"][number]): React.JSX.Element {
+    const isRunning = batch.status === "running";
+    const isPaused = batch.status === "paused";
+    const delivered = batch.outcomes.filter(o => o.status === "delivered").length;
+    const failed = batch.outcomes.filter(o => o.status === "failed").length;
+    const skipped = batch.outcomes.filter(o => o.status === "skipped").length;
+    const waiting = Math.max(0, batch.reservedJobIds.length - Number(isRunning));
+    const machineLabel = batch.agentName || data?.machines.find(m => m.id === batch.agent)?.name || batch.agent;
+    const statusLabel = batch.pausing ? "Sẽ dừng" : batch.autoResume ? "Tự tiếp tục" : statuses[batch.status] ?? batch.status;
+    const statusClassName = isRunning
+      ? "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200"
+      : isPaused
+        ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+        : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+
+    return (
+      <div key={batch.id} className="space-y-1.5 rounded-md border border-slate-200/80 bg-white px-3 py-2 text-xs dark:border-slate-700/80 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-semibold ${statusClassName}`}>{statusLabel}</span>
+            <span className="font-medium text-slate-900 dark:text-slate-100">{machineLabel} · {batch.runner?.toUpperCase()}</span>
+            <span className="text-slate-500 dark:text-slate-400">{batch.model}{batch.effort ? ` · ${batch.effort}` : ""}</span>
+            <span className="tabular-nums text-slate-700 dark:text-slate-300">
+              {delivered}/{batch.total} xong · {Number(isRunning)} chạy · {waiting} chờ
+              {failed > 0 ? ` · ${failed} lỗi` : ""}
+              {skipped > 0 ? ` · ${skipped} bỏ qua` : ""}
+            </span>
+            {batch.status === "stopped" && batch.outcomes.length < batch.total && (
+              <span className="text-slate-500 dark:text-slate-400">· trả {batch.total - batch.outcomes.length} về hàng đợi</span>
+            )}
+            {batch.current && !["stopped", "done"].includes(batch.status) && (
+              <span className="max-w-52 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400" title={`Job ${batch.current}${batch.productLabel ? ` (${batch.productLabel})` : ""}`}>
+                {batch.productLabel || batch.current}
+              </span>
+            )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {["queued", "running", "paused"].includes(batch.status) && (
+              <button
+                type="button"
+                className="inline-flex h-7 items-center rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                disabled={busy || batch.pausing}
+                onClick={() => void action("/" + batch.id + (batch.status === "paused" && !batch.autoResume ? "/resume" : "/pause"), {})}
+              >
+                {batch.autoResume ? "Tạm dừng" : batch.status === "paused" ? "Tiếp tục" : "Dừng sau SP này"}
+              </button>
+            )}
+            {batch.status === "paused" && (
+              <button
+                type="button"
+                className="inline-flex h-7 items-center rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                disabled={busy}
+                onClick={() => void action("/" + batch.id + "/stop", {})}
+              >
+                Kết thúc lô
+              </button>
+            )}
+          </div>
+        </div>
+        {batch.reason && <p role="status" className="text-[11px] text-slate-600 dark:text-slate-400">{describeCliReason(batch.reason)}</p>}
+        {batch.status === "paused" && batch.diagnostic && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+            Chi tiết CLI: {batch.diagnostic}
+          </p>
+        )}
+        {batch.status === "paused" && batch.lastToolError && (
+          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+            Lỗi MCP gần nhất: {batch.lastToolError.tool} · {batch.lastToolError.code}
+            {batch.lastToolError.summary ? ` — ${batch.lastToolError.summary}` : ""}
+          </p>
+        )}
+        {batch.outcomes.some(o => o.status !== "delivered") && (
+          <details className="text-[11px] text-slate-600 dark:text-slate-400">
+            <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300">Chi tiết sản phẩm lỗi hoặc bỏ qua ({failed + skipped})</summary>
+            <div className="mt-1 space-y-0.5 pl-3">
+              {batch.outcomes.filter(o => o.status !== "delivered").map(o => (
+                <p key={o.jobId}>{o.jobId} · {describeCliReason(o.reason)}{o.detail ? ` (${o.detail})` : ""}</p>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+    );
+  }
+
+  return <>
+    <section id="cli-queue" aria-label="Xử lý SEO bằng Windows Agent" className="space-y-2 border-b border-slate-200 bg-slate-50/70 px-4 py-2.5 dark:border-slate-700 dark:bg-slate-800/40">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">Windows Agent</span>
+          <select aria-label="Máy xử lý" className={compactField} value={machine?.id ?? ""} onChange={e => save([e.target.value])}>
+            {!machine && <option value="">{data ? "Chưa có máy CLI" : "Đang tải máy…"}</option>}
+            {data?.machines.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}
+          </select>
+          {lanes.length > 1 && machine && (
+            <select aria-label="CLI xử lý" className={compactField} value={lane?.runner} onChange={e => save([machine.id, e.target.value])}>
+              {lanes.map(p => <option key={p.runner} value={p.runner}>{p.runner.toUpperCase()}{p.busyStore ? " · " + p.busyStore : p.reason ? " · chưa sẵn sàng" : " · sẵn sàng"}</option>)}
+            </select>
+          )}
+          {machine && profile?.model && (
+            <span className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+              {lanes.length <= 1 ? `${profile.runner.toUpperCase()} · ` : ""}{profile.model}{profile.effort ? ` · ${profile.effort}` : ""}
+            </span>
+          )}
+          {machine && (
+            <button type="button" className={compactSecondary} disabled={busy || Boolean(machine.busyStore)} onClick={() => void action(machine.granted ? "/revoke" : "/enable", { agent: machine.id })}>
+              {machine.granted ? "Thu hồi quyền" : "Bật SEO"}
+            </button>
+          )}
+          {mode && !selectionCount && (
+            <>
+              <input aria-label="Số sản phẩm muốn giao" className={`${compactField} w-20 tabular-nums`} type="number" inputMode="numeric" min="1" step="1" value={quantity} onChange={event => setQuantity(event.target.value)} />
+              <button type="button" className={compactPrimary} disabled={Boolean(blockedReason) || !assignable} onClick={() => start(undefined, assignable)}>
+                {mode === "attention" ? "Thử lại & giao" : "Giao"} {assignable || ""}
+              </button>
+              <button type="button" className={compactSecondary} disabled={Boolean(blockedReason) || !availability?.available} onClick={() => start()}>
+                {mode === "attention" ? "Thử lại tất cả" : "Giao tất cả"}
+              </button>
+            </>
+          )}
+          {selectionCount > 0 && (
+            <button type="button" className={compactPrimary} disabled={Boolean(blockedReason) || selected.length !== selectionCount} onClick={() => start(selected)}>
+              Xử lý đã chọn ({selectionCount})
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+          {mode && (
+            <span>
+              {availability
+                ? <><strong className="text-slate-900 dark:text-slate-100">{availability.available}</strong> có thể giao · {availability.assigned} đã giao</>
+                : data?.availabilityError && loadedFilter === filterKey ? describeCliReason(data.availabilityError) : "Đang kiểm tra…"}
+            </span>
+          )}
+          {selectionCount > 0 && (
+            <button type="button" onClick={onClearSelection} className="font-medium text-blue-700 underline dark:text-blue-300">Bỏ chọn</button>
+          )}
+        </div>
+      </div>
+
+      {(receipt || blockedReason || (selectionCount > selected.length) || (!machine && data) || (!selectionCount && query.trim() && mode) || error || loadError) && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {receipt && <span role="status" className="font-medium text-emerald-700 dark:text-emerald-300">{receipt}</span>}
+          {selectionCount > selected.length && <span className="text-slate-600 dark:text-slate-400">Để chạy CLI, chỉ chọn các dòng Chờ xử lý hoặc Cần xử lý dùng Codex MCP.</span>}
+          {blockedReason && <span role="status" className="text-slate-600 dark:text-slate-400">{blockedReason}</span>}
+          {!machine && data && <span className="text-slate-600 dark:text-slate-400">Mở Windows Agent 5.3.18+ trên máy đã đăng nhập Codex hoặc AGY.</span>}
+          {!selectionCount && query.trim() && mode && <span className="text-slate-600 dark:text-slate-400">Lô sẽ lấy sản phẩm khớp “{query.trim()}” trên mọi trang của store.</span>}
+          {(error || loadError) && <span role="alert" className="font-medium text-rose-700 dark:text-rose-300">{error || loadError}</span>}
+        </div>
       )}
-      {["queued", "running", "paused"].includes(batch.status) && <button type="button" className={secondary} disabled={busy || batch.pausing} onClick={() => void action("/" + batch.id + (batch.status === "paused" && !batch.autoResume ? "/resume" : "/pause"), {})}>
-        {batch.autoResume ? "Tạm dừng" : batch.status === "paused" ? "Tiếp tục" : "Dừng sau sản phẩm hiện tại"}</button>}
-      {batch.status === "paused" && <button type="button" className={secondary} disabled={busy} onClick={() => void action("/" + batch.id + "/stop", {})}>Kết thúc lô</button>}
-      {batch.outcomes.some(o => o.status !== "delivered") && <details className="basis-full"><summary>Chi tiết sản phẩm lỗi hoặc bỏ qua</summary>
-        {batch.outcomes.filter(o => o.status !== "delivered").map(o => <p key={o.jobId}>{o.jobId} · {describeCliReason(o.reason)}{o.detail ? ` (${o.detail})` : ""}</p>)}</details>}
-    </div>)}
-  </section>{children({ startJob: target => start([target]), blockedReason, assignedInFilter: availability?.assigned ?? 0,
-    refreshing: !data || busy || awaitingSnapshot || Boolean(loadError) })}</>;
+
+      {activeBatches.length > 0 && (
+        <div className="space-y-1.5">
+          {activeBatches.map(renderBatchRow)}
+        </div>
+      )}
+
+      {finishedBatches.length > 0 && (
+        <details className="text-xs text-slate-600 dark:text-slate-400">
+          <summary className="cursor-pointer select-none font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200">
+            {finishedBatches.length} lô đã kết thúc gần đây
+          </summary>
+          <div className="mt-1.5 space-y-1.5">
+            {finishedBatches.map(renderBatchRow)}
+          </div>
+        </details>
+      )}
+    </section>
+    {children({
+      startJob: target => start([target]),
+      blockedReason,
+      assignedInFilter: availability?.assigned ?? 0,
+      refreshing: !data || busy || awaitingSnapshot || Boolean(loadError),
+    })}
+  </>;
 }

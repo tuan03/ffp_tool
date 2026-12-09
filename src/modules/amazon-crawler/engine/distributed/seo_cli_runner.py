@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from .cli_process import agy_turn, classify, remember, stop_process
+from .cli_process import agy_turn, classify, remember, sanitize_diagnostic, stop_process
 from .codex_seo_goal import GoalUnsupported, native_turn
 from .client_credentials import credential_request
 from .seo_cli_image_probe import verify_images
@@ -167,14 +167,17 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
                 ) + "."
         turn = asyncio.create_task(run_turn({**work, "_resumingProduct": resuming_thread}, directory, thread, url, prompt))
         heartbeat = asyncio.create_task(monitor())
+        turn_reply = ""
         try:
             done, _ = await asyncio.wait((turn, heartbeat), return_when=asyncio.FIRST_COMPLETED)
             if heartbeat in done:
                 _clear_thread(thread)
                 return await heartbeat
             try:
-                await turn
+                turn_reply = await turn or ""
             except CliError as error:
+                if error.details.get("diagnostic") and isinstance(work.get("_diagnostics"), dict):
+                    work["_diagnostics"]["detail"] = sanitize_diagnostic(error.details["diagnostic"])
                 if str(error) != "CLI_TURN_INTERRUPTED":
                     raise
         finally:
@@ -182,6 +185,15 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
                 task.cancel()
             await asyncio.gather(turn, heartbeat, return_exceptions=True)
         status = await read(str(uuid.uuid4()))
+        if (not status.get("delivered") and not status.get("mcpActive") and not status.get("checkpoint")
+                and isinstance(turn_reply, str) and turn_reply.strip()):
+            cleaned_reply = sanitize_diagnostic(turn_reply)
+            if isinstance(work.get("_diagnostics"), dict) and cleaned_reply:
+                work["_diagnostics"]["detail"] = cleaned_reply
+            reply_code = classify(turn_reply)
+            if reply_code in ("CLI_QUOTA", "CLI_AUTH", "CLI_EDGE_BLOCKED", "CLI_MCP_DENIED"):
+                _clear_thread(thread)
+                return reply_code
         # An older coordinator has no persistent continuation counter.
         if followup and "canContinue" not in status:
             local_stalls += 1

@@ -82,18 +82,26 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
     }
   }
 
-  return <section id="crawler-store-settings" aria-label="Cấu hình cào theo store" className="min-w-0 space-y-2.5 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 p-3">
+  return <section id="crawler-store-settings" aria-label="Cấu hình cào theo store" className="min-w-0 space-y-2 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 dark:border-slate-700 dark:bg-slate-800/60">
     {isLoading ? <p role="status" className="text-xs text-slate-500">Đang tải cấu hình store…</p> : null}
     {error ? <p role="alert" className="text-xs text-rose-700 dark:text-rose-300">{error}</p> : null}
     {!isLoading && !isEditing && saved?.defaults ? <>
-      <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
-        <dt className="text-slate-500 dark:text-slate-400">Vendor</dt><dd className="break-words font-semibold text-slate-900 dark:text-slate-100">{saved.vendor}</dd>
-        <dt className="text-slate-500 dark:text-slate-400">Profile cào</dt><dd className="font-semibold text-slate-900 dark:text-slate-100">{saved.defaults.profileSlug}{saved.defaults.applyJeminisePreset ? " · preset variants bật" : saved.defaults.profileSlug === "chillgen" ? " · preset 6 nhánh DES" : ""}</dd>
-        <dt className="text-slate-500 dark:text-slate-400">Xử lý ảnh</dt><dd className="font-semibold text-slate-900 dark:text-slate-100">{savedImage ? `${savedImage.name} · ${savedImage.enabled ? "bật" : "tắt"}` : "Profile ảnh không khả dụng — tải lại hoặc chỉnh cấu hình"}</dd>
-      </dl>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-slate-600 dark:text-slate-400">
+          <span>Vendor: <strong className="font-semibold text-slate-900 dark:text-slate-100">{saved.vendor}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>Profile: <strong className="font-semibold text-slate-900 dark:text-slate-100">{saved.defaults.profileSlug}{saved.defaults.applyJeminisePreset ? " (preset)" : saved.defaults.profileSlug === "chillgen" ? " (6 nhánh DES)" : ""}</strong></span>
+          <span aria-hidden="true">·</span>
+          <span>Ảnh: <strong className="font-semibold text-slate-900 dark:text-slate-100">{savedImage ? `${savedImage.name} · ${savedImage.enabled ? "bật" : "tắt"}` : "không khả dụng"}</strong></span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2.5 text-xs font-medium text-blue-600 dark:text-blue-400">
+          <button type="button" className="hover:underline disabled:opacity-50" disabled={disabled || isLoading} onClick={() => { populate(saved); setIsEditing(true); }}>Chỉnh cấu hình</button>
+          <button type="button" className="hover:underline disabled:opacity-50" disabled={disabled || isLoading || isSaving} onClick={() => { setReload((value) => value + 1); onReloadImages(); }}>Tải lại</button>
+        </div>
+      </div>
       {!savedImage ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">Chưa thể cào khi không tìm thấy Profile ảnh đã lưu.</p> : null}
     </> : null}
-    {!isLoading && isEditing ? <fieldset disabled={disabled || isSaving} className="grid min-w-0 gap-2.5 sm:grid-cols-2 disabled:opacity-60">
+    {!isLoading && isEditing ? <fieldset disabled={disabled || isSaving} className="grid min-w-0 gap-2.5 pt-1 sm:grid-cols-2 disabled:opacity-60">
       {!saved?.defaults ? <p className="text-xs text-amber-700 dark:text-amber-300 sm:col-span-2">Thiết lập một lần cho store này trước khi cào.</p> : null}
       <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300 sm:col-span-2">Vendor Shopify
         <input id="crawler-store-vendor" maxLength={255} className={fieldClass} value={vendor} onChange={(event) => setVendor(event.target.value)} placeholder="Tên thương hiệu / nhà cung cấp" />
@@ -126,10 +134,11 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
         <p className="text-xs text-slate-500">Chỉ áp dụng cho job mới.</p>
       </div>
     </fieldset> : null}
-    <div className="flex items-center justify-end gap-3 border-t border-slate-200/70 dark:border-slate-700/70 pt-2 text-xs text-blue-600 dark:text-blue-400">
-      {!isEditing && saved ? <button type="button" className="hover:underline disabled:opacity-50" disabled={disabled || isLoading} onClick={() => { populate(saved); setIsEditing(true); }}>Chỉnh cấu hình</button> : null}
-      <button type="button" className="hover:underline disabled:opacity-50" disabled={disabled || isLoading || isSaving} onClick={() => { setReload((value) => value + 1); onReloadImages(); }}>Tải lại</button>
-    </div>
+    {!isLoading && !isEditing && !saved?.defaults ? (
+      <div className="flex items-center justify-end gap-3 text-xs text-blue-600 dark:text-blue-400">
+        <button type="button" className="hover:underline disabled:opacity-50" disabled={disabled || isLoading || isSaving} onClick={() => { setReload((value) => value + 1); onReloadImages(); }}>Tải lại</button>
+      </div>
+    ) : null}
   </section>;
 }
 

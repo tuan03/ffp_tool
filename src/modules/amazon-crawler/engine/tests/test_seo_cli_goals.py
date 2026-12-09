@@ -99,6 +99,26 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(CliError, "^CLI_AUTH$"):
             await self.replay_agy_session(None, stderr_lines=[b"Provider request failed: HTTP 401 Unauthorized\n"])
 
+    async def test_agy_quota_message_with_no_mcp_activity_stops_immediately_as_cli_quota(self):
+        diagnostics = {}
+        work = {**self.work, "_diagnostics": diagnostics}
+        def progress(completed):
+            return {"delivered": False, "status": "IN_PROGRESS", "mcpActive": False, "checkpoint": None, "canContinue": True}
+        async def turn(_work, _cwd, _thread, _url, _prompt):
+            return "You have hit your limit for gemini-4-hydrogen-medium. Please try again later."
+        result = await seo_cli_runner.run_product(work, self.cwd, self.thread, "fixture", progress, turn)
+        self.assertEqual(result, "CLI_QUOTA")
+        self.assertIn("hit your limit", diagnostics["detail"])
+
+    async def test_agy_non_end_turn_quota_surfaces_cli_quota_with_diagnostic(self):
+        with self.assertRaises(CliError) as ctx:
+            await self.replay_agy_session(
+                {"result": {"stopReason": "refusal"}},
+                messages=[("session-a", "Model capacity exhausted for this account.")],
+            )
+        self.assertEqual(str(ctx.exception), "CLI_QUOTA")
+        self.assertIn("stopReason=refusal", ctx.exception.details.get("diagnostic", ""))
+
     async def test_early_end_resumes_same_conversation_and_delivered_receipt_ends_work(self):
         replies = iter([{"status": "IN_PROGRESS"}, {"status": "NEEDS_CHANGES", "repairCount": 1}, {"delivered": True}])
         ids = []

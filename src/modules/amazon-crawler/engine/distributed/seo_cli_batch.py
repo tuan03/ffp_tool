@@ -34,6 +34,7 @@ def public_batch(batch):
             "agentName": state.get("agentName", ""), "total": len(state["jobIds"]), "current": state["jobIds"][state["cursor"]] if state["cursor"] < len(state["jobIds"]) else None,
             "productLabel": state.get("productLabel", ""),
             "lastToolError": last_tool_error if isinstance(last_tool_error, dict) else None,
+            "diagnostic": str(state.get("diagnostic") or ""),
             "pausing": bool(state.get("pauseRequested")) and batch.status == "running",
             "autoResume": batch.status == "paused" and state.get("reason") in AUTO_RECHECK and not state.get("pauseRequested"),
             "outcomes": state["outcomes"], "reason": state.get("reason", ""),
@@ -46,6 +47,10 @@ def apply_outcome(batch, outcome, reason, db=None, detail=None):
     state["reason"] = reason
     if outcome == "pause":
         batch.status = "paused"
+        if isinstance(detail, str) and detail.strip():
+            state["diagnostic"] = detail.strip()[:300]
+        else:
+            state.pop("diagnostic", None)
         if reason in AUTO_RECHECK and "deadline" in state:
             state["secondsLeft"] = max(0, int(state.pop("deadline") - time.time()))
         if reason in ("LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"):
@@ -61,7 +66,7 @@ def apply_outcome(batch, outcome, reason, db=None, detail=None):
         state["cursor"] += 1
         if outcome == "delivered":
             state["consecutiveNoProgress"] = 0
-        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError", "mcpActive"):
+        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError", "diagnostic", "mcpActive"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -261,6 +266,7 @@ class SeoCli:
                 state.pop("deadline", None)
                 state.pop("secondsLeft", None)
                 state.pop("lastToolError", None)
+                state.pop("diagnostic", None)
                 state.pop("mcpActive", None)
                 state["consecutiveNoProgress"] = 0
                 batch.state = state
@@ -531,6 +537,7 @@ class SeoCli:
                 batch.state = {**state, "turnProgress": turns}
             return {"delivered": False, "status": status["status"], "blocker": state.get("blocker"),
                     "checkpoint": status.get("checkpoint"), "stalled": turns["stalled"],
+                    "mcpActive": bool(state.get("mcpActive")),
                     "lastToolError": state.get("lastToolError"),
                     "repairCount": status.get("repairCount", 0), "canContinue": turns["stalled"] < 2}
 
@@ -582,6 +589,7 @@ class SeoCli:
                     apply_outcome(batch, "delivered", "", db)
                     return
                 reason = body.get("reason")
+                diagnostic = body.get("diagnostic") if isinstance(body.get("diagnostic"), str) else None
                 product = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])
                 if product["status"] in AWAITING_DELIVERY:
                     reason = "CHECK_DELIVERY"
@@ -592,6 +600,7 @@ class SeoCli:
                 elif reason == "PRODUCT_FAILED":
                     reason = "CLI_NO_DRAFT"
                 apply_outcome(batch, "pause", reason if isinstance(reason, str) and (reason in REASONS or reason in ("CLI_AUTH", "CLI_QUOTA", "CLI_UNAVAILABLE",
-                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "CLI_NO_PROGRESS", "AGENT_BUSY")) else "CHECK_DELIVERY")
+                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "CLI_NO_PROGRESS", "AGENT_BUSY")) else "CHECK_DELIVERY",
+                    detail=diagnostic)
             except GatewayError as error:
                 self._pause_gateway_error(batch, error)

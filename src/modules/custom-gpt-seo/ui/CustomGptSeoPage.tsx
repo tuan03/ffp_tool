@@ -521,138 +521,244 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   }
 
   return (
-    <section className="space-y-5" aria-labelledby="seo-queue-title">
-      <header className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-        <div className="max-w-2xl">
-          <h1 id="seo-queue-title" className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">SEO Queue</h1>
-          <p className="mt-1.5 text-sm leading-6 text-slate-600 dark:text-slate-400">Theo dõi tiến độ, xử lý sản phẩm bị gián đoạn và chuyển kết quả sang bước duyệt.</p>
+    <section className="space-y-3" aria-labelledby="seo-queue-title">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-700">
+        <div className="flex flex-wrap items-center gap-4">
+          <h1 id="seo-queue-title" className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">SEO Queue</h1>
+          <nav aria-label="Khu vực SEO Queue" className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+            <button
+              type="button"
+              aria-pressed={!isAgentPanelOpen}
+              aria-controls="seo-queue-workspace"
+              onClick={() => setIsAgentPanelOpen(false)}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${!isAgentPanelOpen ? "bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300" : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}
+            >
+              <AppIcon name="queue" />Hàng đợi
+            </button>
+            <button
+              type="button"
+              aria-pressed={isAgentPanelOpen}
+              aria-controls="seo-worker-workspace"
+              onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${isAgentPanelOpen ? "bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300" : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}
+            >
+              <AppIcon name="code" />Máy & phiên chạy
+            </button>
+          </nav>
+          <span role="status" className="text-xs text-slate-500 dark:text-slate-400">
+            {isBusy ? "Đang cập nhật…" : lastRefreshedAt ? `Cập nhật ${lastRefreshedAt}` : ""}
+          </span>
         </div>
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+
+        <div className="flex flex-wrap items-center gap-2">
           <StoreSelector stores={stores} selectedStoreId={storeId} isLoading={isStoreListLoading || bulkRetry.isRunning} onChange={handleStoreChange} />
-          <button type="button" disabled={isInteractionBusy} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")} className={SECONDARY_BUTTON_CLASS_NAME}><AppIcon name="refresh" className={`h-4 w-4 ${isBusy ? "animate-spin" : ""}`} />{isBusy ? "Đang tải…" : "Làm mới"}</button>
+          <button type="button" disabled={isInteractionBusy} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")} className={SECONDARY_BUTTON_CLASS_NAME}>
+            <AppIcon name="refresh" className={`h-4 w-4 ${isBusy ? "animate-spin" : ""}`} />{isBusy ? "Đang tải…" : "Làm mới"}
+          </button>
           <Link className={PRIMARY_BUTTON_CLASS_NAME} to={`/seo-review?storeId=${encodeURIComponent(storeId)}`}>Mở SEO Review<AppIcon name="arrow" /></Link>
         </div>
       </header>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700">
-        <nav aria-label="Khu vực SEO Queue" className="flex gap-6">
-          <button type="button" aria-pressed={!isAgentPanelOpen} aria-controls="seo-queue-workspace" onClick={() => setIsAgentPanelOpen(false)} className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-medium ${!isAgentPanelOpen ? "border-blue-600 text-blue-700 dark:text-blue-300" : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}><AppIcon name="queue" />Hàng đợi</button>
-          <button type="button" aria-pressed={isAgentPanelOpen} aria-controls="seo-worker-workspace" onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }} className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-medium ${isAgentPanelOpen ? "border-blue-600 text-blue-700 dark:text-blue-300" : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}><AppIcon name="code" />Máy & phiên chạy</button>
-        </nav>
-        <p role="status" className="pb-3 text-xs text-slate-500 dark:text-slate-400">{isBusy ? "Đang cập nhật hàng đợi…" : lastRefreshedAt ? `Cập nhật ${lastRefreshedAt} · Làm mới để lấy trạng thái mới nhất` : "Chưa tải được trạng thái hàng đợi"}</p>
-      </div>
 
       {notice && (
-        <div role={notice.kind === "error" ? "alert" : "status"} className={`flex items-start gap-3 rounded-lg border px-4 py-3 text-sm ${notice.kind === "success" ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300" : "border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"}`}>
+        <div role={notice.kind === "error" ? "alert" : "status"} className={`flex items-start gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs sm:text-sm ${notice.kind === "success" ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300" : "border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300"}`}>
           <span aria-hidden="true">{notice.kind === "success" ? "✓" : "!"}</span><span>{notice.text}</span>
         </div>
       )}
 
-      <div id="seo-queue-workspace" hidden={isAgentPanelOpen} className="space-y-5">
-      <div className="grid grid-cols-4 gap-3" aria-label="Tổng quan hàng đợi của store">
+      <div id="seo-queue-workspace" hidden={isAgentPanelOpen} className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2" aria-label="Tổng quan hàng đợi của store">
+        <button
+          type="button"
+          disabled={isInteractionBusy}
+          aria-pressed={statusGroup === "all"}
+          onClick={() => { setOffset(0); setStatusGroup("all"); }}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-wait ${
+            statusGroup === "all"
+              ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500/40 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300"
+              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-500"
+          }`}
+        >
+          <span>Tất cả</span>
+          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+            {queue ? totalCount : "—"}
+          </span>
+        </button>
+
         {visibleSummaries.map(summary => (
-          <button key={summary.key} type="button" disabled={isInteractionBusy} aria-pressed={statusGroup === summary.key} onClick={() => { setOffset(0); setStatusGroup(current => current === summary.key ? "all" : summary.key); }} className={`rounded-xl border p-4 text-left transition disabled:cursor-wait ${statusGroup === summary.key ? "border-blue-500 bg-blue-50 ring-1 ring-blue-500 dark:border-blue-400 dark:bg-blue-950/50 dark:ring-blue-400" : "border-slate-200 bg-white hover:border-slate-400 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-slate-500"}`}>
-            <div className="flex items-start justify-between gap-3">
-              <div><p className="text-sm font-medium text-slate-700 dark:text-slate-300">{summary.label}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{summary.description}</p></div>
-              <span className={`text-3xl font-semibold tabular-nums ${summary.accentClassName}`}>{queue ? summary.count : "—"}</span>
-            </div>
+          <button
+            key={summary.key}
+            type="button"
+            disabled={isInteractionBusy}
+            aria-pressed={statusGroup === summary.key}
+            title={summary.description}
+            onClick={() => { setOffset(0); setStatusGroup(current => current === summary.key ? "all" : summary.key); }}
+            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-wait ${
+              statusGroup === summary.key
+                ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500/40 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300"
+                : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-500"
+            }`}
+          >
+            <span>{summary.label}</span>
+            <span className={`text-sm font-semibold tabular-nums ${summary.accentClassName}`}>
+              {queue ? summary.count : "—"}
+            </span>
           </button>
         ))}
+
+        {queue && queue.activeBatches.length > 0 && (
+          <button
+            type="button"
+            onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200"
+          >
+            <AppIcon name="clock" />{queue.activeBatches.length} batch đang chạy
+          </button>
+        )}
       </div>
 
-      {queue && queue.activeBatches.length > 0 && <div className="flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-xs text-blue-800 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200">
-        <span className="inline-flex items-center gap-2"><AppIcon name="clock" />{queue.activeBatches.length} batch đang được máy xử lý nhận</span>
-        <button type="button" onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }} className="font-medium underline underline-offset-4">Xem máy & phiên chạy</button>
-      </div>}
-
-      <section className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" aria-labelledby="queue-list-title">
-        <div className="space-y-4 border-b border-slate-200 p-5 dark:border-slate-700">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div><div className="flex items-center gap-2"><h2 id="queue-list-title" className="scroll-mt-24 font-semibold text-slate-900 dark:text-slate-100">Sản phẩm trong hàng đợi</h2><span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{queue ? totalCount : "—"}</span></div><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Tổng quan tính trên toàn store · Bộ lọc trạng thái và AI áp dụng trước phân trang.</p></div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" aria-pressed={statusGroup === "all"} disabled={isInteractionBusy} onClick={() => { setOffset(0); setStatusGroup("all"); }} className={SECONDARY_BUTTON_CLASS_NAME}>Tất cả trạng thái</button>
-              <button
-                type="button"
-                disabled={isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
-                title={!canClearCurrentView ? "Không thể xóa nhóm trạng thái đang xử lý hoặc đã hủy" : undefined}
-                onClick={() => void handleClearQueue()}
-                className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
-              >
-                <AppIcon name="trash" />
-                {clearAllLabel}
-              </button>
-            </div>
-          </div>
-          <div className="grid grid-cols-[minmax(220px,1fr)_180px_180px] gap-3">
-            <label className="relative"><span className="sr-only">Tìm sản phẩm trong trang này</span><span aria-hidden="true" className="pointer-events-none absolute left-3 top-3 text-slate-400"><AppIcon name="search" /></span><input className={`${FIELD_CLASS_NAME} w-full pl-9`} value={query} disabled={bulkRetry.isRunning} onChange={event => setQuery(event.target.value)} placeholder="Tìm trong trang: tên, ASIN, handle, job ID…" /></label>
-            <label><span className="sr-only">Lọc trạng thái</span><select className={`${FIELD_CLASS_NAME} w-full`} value={statusGroup} disabled={isInteractionBusy} onChange={event => { setOffset(0); setStatusGroup(event.target.value as QueueStatusGroup); }}><option value="all">Mọi trạng thái</option><option value="waiting">Chờ xử lý</option><option value="processing">Đang xử lý</option><option value="attention">Cần xử lý</option><option value="ready">Sẵn sàng duyệt</option><option value="cancelled">Đã hủy</option></select></label>
-            <label><span className="sr-only">Lọc AI xử lý</span><select className={`${FIELD_CLASS_NAME} w-full`} value={providerFilter} disabled={isInteractionBusy} onChange={event => { setOffset(0); setProviderFilter(event.target.value as QueueProviderFilter); }}><option value="all">Mọi AI xử lý</option><option value="gemini">Gemini</option><option value="custom_gpt">GPT Custom</option><option value="codex_mcp">Codex MCP</option></select></label>
-          </div>
-          {(query || statusGroup !== "all" || providerFilter !== "all") && <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400"><span>{queue ? `${filteredJobs.length}/${queue.jobs.length} sản phẩm trên trang khớp bộ lọc` : "Đang tải bộ lọc…"}</span><button type="button" disabled={isInteractionBusy} onClick={() => { setOffset(0); setQuery(""); setStatusGroup("all"); setProviderFilter("all"); }} className="font-medium text-blue-700 dark:text-blue-300">Xóa bộ lọc</button></div>}
-          {selectedRows.size > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-2.5 text-sm dark:border-rose-900 dark:bg-rose-950/30">
-              <span className="font-medium text-slate-900 dark:text-slate-100">Đã chọn {selectedRows.size} sản phẩm</span>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" disabled={isInteractionBusy} onClick={() => setSelectedRows(new Map())} className={SECONDARY_BUTTON_CLASS_NAME}>Bỏ chọn</button>
-                <button
-                  type="button"
-                  disabled={isInteractionBusy || deletingJobIds.size > 0}
-                  onClick={() => void handleDeleteSelected()}
-                  className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-rose-600 bg-rose-600 px-3 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-700 dark:hover:bg-rose-600"
-                >
-                  <AppIcon name="trash" />
-                  Xóa đã chọn ({selectedRows.size})
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-
+      <section id="queue-list-title" className="scroll-mt-20 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900" aria-label="Sản phẩm trong hàng đợi">
         <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError} refreshToken={cliRefreshToken}
           onStarted={handleCliStarted} onAssignments={handleAssignments} onClearSelection={() => setSelectedRows(new Map())}
           onProgress={() => { void refresh(true).catch(() => undefined); }}
           mode={(providerFilter === "all" || providerFilter === "codex_mcp") && (statusGroup === "waiting" || statusGroup === "all") ? "waiting" :
             (providerFilter === "all" || providerFilter === "codex_mcp") && statusGroup === "attention" ? "attention" : null}>
-          {({ startJob, blockedReason, refreshing, assignedInFilter }) => <>
-        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRetryJobIds.length} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
-          isDisabled={isBusy || retryingJobIds.size > 0 || deletingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
-          isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
-          onSelected={() => void bulkRetry.start(selectedRetryJobIds)} onAll={() => void bulkRetry.start()}
-          onResume={() => void bulkRetry.resume()} onStop={bulkRetry.stop} />}
-        {hasQueueLoadError ? (
-          <div className="px-6 py-12 text-center"><AppIcon name="warning" className="mx-auto h-6 w-6 text-amber-600" /><h3 className="mt-3 font-medium text-slate-900 dark:text-slate-100">Chưa tải được hàng đợi</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Trạng thái có thể đã thay đổi. Làm mới để kiểm tra trước khi thao tác.</p><button type="button" disabled={isInteractionBusy} className={`${SECONDARY_BUTTON_CLASS_NAME} mt-4`} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")}>Tải lại hàng đợi</button></div>
-        ) : queue === null ? (
-          <div className="space-y-3 p-5" role="status" aria-label="Đang tải hàng đợi">{[1, 2, 3].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />)}</div>
-        ) : filteredJobs.length > 0 ? (
-          <QueueJobsTable jobs={filteredJobs} isBusy={isInteractionBusy} retryingJobIds={retryingJobIds} deletingJobIds={deletingJobIds}
-            offset={offset} canSelectJob={job => canSelectJob(job) && (!refreshing || job.settings.provider !== "codex_mcp")} selectedJobIds={new Set(selectedRows.keys())}
-            onToggleSelection={jobId => toggleRows(filteredJobs.filter(job => job.id === jobId && canSelectJob(job)))}
-            onTogglePage={toggleRows}
-            cliBlockedReason={blockedReason} assignments={assignments}
-            onProcessJob={job => startJob({ id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" })}
-            onOpenJob={handleOpenJob} onRetryJob={job => void handleRetryJob(job)}
-            onDeleteJob={job => void handleDeleteJob(job)} />
-        ) : (
-          <div className="px-6 py-14 text-center"><AppIcon name="queue" className="mx-auto h-7 w-7 text-slate-400" /><h3 className="mt-4 font-medium text-slate-900 dark:text-slate-100">{totalCount === 0 ? "Chưa có sản phẩm trong hàng đợi" : "Không có sản phẩm khớp bộ lọc trên trang này"}</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{totalCount === 0 ? "Sản phẩm được gửi sang SEO sẽ xuất hiện tại đây." : "Thử đổi trạng thái, xóa từ khóa hoặc chuyển trang. Tìm kiếm chỉ áp dụng trên trang đang xem."}</p></div>
-        )}
+          {({ startJob, blockedReason, refreshing, assignedInFilter }) => {
+            const isRowSelectable = (job: GptSeoJob): boolean => canSelectJob(job) && (!refreshing || job.settings.provider !== "codex_mcp");
+            const selectablePageJobs = filteredJobs.filter(isRowSelectable);
+            const selectedOnPageCount = selectablePageJobs.filter(job => selectedRows.has(job.id)).length;
+            const isAllPageSelected = selectablePageJobs.length > 0 && selectedOnPageCount === selectablePageJobs.length;
+            const isPageIndeterminate = selectedOnPageCount > 0 && selectedOnPageCount < selectablePageJobs.length;
 
-          </>}
+            return <>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3 py-2.5 dark:border-slate-700">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex h-9 cursor-pointer select-none items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    <input
+                      type="checkbox"
+                      aria-label="Chọn tất cả trang này"
+                      disabled={isInteractionBusy || selectablePageJobs.length === 0}
+                      checked={isAllPageSelected}
+                      ref={node => { if (node) node.indeterminate = isPageIndeterminate; }}
+                      onChange={() => toggleRows(selectablePageJobs)}
+                      className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 disabled:opacity-40"
+                    />
+                    <span>Chọn trang ({selectablePageJobs.length})</span>
+                  </label>
+
+                  <label className="relative">
+                    <span className="sr-only">Tìm sản phẩm trong trang này</span>
+                    <span aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2.5 text-slate-400"><AppIcon name="search" className="h-4 w-4" /></span>
+                    <input
+                      className="h-9 w-56 rounded-lg border border-slate-300 bg-white pl-8 pr-2.5 text-xs text-slate-900 placeholder:text-slate-500 focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-600/20 sm:w-64 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      value={query}
+                      disabled={bulkRetry.isRunning}
+                      onChange={event => setQuery(event.target.value)}
+                      placeholder="Tìm ASIN, tên, job ID…"
+                    />
+                  </label>
+
+                  <label>
+                    <span className="sr-only">Lọc AI xử lý</span>
+                    <select
+                      className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      value={providerFilter}
+                      disabled={isInteractionBusy}
+                      onChange={event => { setOffset(0); setProviderFilter(event.target.value as QueueProviderFilter); }}
+                    >
+                      <option value="all">Mọi AI</option>
+                      <option value="codex_mcp">Codex MCP</option>
+                      <option value="gemini">Gemini</option>
+                      <option value="custom_gpt">GPT Custom</option>
+                    </select>
+                  </label>
+
+                  {(query || providerFilter !== "all") && (
+                    <button
+                      type="button"
+                      disabled={isInteractionBusy}
+                      onClick={() => { setOffset(0); setQuery(""); setProviderFilter("all"); }}
+                      className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-300"
+                    >
+                      Xóa lọc
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {selectedRows.size > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isInteractionBusy}
+                        onClick={() => setSelectedRows(new Map())}
+                        className="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                      >
+                        Bỏ chọn ({selectedRows.size})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isInteractionBusy || deletingJobIds.size > 0}
+                        onClick={() => void handleDeleteSelected()}
+                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-600 bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-700 dark:hover:bg-rose-600"
+                      >
+                        <AppIcon name="trash" />
+                        Xóa đã chọn ({selectedRows.size})
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
+                    title={!canClearCurrentView ? "Không thể xóa nhóm trạng thái đang xử lý hoặc đã hủy" : undefined}
+                    onClick={() => void handleClearQueue()}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 px-3 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                  >
+                    <AppIcon name="trash" />
+                    {clearAllLabel}
+                  </button>
+                </div>
+              </div>
+
+              {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRetryJobIds.length} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
+                isDisabled={isBusy || retryingJobIds.size > 0 || deletingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
+                isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
+                onSelected={() => void bulkRetry.start(selectedRetryJobIds)} onAll={() => void bulkRetry.start()}
+                onResume={() => void bulkRetry.resume()} onStop={bulkRetry.stop} />}
+              {hasQueueLoadError ? (
+                <div className="px-6 py-12 text-center"><AppIcon name="warning" className="mx-auto h-6 w-6 text-amber-600" /><h3 className="mt-3 font-medium text-slate-900 dark:text-slate-100">Chưa tải được hàng đợi</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Trạng thái có thể đã thay đổi. Làm mới để kiểm tra trước khi thao tác.</p><button type="button" disabled={isInteractionBusy} className={`${SECONDARY_BUTTON_CLASS_NAME} mt-4`} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")}>Tải lại hàng đợi</button></div>
+              ) : queue === null ? (
+                <div className="grid grid-cols-2 gap-2.5 p-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 2xl:grid-cols-7" role="status" aria-label="Đang tải hàng đợi">
+                  {Array.from({ length: 12 }, (_, idx) => <div key={idx} className="aspect-[4/5] animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />)}
+                </div>
+              ) : filteredJobs.length > 0 ? (
+                <QueueJobsTable
+                  jobs={filteredJobs}
+                  isBusy={isInteractionBusy}
+                  showStatusBadge={statusGroup === "all"}
+                  retryingJobIds={retryingJobIds}
+                  deletingJobIds={deletingJobIds}
+                  offset={offset}
+                  canSelectJob={isRowSelectable}
+                  selectedJobIds={new Set(selectedRows.keys())}
+                  onToggleSelection={jobId => toggleRows(filteredJobs.filter(job => job.id === jobId && isRowSelectable(job)))}
+                  onTogglePage={toggleRows}
+                  cliBlockedReason={blockedReason}
+                  assignments={assignments}
+                  onProcessJob={job => startJob({ id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" })}
+                  onOpenJob={handleOpenJob}
+                  onRetryJob={job => void handleRetryJob(job)}
+                  onDeleteJob={job => void handleDeleteJob(job)}
+                />
+              ) : (
+                <div className="px-6 py-12 text-center"><AppIcon name="queue" className="mx-auto h-7 w-7 text-slate-400" /><h3 className="mt-3 font-medium text-slate-900 dark:text-slate-100">{totalCount === 0 ? "Chưa có sản phẩm trong hàng đợi" : "Không có sản phẩm khớp bộ lọc trên trang này"}</h3><p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">{totalCount === 0 ? "Sản phẩm được gửi sang SEO sẽ xuất hiện tại đây." : "Thử đổi trạng thái, xóa từ khóa hoặc chuyển trang."}</p></div>
+              )}
+            </>;
+          }}
         </CliQueuePanel>
         {queue && (queue.jobs.length > 0 || offset > 0) && (
-          <div className="flex items-center justify-between border-t border-slate-200 dark:border-slate-700 px-5 py-3 text-xs text-slate-500 dark:text-slate-400"><span>Trang {Math.floor(offset / 50) + 1} · hiển thị {filteredJobs.length}/{queue.jobs.length} sản phẩm trên trang</span><div className="flex gap-2"><button type="button" disabled={offset === 0 || isInteractionBusy} onClick={() => handlePageChange(Math.max(0, offset - 50))} className={SECONDARY_BUTTON_CLASS_NAME}>Trang trước</button><button type="button" disabled={queue.nextOffset === null || isInteractionBusy} onClick={() => handlePageChange(queue.nextOffset ?? offset)} className={SECONDARY_BUTTON_CLASS_NAME}>Trang sau</button></div></div>
+          <div className="flex items-center justify-between border-t border-slate-200 px-4 py-2.5 text-xs text-slate-500 dark:border-slate-700 dark:text-slate-400"><span>Trang {Math.floor(offset / 50) + 1} · {filteredJobs.length}/{queue.jobs.length} sản phẩm trên trang</span><div className="flex gap-2"><button type="button" disabled={offset === 0 || isInteractionBusy} onClick={() => handlePageChange(Math.max(0, offset - 50))} className={SECONDARY_BUTTON_CLASS_NAME}>Trang trước</button><button type="button" disabled={queue.nextOffset === null || isInteractionBusy} onClick={() => handlePageChange(queue.nextOffset ?? offset)} className={SECONDARY_BUTTON_CLASS_NAME}>Trang sau</button></div></div>
         )}
       </section>
-
-      <details className="group rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800">
-        <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4"><div><h2 className="font-medium text-slate-900 dark:text-slate-100">Cấu hình & thao tác khác</h2><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings ? `${getProviderPresentation(settings.provider).label} · ${settings.batchSize} sản phẩm/lượt · ${settings.language}` : "Đang tải cấu hình…"}</p></div><span className="text-slate-500 dark:text-slate-400 transition group-open:rotate-180" aria-hidden="true">⌄</span></summary>
-        {settings && (
-          <form className="grid gap-5 border-t border-slate-200 dark:border-slate-700 px-5 py-5 lg:grid-cols-2" onSubmit={event => { event.preventDefault(); void perform(() => client.configure(storeId, settings), "Đã lưu cấu hình xử lý SEO."); }}>
-            <label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">AI xử lý</span><select className={`${FIELD_CLASS_NAME} w-full`} value={settings.provider} onChange={event => handleProviderChange(event.target.value)}><option value="gemini">Gemini — tự động qua API</option><option value="custom_gpt">GPT Custom — xử lý thủ công</option><option value="codex_mcp">Codex MCP — xử lý thủ công</option></select><span className="block text-xs text-slate-500 dark:text-slate-400">Chỉ áp dụng cho sản phẩm mới; sản phẩm đang chạy giữ nguyên AI hiện tại.</span></label>
-            <div className="grid grid-cols-2 gap-3"><label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Số sản phẩm mỗi lượt</span><input className={`${FIELD_CLASS_NAME} w-full`} type="number" min={1} max={10} value={settings.batchSize} onChange={event => setSettings({ ...settings, batchSize: Number(event.target.value) })} /></label><label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Ngôn ngữ đầu ra</span><input className={`${FIELD_CLASS_NAME} w-full`} value={settings.language} onChange={event => setSettings({ ...settings, language: event.target.value })} /></label></div>
-            <label className="space-y-2 lg:col-span-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Quy tắc nội dung</span><textarea className={`${FIELD_CLASS_NAME} min-h-24 w-full resize-y`} value={settings.instructions} onChange={event => setSettings({ ...settings, instructions: event.target.value })} /></label>
-            <div className="lg:col-span-2"><button type="submit" disabled={isInteractionBusy} className={PRIMARY_BUTTON_CLASS_NAME}>Lưu cấu hình</button></div>
-          </form>
-        )}
-      </details>
 
       </div>
 
@@ -665,6 +771,23 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
             <button type="button" disabled={isInteractionBusy} onClick={() => void perform(() => client.release(storeId, batch.id), `Đã thu hồi batch của ${getBatchOwnerLabel(batch.ownerId)}.`)} className={SECONDARY_BUTTON_CLASS_NAME}>Thu hồi</button>
           </div>)}</div>
         </section>}
+        <details className="group rounded-lg border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-800">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 px-5 py-4">
+            <div>
+              <h2 className="font-medium text-slate-900 dark:text-slate-100">Cấu hình SEO mặc định của store</h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings ? `${getProviderPresentation(settings.provider).label} · ${settings.batchSize} sản phẩm/lượt · ${settings.language}` : "Đang tải cấu hình…"}</p>
+            </div>
+            <span className="text-slate-500 transition group-open:rotate-180 dark:text-slate-400" aria-hidden="true">⌄</span>
+          </summary>
+          {settings && (
+            <form className="grid gap-5 border-t border-slate-200 px-5 py-5 lg:grid-cols-2 dark:border-slate-700" onSubmit={event => { event.preventDefault(); void perform(() => client.configure(storeId, settings), "Đã lưu cấu hình xử lý SEO."); }}>
+              <label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">AI xử lý</span><select className={`${FIELD_CLASS_NAME} w-full`} value={settings.provider} onChange={event => handleProviderChange(event.target.value)}><option value="gemini">Gemini — tự động qua API</option><option value="custom_gpt">GPT Custom — xử lý thủ công</option><option value="codex_mcp">Codex MCP — xử lý thủ công</option></select><span className="block text-xs text-slate-500 dark:text-slate-400">Áp dụng cho Auto SEO / SEO Performance của store này; Amazon/Etsy Crawler luôn dùng Codex MCP.</span></label>
+              <div className="grid grid-cols-2 gap-3"><label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Số sản phẩm mỗi lượt</span><input className={`${FIELD_CLASS_NAME} w-full`} type="number" min={1} max={10} value={settings.batchSize} onChange={event => setSettings({ ...settings, batchSize: Number(event.target.value) })} /></label><label className="space-y-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Ngôn ngữ đầu ra</span><input className={`${FIELD_CLASS_NAME} w-full`} value={settings.language} onChange={event => setSettings({ ...settings, language: event.target.value })} /></label></div>
+              <label className="space-y-2 lg:col-span-2"><span className="block text-sm font-medium text-slate-700 dark:text-slate-300">Quy tắc nội dung</span><textarea className={`${FIELD_CLASS_NAME} min-h-24 w-full resize-y`} value={settings.instructions} onChange={event => setSettings({ ...settings, instructions: event.target.value })} /></label>
+              <div className="lg:col-span-2"><button type="submit" disabled={isInteractionBusy} className={PRIMARY_BUTTON_CLASS_NAME}>Lưu cấu hình</button></div>
+            </form>
+          )}
+        </details>
       </section>
 
       {selectedJobId && (

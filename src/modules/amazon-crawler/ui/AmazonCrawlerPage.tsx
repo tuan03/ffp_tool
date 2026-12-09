@@ -247,7 +247,16 @@ export function AmazonCrawlerPage({
 }: AmazonCrawlerPageProps): React.JSX.Element {
   const navigate = useNavigate();
   const [workspaceSection, setWorkspaceSection] = useState<CrawlerWorkspaceSection>("crawl");
+  const [isShopifyFilterOpen, setIsShopifyFilterOpen] = useState(false);
   const [pendingFilterAsin, setPendingFilterAsin] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isShopifyFilterOpen || pendingFilterAsin !== null) return;
+    function handleKeyDown(event: KeyboardEvent): void {
+      if (event.key === "Escape") setIsShopifyFilterOpen(false);
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isShopifyFilterOpen, pendingFilterAsin]);
   const pendingAsinResolver = useRef<((isSelected: boolean) => void) | null>(null);
   const crawlerInputRef = useRef<HTMLTextAreaElement>(null);
   const crawlerFileInputRef = useRef<HTMLInputElement>(null);
@@ -2556,63 +2565,50 @@ export function AmazonCrawlerPage({
           </label>
           <DiscoveryPanel key={activeStoreId} store={activeStoreId} client={discoveryClient} />
         </div>}
-        onSectionChange={(section) => { setWorkspaceSection(section); setHistoryClientId(null); setIsHydratingJob(false); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); }}
+        onSectionChange={(section) => { setWorkspaceSection(section); setHistoryClientId(null); setIsHydratingJob(false); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); setIsShopifyFilterOpen(false); }}
         summary={<>
-
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 text-sm shadow-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <span aria-hidden="true" className="flex h-9 w-9 shrink-0 flex-col items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-serif text-base font-bold leading-none text-slate-900 dark:text-slate-100">
-              <span>a</span>
-              <span className="mt-0.5 h-1 w-4 rounded-full bg-amber-500" />
+          <span className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${isClientSnapshotStale || connectedClients.length === 0 ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300" : "border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"}`}>
+            <span aria-hidden="true" className={`h-2 w-2 rounded-full ${isClientSnapshotStale || connectedClients.length === 0 ? "bg-amber-500" : "bg-emerald-500"}`} />
+            {isLoadingClients ? "Đang kiểm tra agent…" : isClientSnapshotStale ? "Agent chưa xác minh" : `${connectedClients.length} agent`}
+            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+            <span className={admissionGate?.state === "STOPPED" ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-400"}>
+              {admissionGate?.state === "STOPPED" ? "Đang dừng" : "Mở nhận việc"}
             </span>
-            <span className="inline-flex items-center gap-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 px-3 py-1 text-slate-600 dark:text-slate-400">
-              <span className="leading-tight">
-                <span className="block text-[10px] font-medium text-slate-500 dark:text-slate-400">Store</span>
-                <strong className="text-sm font-bold text-slate-900 dark:text-slate-100">{activeStoreId}</strong>
-              </span>
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5 text-slate-500"><path d="m6 9 6 6 6-6" /></svg>
-            </span>
-            <span className={`inline-flex items-center gap-2 text-xs font-semibold ${isClientSnapshotStale ? "text-amber-700 dark:text-amber-300" : "text-slate-900 dark:text-slate-100"}`}>
-              <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-full ${isClientSnapshotStale || connectedClients.length === 0 ? "bg-amber-500" : "bg-emerald-500"}`} />
-              {isLoadingClients ? "Đang kiểm tra agent…" : isClientSnapshotStale ? "Kết nối agent chưa xác minh" : connectedClients.length + " agent kết nối"}
-            </span>
-            <span className={`inline-flex items-center gap-2 border-l border-slate-200 dark:border-slate-700 pl-3 text-xs ${admissionGate?.state === "STOPPED" ? "text-amber-700 dark:text-amber-300" : "text-slate-600 dark:text-slate-400"}`}>
-              <span aria-hidden="true" className={`h-2.5 w-2.5 rounded-full ${admissionGate?.state === "STOPPED" ? "bg-amber-500 ring-4 ring-amber-500/20" : "bg-emerald-500 ring-4 ring-emerald-500/20"}`} />
-              {admissionGate?.state === "STOPPED" ? "Đã ngừng nhận task mới" : admissionGate ? "Đang mở nhận việc" : "Đang mở nhận việc"}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button type="button" onClick={() => navigate(`/gpt-seo?storeId=${encodeURIComponent(activeStoreId)}`)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/40 px-3.5 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100/70 dark:hover:bg-blue-900/50">Mở SEO Queue →</button>
-            <button type="button" onClick={() => setWorkspaceSection("agents")} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/40 px-3.5 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100/70 dark:hover:bg-blue-900/50">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5"><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M12 4v4M9 13h.01M15 13h.01" /></svg>
-              <span>Quản lý agent →</span>
-            </button>
-          </div>
-        </div>
-        {admissionGate?.state === "STOPPED" ? <p role="status" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">Hệ thống đang dừng nhận task mới. Task đang chạy có thể hoàn tất; mở lại tại khu vực Agent.</p> : null}
-        {clientError || (!isLoadingClients && connectedClients.length === 0) ? <p role="alert" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">{clientError ?? "Chưa có agent kết nối. Mở Agent để kiểm tra hoặc tải Agent Windows."}</p> : null}
-        {isJobSnapshotStale ? <p role="alert" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">Chưa xác minh được trạng thái job. Các thao tác điều khiển tạm khóa; đang kết nối lại.</p> : null}
-        {admissionGateError ? <p role="alert" className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">Chưa xác minh được trạng thái nhận việc toàn hệ thống. Mở Agent để kiểm tra kết nối.</p> : null}
-
+          </span>
+          <button
+            type="button"
+            aria-expanded={isShopifyFilterOpen}
+            onClick={() => setIsShopifyFilterOpen(true)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5 text-slate-500">
+              <path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <span>{isEtsy ? "Kiểm tra Etsy" : "Lọc ASIN Shopify"}</span>
+          </button>
+          <button type="button" onClick={() => navigate(`/gpt-seo?storeId=${encodeURIComponent(activeStoreId)}`)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50">Mở SEO Queue →</button>
         </>}
         crawl={<>
-          <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,26rem)]">
-          <div className="min-w-0 space-y-4">
-          <section className="grid min-w-0 items-stretch gap-4 lg:grid-cols-2" aria-label="Tạo phiên cào">
-            <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-xs">
-              <div className="space-y-3">
+          {admissionGate?.state === "STOPPED" ? <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Hệ thống đang dừng nhận task mới. Task đang chạy có thể hoàn tất; mở lại tại khu vực Agent.</p> : null}
+          {clientError || (!isLoadingClients && connectedClients.length === 0) ? <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">{clientError ?? "Chưa có agent kết nối. Mở Agent để kiểm tra hoặc tải Agent Windows."}</p> : null}
+          {isJobSnapshotStale ? <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Chưa xác minh được trạng thái job. Các thao tác điều khiển tạm khóa; đang kết nối lại.</p> : null}
+          {admissionGateError ? <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Chưa xác minh được trạng thái nhận việc toàn hệ thống. Mở Agent để kiểm tra kết nối.</p> : null}
+          <div className="min-w-0 space-y-3">
+          <section className="grid min-w-0 items-stretch gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]" aria-label="Tạo phiên cào">
+            <div className="flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-700 dark:bg-slate-900">
+              <div className="space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <label className="text-sm font-medium">Nguồn cào <select aria-label="Nguồn cào" className="rounded-lg border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-slate-900"
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{isEtsy ? "1. URL Etsy hoặc listing ID" : "1. Amazon URLs hoặc ASIN"}</span>
+                    <select aria-label="Nguồn cào" className="h-8 rounded-lg border border-slate-300 bg-slate-50 px-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                       value={sourcePlatform} disabled={isRunning || isCheckingAsins || coordinatorActiveJob !== undefined}
                       onChange={event => {
                         const next = event.target.value === "etsy" ? "etsy" : "amazon";
                         inputDrafts.current[sourcePlatform] = urlText;
                         updateCrawlerSession({ urlText: inputDrafts.current[next] ?? "", settings: { ...settings, sourcePlatform: next } });
                         setAsinPreflightError(null); setAsinPreflightMatches([]); setAsinPreflightFamilies([]);
-                      }}><option value="amazon">Amazon</option><option value="etsy">Etsy</option></select></label>
-                    <span className="text-base font-bold text-slate-900 dark:text-slate-100">{isEtsy ? "URL Etsy hoặc listing ID" : "1. Amazon URLs hoặc ASIN"}</span>
-                    <span aria-hidden="true" title="Nhập danh sách ASIN hoặc URL Amazon, mỗi dòng một giá trị" className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">i</span>
+                      }}><option value="amazon">Amazon</option><option value="etsy">Etsy</option></select>
+                    <span aria-hidden="true" title={isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review; giữ biến thể gốc Etsy." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN trùng."} className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-[10px] font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-300">i</span>
                   </div>
                   <input
                     ref={crawlerFileInputRef}
@@ -2628,18 +2624,18 @@ export function AmazonCrawlerPage({
                     type="button"
                     disabled={isRunning || isCheckingAsins}
                     onClick={() => crawlerFileInputRef.current?.click()}
-                    className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/40 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 transition hover:bg-blue-100/70 disabled:opacity-50"
+                    className="h-8 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100/70 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
                   >
                     Nhập từ file
                   </button>
                 </div>
-                <label className="grid gap-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
+                <label className="grid gap-1 text-sm font-medium text-slate-900 dark:text-slate-100">
                   <span className="sr-only">{isEtsy ? "URL Etsy hoặc listing ID, mỗi dòng một giá trị" : "Amazon URLs hoặc ASIN, mỗi dòng một giá trị"}</span>
                   <textarea
                     ref={crawlerInputRef}
                     aria-describedby="crawler-input-summary"
                     aria-invalid={inputAnalysis.invalidEntries.length > 0}
-                    className="min-h-32 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/40 dark:bg-slate-900 p-3 font-mono text-sm text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-blue-300 dark:focus:border-blue-800"
+                    className="min-h-32 w-full rounded-lg border border-slate-300 bg-slate-50/40 p-2.5 font-mono text-xs text-slate-900 focus:border-blue-300 focus-visible:ring-2 focus-visible:ring-blue-600/30 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:focus:border-blue-800"
                     placeholder={isEtsy ? "https://www.etsy.com/listing/1876543210\n1876543210" : "https://www.amazon.com/dp/B0...\nB0..."}
                     value={urlText}
                     onChange={(event) => {
@@ -2651,48 +2647,46 @@ export function AmazonCrawlerPage({
                 </label>
               </div>
               <div className="space-y-1.5">
-                <p className="text-xs text-slate-500 dark:text-slate-400">{isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review; giữ biến thể gốc Etsy, không áp preset Amazon." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN đã lấy qua link trước."}</p>
-                <div id="crawler-input-summary" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-400">
-                  <span>{inputAnalysis.lineCount} dòng · <strong className="font-semibold text-slate-900 dark:text-slate-100">{inputAnalysis.validCount} {sourceIdLabel} hợp lệ, không trùng</strong></span>
-                  {inputAnalysis.duplicateCount > 0 ? <button type="button" disabled={isRunning || isCheckingAsins} className="min-h-8 text-blue-700 dark:text-blue-300 underline underline-offset-4 disabled:opacity-50" onClick={() => setCrawlerUrlText(inputAnalysis.deduplicatedText)}>Bỏ {inputAnalysis.duplicateCount} dòng trùng</button> : null}
+                <div id="crawler-input-summary" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span>{inputAnalysis.lineCount} dòng · <strong className="font-semibold text-slate-900 dark:text-slate-100">{inputAnalysis.validCount} {sourceIdLabel} hợp lệ</strong> · tối đa 200</span>
+                  {inputAnalysis.duplicateCount > 0 ? <button type="button" disabled={isRunning || isCheckingAsins} className="font-medium text-blue-700 underline underline-offset-4 disabled:opacity-50 dark:text-blue-300" onClick={() => setCrawlerUrlText(inputAnalysis.deduplicatedText)}>Bỏ {inputAnalysis.duplicateCount} trùng</button> : null}
                 </div>
-                {inputAnalysis.invalidEntries.length > 0 ? <details className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 p-3 text-sm text-amber-800 dark:text-amber-300">
+                {inputAnalysis.invalidEntries.length > 0 ? <details className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                   <summary className="cursor-pointer font-medium">{inputAnalysis.invalidEntries.length} dòng cần sửa</summary>
-                  <ul className="mt-2 max-h-32 space-y-1 overflow-auto break-all">{inputAnalysis.invalidEntries.map((entry) => <li key={entry.line}>Dòng {entry.line}: {entry.value}</li>)}</ul>
+                  <ul className="mt-1.5 max-h-28 space-y-1 overflow-auto break-all">{inputAnalysis.invalidEntries.map((entry) => <li key={entry.line}>Dòng {entry.line}: {entry.value}</li>)}</ul>
                 </details> : null}
 
                 {storeActiveJob ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm text-slate-700 dark:text-slate-300">{resolveCrawlerJobPresentation(storeActiveJob).label}</span>
-                    {resolveCrawlerJobPresentation(storeActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(storeActiveJob)} className="rounded-lg border border-amber-200 dark:border-amber-800 px-3 py-2 text-sm text-amber-700 dark:text-amber-300 disabled:opacity-50">{controlledJobId === storeActiveJob.jobId ? "Đang cập nhật…" : storeActiveJob.executionState === "paused" || storeActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
-                    {resolveCrawlerJobPresentation(storeActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(storeActiveJob)} className="rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300 disabled:opacity-50">{storeActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <span className="text-xs font-medium text-slate-700 dark:text-slate-300">{resolveCrawlerJobPresentation(storeActiveJob).label}</span>
+                    {resolveCrawlerJobPresentation(storeActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(storeActiveJob)} className="rounded-lg border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700 disabled:opacity-50 dark:border-amber-800 dark:text-amber-300">{controlledJobId === storeActiveJob.jobId ? "Đang cập nhật…" : storeActiveJob.executionState === "paused" || storeActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
+                    {resolveCrawlerJobPresentation(storeActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(storeActiveJob)} className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300">{storeActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
                   </div>
-                ) : isRunning && !amazonCrawlerJobs ? <button type="button" onClick={() => { if (window.confirm("Dừng phiên cào hiện tại?")) void handleStop(); }} className="rounded-lg border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300">Dừng phiên cào</button> : null}
-
-                {isRunning || storeActiveJob ? <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">Tạm dừng phiên để hoàn thành link đang cào rồi nghỉ. Dùng nút dừng cạnh từng link để ngắt riêng link đó.</p> : null}
+                ) : isRunning && !amazonCrawlerJobs ? <button type="button" onClick={() => { if (window.confirm("Dừng phiên cào hiện tại?")) void handleStop(); }} className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 dark:border-rose-800 dark:text-rose-300">Dừng phiên cào</button> : null}
               </div>
             </div>
-            <div className="min-w-0 space-y-4">
+            <div className="min-w-0">
 
-          <div role="group" aria-label="Store và Vendor" className="flex h-full min-w-0 flex-col justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 shadow-xs md:grid-cols-2">
+          <div role="group" aria-label="Store và Vendor" className="flex h-full min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs md:grid-cols-2 dark:border-slate-700 dark:bg-slate-900">
           <div className="min-w-0 space-y-2.5">
-          <label className="grid gap-2 text-base font-bold text-slate-900 dark:text-slate-100">
-            <span>2. Store nhận sản phẩm</span>
-            <div className="relative">
-              <span aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md bg-emerald-100 dark:bg-emerald-950/70 text-xs font-bold text-emerald-700 dark:text-emerald-300">S</span>
-              <select aria-label="Store nhận sản phẩm" value={settings.storeId || "capozen"} disabled={isRunning || isCheckingAsins} onChange={(event) => handleStoreChange(event.target.value)} className="min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 py-2 pl-11 pr-8 text-sm font-medium text-slate-900 dark:text-slate-100 disabled:opacity-50">
-                {availableStores.map((store) => <option key={store.storeId} value={store.storeId}>{store.storeId} ({store.shopDomain})</option>)}
-              </select>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-bold text-slate-900 dark:text-slate-100">2. Store nhận sản phẩm</span>
+            <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
+              <button type="button" aria-label="Sửa store" disabled={isRunning} onClick={() => setIsEditStoreOpen(true)} className="text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400">Sửa</button>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+              <button type="button" aria-label="Thêm store" disabled={isRunning} onClick={() => setIsAddStoreOpen(true)} className="text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400">Thêm</button>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+              <button type="button" aria-label="Xóa store" disabled={isRunning} onClick={() => setIsDeleteStoreOpen(true)} className="text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400">Xóa</button>
             </div>
-          </label>
-
-          <div className="flex flex-wrap items-center gap-3 text-xs font-medium">
-            <button type="button" aria-label="Sửa store" disabled={isRunning} onClick={() => setIsEditStoreOpen(true)} className="border-r border-slate-200 dark:border-slate-700 pr-3 text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">Sửa store</button>
-            <button type="button" aria-label="Thêm store" disabled={isRunning} onClick={() => setIsAddStoreOpen(true)} className="border-r border-slate-200 dark:border-slate-700 pr-3 text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">Thêm store</button>
-            <button type="button" aria-label="Xóa store" disabled={isRunning} onClick={() => setIsDeleteStoreOpen(true)} className="text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50">Xóa store</button>
+          </div>
+          <div className="relative">
+            <span aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded bg-emerald-100 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">S</span>
+            <select aria-label="Store nhận sản phẩm" value={settings.storeId || "capozen"} disabled={isRunning || isCheckingAsins} onChange={(event) => handleStoreChange(event.target.value)} className="h-9 min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/60 pl-9 pr-8 text-xs font-medium text-slate-900 disabled:opacity-50 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+              {availableStores.map((store) => <option key={store.storeId} value={store.storeId}>{store.storeId} ({store.shopDomain})</option>)}
+            </select>
           </div>
           {amazonCrawlerJobs !== undefined ? (
-            <label className="grid gap-1.5 pt-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+            <label className="grid gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
               <span>Máy nhận việc cào</span>
               <select
                 aria-label="Máy nhận việc cào"
@@ -2709,7 +2703,7 @@ export function AmazonCrawlerPage({
                     },
                   });
                 }}
-                className="min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                className="h-9 min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/60 px-2.5 text-xs font-medium text-slate-900 disabled:opacity-50 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               >
                 <option value="">Tự động phân bổ ({eligibleCrawlClients.length} máy sẵn sàng)</option>
                 {selectedTargetClientId && !selectedTargetClient ? (
@@ -2737,420 +2731,332 @@ export function AmazonCrawlerPage({
             onReloadImages={() => void refreshImageProfiles().catch(() => setImageProfileMessage("Không tải được Profile ảnh. Kiểm tra kết nối rồi thử lại."))}
           />
           </div>
-              {imageProfileMessage ? <p role="status" className="text-xs text-amber-700 dark:text-amber-300">{imageProfileMessage}</p> : null}
+              {imageProfileMessage ? <p role="status" className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">{imageProfileMessage}</p> : null}
             </div>
-              <section aria-label="Collection, loại sản phẩm & định giá" className="min-w-0 space-y-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 shadow-xs lg:col-span-2">
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">3. Collection, loại sản phẩm & định giá</h2>
-                    <span aria-hidden="true" title="Thiết lập phân loại sản phẩm và quy tắc giá khi đồng bộ sang Shopify" className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">i</span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings.classificationMode !== "manual" ? "Collection tự động khi chạy SEO" : `${activeCollectionIds.length} collection`} · {usesJeminisePreset ? (jeminiseProductType || "Tự nhận diện loại sản phẩm") : usesChillgenPreset ? (chillgenProductType || "Tự nhận diện dòng thảm Chillgen") : (settings.classificationMode === "manual" ? settings.productType || "Chưa chọn loại" : "Loại sản phẩm tự động")} · Giá cộng thêm: {"$"}{settings.priceAddition ?? 0} · Compare-at: {settings.discountPercent ? "Giảm " + settings.discountPercent + "%" : "Không dùng"}</p>
-                </div>
-                <div className="mt-3">      {/* Cấu hình Đồng bộ Shopify, Phân loại & Định giá */}
-      <section className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 2xl:col-span-2">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-              Áp dụng cho store: {activeStoreId}
-            </h2>
-            <button
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-300 transition-colors hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
-              disabled={isRunning}
-              title="Đặt lại cấu hình về mặc định"
-              type="button"
-              onClick={resetCrawlerSettings}
-            >
-              <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-              <span>Reset</span>
-            </button>
-          </div>
-          {settings.storeId && (
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
-              <span>{settings.storeId}</span>
-              {settings.classificationMode === "manual" && selectedCollections.length > 0 && <span>• {selectedCollections.length} collections</span>}
-            </div>
-          )}
-        </div>
-
-
-        {/* Row 1: Collection & Product Type */}
-        <label className="col-span-full flex flex-wrap items-center gap-3 text-sm font-medium text-slate-800 dark:text-slate-200">
-          Collection
-          <select aria-label="Chế độ phân loại" value={settings.classificationMode ?? "automatic"}
-            onChange={event => updateSetting("classificationMode", event.target.value === "manual" ? "manual" : "automatic")}
-            className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-900 dark:text-slate-100">
-            <option value="automatic">Tự động khi chạy SEO</option><option value="manual">Chọn thủ công</option>
-          </select>
-          {settings.classificationMode !== "manual" && <span className="font-normal text-slate-500 dark:text-slate-400">Chọn riêng cho từng sản phẩm khi xử lý SEO.</span>}
-        </label>
-        {usesJeminisePreset && <label className="col-span-full grid gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 sm:max-w-sm">
-          Loại sản phẩm cho lô
-          <select aria-label="Loại sản phẩm cho lô" value={jeminiseProductType} disabled={isRunning || isCheckingAsins}
-            onChange={(event) => {
-              const value = event.target.value;
-              updateCrawlerSession({ jeminiseProductType: value === "Bedding" || value === "Blanket" ? value : "" });
-            }}
-            className="rounded-lg border border-slate-300 bg-slate-50/70 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-900">
-            <option value="">Tự nhận diện theo từng sản phẩm</option>
-            <option value="Bedding">Bedding · 47 biến thể</option>
-            <option value="Blanket">Blanket · 8 biến thể</option>
-          </select>
-        </label>}
-        {usesChillgenPreset && <label className="col-span-full grid gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 sm:max-w-md">
-          Loại thảm cho lô (Chillgen)
-          <select aria-label="Loại thảm cho lô (Chillgen)" value={chillgenProductType} disabled={isRunning || isCheckingAsins}
-            onChange={(event) => {
-              const value = event.target.value;
-              const allowed = new Set([
-                "Rectangular Area Rug",
-                "Round Area Rug",
-                "Shaped Area Rug",
-                "Kitchen Runner",
-                "Hallway Runner",
-                "Doormat",
-              ]);
-              updateCrawlerSession({
-                chillgenProductType: allowed.has(value)
-                  ? (value as typeof chillgenProductType)
-                  : "",
-              });
-            }}
-            className="rounded-lg border border-slate-300 bg-slate-50/70 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-900">
-            <option value="">Tự nhận diện theo từng sản phẩm</option>
-            <option value="Rectangular Area Rug">DES-01 · Thảm chữ nhật (4 size · $31.90–$136.90)</option>
-            <option value="Round Area Rug">DES-02 · Thảm tròn (5 size · $30.90–$124.90)</option>
-            <option value="Shaped Area Rug">DES-03 · Thảm cắt hình / Die-Cut (6 size · $24.90–$123.90)</option>
-            <option value="Kitchen Runner">DES-04A · Thảm bếp / Entryway Runner (6 biến thể · $30.90–$76.90)</option>
-            <option value="Hallway Runner">DES-04B · Thảm hành lang dài (3 size · $54.90–$84.90)</option>
-            <option value="Doormat">DES-05 · Thảm chùi chân Doormat (3 size · $25.90–$34.90)</option>
-          </select>
-        </label>}
-        <div className={settings.classificationMode === "manual" ? "contents" : "hidden"}>
-          <div className="min-w-0 2xl:row-span-2">
-          <CrawlerCollectionPicker key={activeStoreId} collections={availableCollections} selectedIds={activeCollectionIds}
-            isLoading={isLoadingCollections} onToggle={toggleCollection} onSelectAll={handleSelectAllCollections} onClear={handleClearCollections} />
-          </div>
-
-          {/* Product Type selector */}
-          {!usesJeminisePreset && !usesChillgenPreset && <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Loại sản phẩm
-              </label>
-              {settings.productType ? (
-                <button
-                  type="button"
-                  onClick={() => updateSetting("productType", "")}
-                  className="text-xs text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-300 transition-colors"
-                >
-                  Theo gốc Amazon
-                </button>
-              ) : (
-                <span className="text-xs text-slate-500 dark:text-slate-400">
-                  Mặc định Amazon
-                </span>
-              )}
-            </div>
-
-            {/* Store-Scoped Quick Pills & Inline Add */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {currentStoreProductTypes.map((pill) => {
-                const isActive = settings.productType?.toLowerCase() === pill.toLowerCase();
-                return (
-                  <div key={pill} className="group relative inline-flex items-center">
-                    <button
-                      type="button"
-                      className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
-                        isActive
-                          ? "bg-slate-100 dark:bg-slate-700 text-slate-950 dark:text-slate-100 font-semibold shadow-sm"
-                          : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-slate-100"
-                      }`}
-                      onClick={() => updateSetting("productType", isActive ? "" : pill)}
-                    >
-                      {pill}
-                    </button>
-                    {currentStoreProductTypes.length > 1 && (
+              <section aria-label="Collection, loại sản phẩm & định giá" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs lg:col-span-2 dark:border-slate-700 dark:bg-slate-900 [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
+                {(() => {
+                  const sampleBase = 20.0;
+                  const addition = settings.priceAddition ?? 0;
+                  const discount = settings.discountPercent ?? 0;
+                  const selling = sampleBase + addition;
+                  const compareAt = discount > 0 && discount < 100 ? selling / (1 - discount / 100) : undefined;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">3. Phân loại &amp; định giá</h2>
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          Ví dụ: <strong className="font-semibold text-slate-900 dark:text-slate-100">${selling.toFixed(2)}</strong>
+                          <span className="text-slate-500"> (gốc $20)</span>
+                          {compareAt !== undefined ? <> · <span className="line-through">${compareAt.toFixed(2)}</span> (-{discount}%)</> : " · không gạch ngang"}
+                        </span>
+                      </div>
                       <button
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        disabled={isRunning}
+                        title="Đặt lại cấu hình về mặc định"
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveProductType(pill);
-                        }}
-                        className="hidden group-hover:inline-flex ml-0.5 text-xs text-slate-500 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-300 px-0.5"
-                        title={`Bỏ loại '${pill}' khỏi store ${currentStoreId}`}
+                        onClick={resetCrawlerSettings}
                       >
-                        ×
+                        <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                          <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        <span>Reset</span>
                       </button>
-                    )}
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })()}
 
-              {/* Inline Add Button or Input */}
-              {isAddingNewType ? (
-                <div className="inline-flex items-center gap-1 rounded bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-xs border border-slate-300 dark:border-slate-700 shadow-sm">
-                  <input
-                    type="text"
-                    autoFocus
-                    placeholder="Loại mới..."
-                    value={newProductTypeInput}
-                    onChange={(e) => setNewProductTypeInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        handleAddProductType(newProductTypeInput);
-                      } else if (e.key === "Escape") {
-                        setIsAddingNewType(false);
-                        setNewProductTypeInput("");
-                      }
-                    }}
-                    className="w-20 bg-transparent text-xs text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 placeholder:text-slate-500 dark:placeholder:text-slate-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => handleAddProductType(newProductTypeInput)}
-                    className="text-xs text-slate-700 dark:text-slate-300 font-bold hover:text-slate-900 dark:hover:text-slate-100"
-                  >
-                    ✓
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsAddingNewType(false);
-                      setNewProductTypeInput("");
-                    }}
-                    className="text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100"
-                  >
-                    ✕
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setIsAddingNewType(true)}
-                  className="rounded border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-0.5 text-xs text-slate-600 dark:text-slate-400 hover:border-slate-300 dark:hover:border-slate-700 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  title={`Thêm loại sản phẩm mới cho store ${currentStoreId}`}
-                >
-                  + Thêm
-                </button>
-              )}
-            </div>
+                <div className={`grid min-w-0 items-start gap-3 ${usesJeminisePreset || usesChillgenPreset ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
+                  <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                    <span>Collection</span>
+                    <select aria-label="Chế độ phân loại" value={settings.classificationMode ?? "automatic"}
+                      onChange={event => updateSetting("classificationMode", event.target.value === "manual" ? "manual" : "automatic")}
+                      className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                      <option value="automatic">Tự động khi chạy SEO</option>
+                      <option value="manual">Chọn thủ công</option>
+                    </select>
+                  </label>
 
-            {/* Dropdown & Direct Text Input Combo */}
-            <div className="grid min-w-0 gap-1.5 sm:grid-cols-2">
-              <input
-                type="text"
-                aria-label="Loại sản phẩm"
-                placeholder="Hoặc nhập loại khác..."
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-slate-300 dark:focus:border-slate-700 text-sm placeholder:text-slate-500 dark:placeholder:text-slate-400"
-                value={settings.productType || ""}
-                onChange={(e) => updateSetting("productType", e.target.value)}
-              />
-              <select
-                aria-label="Chọn loại sản phẩm"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1.5 text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-slate-300 dark:focus:border-slate-700 text-xs cursor-pointer"
-                value={settings.productType || ""}
-                onChange={(e) => {
-                  if (e.target.value) {
-                    updateSetting("productType", e.target.value);
-                  }
-                }}
-              >
-                <option value="">{`-- Chọn loại SP (${currentStoreId.toUpperCase()}) --`}</option>
-                {Boolean(settings.productType) &&
-                  !storeFilteredProductTypes.some(
-                    (t) => t.value.toLowerCase() === (settings.productType || "").toLowerCase(),
-                  ) && (
-                    <option value={settings.productType}>
-                      {settings.productType} (Tùy chỉnh)
-                    </option>
+                  {usesJeminisePreset && (
+                    <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                      <span>Loại sản phẩm cho lô</span>
+                      <select aria-label="Loại sản phẩm cho lô" value={jeminiseProductType} disabled={isRunning || isCheckingAsins}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          updateCrawlerSession({ jeminiseProductType: value === "Bedding" || value === "Blanket" ? value : "" });
+                        }}
+                        className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                        <option value="">Tự nhận diện theo từng SP</option>
+                        <option value="Bedding">Bedding · 47 biến thể</option>
+                        <option value="Blanket">Blanket · 8 biến thể</option>
+                      </select>
+                    </label>
                   )}
-                {storeFilteredProductTypes.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>}
-        </div>
 
-        {/* Row 2: Price Addition & Compare-At Discount */}
-        <div className="grid gap-4 sm:grid-cols-2 2xl:col-span-2">
-          {/* Price Addition */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 p-3.5">
-            <label className="block text-sm font-bold text-slate-900 dark:text-slate-100">
-              Giá cộng thêm ($)
-            </label>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { label: "+$0", value: 0 },
-                { label: "+$5.99", value: 5.99 },
-                { label: "+$6.95", value: 6.95 },
-                { label: "+$9.99", value: 9.99 },
-                { label: "+$14.99", value: 14.99 },
-              ].map((btn) => (
-                <button
-                  key={btn.label}
-                  type="button"
-                  className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
-                    (settings.priceAddition ?? 0) === btn.value
-                      ? "border-blue-400 dark:border-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 shadow-2xs"
-                      : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  }`}
-                  onClick={() => updateSetting("priceAddition", btn.value)}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
-            <div className="relative">
-              <span className="absolute left-3 top-2 text-sm text-slate-500 dark:text-slate-400 pointer-events-none font-mono">$</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                placeholder="0.00"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-7 pr-3 py-2 text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-slate-300 dark:focus:border-slate-700 font-mono text-sm"
-                value={settings.priceAddition ?? 0}
-                aria-label="Giá cộng thêm ($)"
-                onChange={(e) => {
-                  const val = Math.max(0, Number(e.target.value) || 0);
-                  updateSetting("priceAddition", val);
-                }}
-              />
-            </div>
-          </div>
+                  {usesChillgenPreset && (
+                    <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                      <span>Loại thảm cho lô (Chillgen)</span>
+                      <select aria-label="Loại thảm cho lô (Chillgen)" value={chillgenProductType} disabled={isRunning || isCheckingAsins}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          const allowed = new Set([
+                            "Rectangular Area Rug",
+                            "Round Area Rug",
+                            "Shaped Area Rug",
+                            "Kitchen Runner",
+                            "Hallway Runner",
+                            "Doormat",
+                          ]);
+                          updateCrawlerSession({
+                            chillgenProductType: allowed.has(value)
+                              ? (value as typeof chillgenProductType)
+                              : "",
+                          });
+                        }}
+                        className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                        <option value="">Tự nhận diện theo từng sản phẩm</option>
+                        <option value="Rectangular Area Rug">DES-01 · Thảm chữ nhật ($31.90–$136.90)</option>
+                        <option value="Round Area Rug">DES-02 · Thảm tròn ($30.90–$124.90)</option>
+                        <option value="Shaped Area Rug">DES-03 · Thảm cắt hình ($24.90–$123.90)</option>
+                        <option value="Kitchen Runner">DES-04A · Thảm bếp Runner ($30.90–$76.90)</option>
+                        <option value="Hallway Runner">DES-04B · Thảm hành lang ($54.90–$84.90)</option>
+                        <option value="Doormat">DES-05 · Thảm chùi chân ($25.90–$34.90)</option>
+                      </select>
+                    </label>
+                  )}
 
-          {/* Compare-At Discount % */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200/80 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 p-3.5">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Giá gạch ngang (Compare-At)
-              </label>
-              <span className="text-xs font-mono text-slate-800 dark:text-slate-200 font-bold">
-                {settings.discountPercent ?? 0}%
-              </span>
-            </div>
-            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2">
-              <select
-                className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-slate-300 dark:focus:border-slate-700 text-sm"
-                value={
-                  [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95].includes(
-                    settings.discountPercent ?? 0
-                  )
-                    ? settings.discountPercent ?? 0
-                    : "custom"
-                }
-                onChange={(e) => {
-                  if (e.target.value !== "custom") {
-                    updateSetting("discountPercent", Number(e.target.value));
-                  }
-                }}
-              >
-                <option value={0}>0% (Không dùng)</option>
-                {Array.from({ length: 19 }, (_, i) => (i + 1) * 5).map((pct) => (
-                  <option key={pct} value={pct}>
-                    Giảm {pct}%
-                  </option>
-                ))}
-                {![0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95].includes(
-                  settings.discountPercent ?? 0
-                ) && (
-                  <option value="custom">Tự nhập: {settings.discountPercent}%</option>
-                )}
-              </select>
-              <div className="relative">
-                <input
-                  type="number"
-                  step="1"
-                  min="0"
-                  max="95"
-                  placeholder="%"
-                  className="w-24 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 pr-7 text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-slate-300 dark:focus:border-slate-700 font-mono text-sm text-center"
-                  value={settings.discountPercent ?? 0}
-                  aria-label="Giá gạch ngang (%)"
-                  onChange={(e) => {
-                    const val = Math.min(95, Math.max(0, Number(e.target.value) || 0));
-                    updateSetting("discountPercent", val);
-                  }}
-                />
-                <span className="absolute right-2.5 top-2.5 text-xs text-slate-500 dark:text-slate-400 pointer-events-none">%</span>
-              </div>
-            </div>
-          </div>
-        </div>
+                  <div className="min-w-0 space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">Giá cộng thêm ($)</label>
+                    <div className="relative">
+                      <span className="pointer-events-none absolute left-2.5 top-2 text-xs text-slate-500 font-mono dark:text-slate-400">$</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        placeholder="0.00"
+                        className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-6 pr-2.5 font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        value={settings.priceAddition ?? 0}
+                        aria-label="Giá cộng thêm ($)"
+                        onChange={(e) => {
+                          const val = Math.max(0, Number(e.target.value) || 0);
+                          updateSetting("priceAddition", val);
+                        }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { label: "+$0", value: 0 },
+                        { label: "+$5.99", value: 5.99 },
+                        { label: "+$6.95", value: 6.95 },
+                        { label: "+$9.99", value: 9.99 },
+                        { label: "+$14.99", value: 14.99 },
+                      ].map((btn) => (
+                        <button
+                          key={btn.label}
+                          type="button"
+                          className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                            (settings.priceAddition ?? 0) === btn.value
+                              ? "border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                          }`}
+                          onClick={() => updateSetting("priceAddition", btn.value)}
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-        {/* Live Calculation Preview Box */}
-        {(() => {
-          const sampleBase = 20.0;
-          const addition = settings.priceAddition ?? 0;
-          const discount = settings.discountPercent ?? 0;
-          const selling = sampleBase + addition;
-          const compareAt = discount > 0 && discount < 100 ? selling / (1 - discount / 100) : undefined;
+                  <div className="min-w-0 space-y-1.5">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">Giá gạch ngang (Compare-At)</label>
+                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4.75rem] gap-1.5">
+                      <select
+                        className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        value={
+                          [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95].includes(
+                            settings.discountPercent ?? 0
+                          )
+                            ? settings.discountPercent ?? 0
+                            : "custom"
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== "custom") {
+                            updateSetting("discountPercent", Number(e.target.value));
+                          }
+                        }}
+                      >
+                        <option value={0}>0% (Không dùng)</option>
+                        {Array.from({ length: 19 }, (_, i) => (i + 1) * 5).map((pct) => (
+                          <option key={pct} value={pct}>
+                            Giảm {pct}%
+                          </option>
+                        ))}
+                        {![0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95].includes(
+                          settings.discountPercent ?? 0
+                        ) && (
+                          <option value="custom">Tự nhập: {settings.discountPercent}%</option>
+                        )}
+                      </select>
+                      <div className="relative">
+                        <input
+                          type="number"
+                          step="1"
+                          min="0"
+                          max="95"
+                          placeholder="%"
+                          className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-2 pr-6 text-center font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          value={settings.discountPercent ?? 0}
+                          aria-label="Giá gạch ngang (%)"
+                          onChange={(e) => {
+                            const val = Math.min(95, Math.max(0, Number(e.target.value) || 0));
+                            updateSetting("discountPercent", val);
+                          }}
+                        />
+                        <span className="pointer-events-none absolute right-2 top-2.5 text-[11px] text-slate-500 dark:text-slate-400">%</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
 
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200/80 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-800/80 px-3.5 py-2 text-xs text-slate-600 dark:text-slate-400 2xl:col-span-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-4 w-4 text-slate-500">
-                  <circle cx="9" cy="21" r="1" />
-                  <circle cx="20" cy="21" r="1" />
-                  <path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6" />
-                </svg>
-                <span className="text-slate-600 dark:text-slate-400">
-                  Ví dụ giá cuối:
-                </span>
-                <span className="text-slate-900 dark:text-slate-100">
-                  Bán <strong className="font-bold text-slate-900 dark:text-slate-100">${selling.toFixed(2)}</strong>
-                </span>
-                <span className="text-slate-500 dark:text-slate-400">(Gốc: $20.00)</span>
-                <span>·</span>
-                {compareAt !== undefined ? (
-                  <span className="text-slate-600 dark:text-slate-400">
-                    Compare-at: <span className="line-through">${compareAt.toFixed(2)}</span>
-                    <span className="ml-1 text-slate-700 dark:text-slate-300 font-semibold">(-{discount}%)</span>
-                  </span>
-                ) : (
-                  <span className="text-slate-600 dark:text-slate-400">Compare-at: Không dùng</span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                <span>{settings.storeId || "capozen"}</span>
-                {settings.productType && <span>• {settings.productType}</span>}
-              </div>
-            </div>
-          );
-        })()}
-      </section></div>
-                <label className="flex cursor-pointer items-start gap-3 text-sm text-slate-900 dark:text-slate-100">
-                  <input type="checkbox" className="peer sr-only" checked={settings.autoSyncAfterSeo ?? true}
-                    onChange={(event) => updateSetting("autoSyncAfterSeo", event.target.checked)} />
-                  <span aria-hidden="true" className="relative mt-0.5 h-6 w-11 shrink-0 rounded-full bg-slate-300 dark:bg-slate-700 transition-colors peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400 after:content-[''] after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow-xs after:transition-transform peer-checked:after:translate-x-5" />
-                  <span><strong className="font-bold">Tự sync sau Codex SEO</strong>
-                    <span className="mt-0.5 block max-w-[85ch] text-xs leading-5 text-slate-600 dark:text-slate-400">Chờ SEO và ảnh hoàn tất, tự sync lên Shopify ở trạng thái nháp (Draft). Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.</span>
-                  </span>
-                </label>
+                <div className={settings.classificationMode === "manual" ? "grid min-w-0 items-start gap-3 border-t border-slate-100 pt-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] dark:border-slate-800" : "hidden"}>
+                  <div className="min-w-0">
+                    <CrawlerCollectionPicker key={activeStoreId} collections={availableCollections} selectedIds={activeCollectionIds}
+                      isLoading={isLoadingCollections} onToggle={toggleCollection} onSelectAll={handleSelectAllCollections} onClear={handleClearCollections} />
+                  </div>
+
+                  {!usesJeminisePreset && !usesChillgenPreset && <div className="min-w-0 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-semibold text-slate-900 dark:text-slate-100">Loại sản phẩm</label>
+                      {settings.productType ? (
+                        <button
+                          type="button"
+                          onClick={() => updateSetting("productType", "")}
+                          className="text-xs text-slate-600 transition-colors hover:text-rose-700 dark:text-slate-400 dark:hover:text-rose-300"
+                        >
+                          Theo gốc Amazon
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-500 dark:text-slate-400">Mặc định Amazon</span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {currentStoreProductTypes.map((pill) => {
+                        const isActive = settings.productType?.toLowerCase() === pill.toLowerCase();
+                        return (
+                          <div key={pill} className="group relative inline-flex items-center">
+                            <button
+                              type="button"
+                              className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
+                                isActive
+                                  ? "bg-slate-200 font-semibold text-slate-950 dark:bg-slate-700 dark:text-slate-100"
+                                  : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-700"
+                              }`}
+                              onClick={() => updateSetting("productType", isActive ? "" : pill)}
+                            >
+                              {pill}
+                            </button>
+                            {currentStoreProductTypes.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveProductType(pill);
+                                }}
+                                className="ml-0.5 hidden px-0.5 text-xs text-slate-500 hover:text-rose-700 group-hover:inline-flex dark:text-slate-400 dark:hover:text-rose-300"
+                                title={`Bỏ loại '${pill}' khỏi store ${currentStoreId}`}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {isAddingNewType ? (
+                        <div className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs dark:border-slate-700 dark:bg-slate-900">
+                          <input
+                            type="text"
+                            autoFocus
+                            placeholder="Loại mới..."
+                            value={newProductTypeInput}
+                            onChange={(e) => setNewProductTypeInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleAddProductType(newProductTypeInput);
+                              } else if (e.key === "Escape") {
+                                setIsAddingNewType(false);
+                                setNewProductTypeInput("");
+                              }
+                            }}
+                            className="w-20 bg-transparent text-xs text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:text-slate-100"
+                          />
+                          <button type="button" onClick={() => handleAddProductType(newProductTypeInput)} className="text-xs font-bold text-slate-700 hover:text-slate-900 dark:text-slate-300">✓</button>
+                          <button type="button" onClick={() => { setIsAddingNewType(false); setNewProductTypeInput(""); }} className="text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400">✕</button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setIsAddingNewType(true)}
+                          className="rounded border border-dashed border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
+                          title={`Thêm loại sản phẩm mới cho store ${currentStoreId}`}
+                        >
+                          + Thêm
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid min-w-0 gap-1.5 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        aria-label="Loại sản phẩm"
+                        placeholder="Hoặc nhập loại khác..."
+                        className="h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 placeholder:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        value={settings.productType || ""}
+                        onChange={(e) => updateSetting("productType", e.target.value)}
+                      />
+                      <select
+                        aria-label="Chọn loại sản phẩm"
+                        className="h-9 w-full cursor-pointer rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        value={settings.productType || ""}
+                        onChange={(e) => {
+                          if (e.target.value) updateSetting("productType", e.target.value);
+                        }}
+                      >
+                        <option value="">{`-- Chọn loại SP (${currentStoreId.toUpperCase()}) --`}</option>
+                        {Boolean(settings.productType) &&
+                          !storeFilteredProductTypes.some((t) => t.value.toLowerCase() === (settings.productType || "").toLowerCase()) && (
+                            <option value={settings.productType}>{settings.productType} (Tùy chỉnh)</option>
+                          )}
+                        {storeFilteredProductTypes.map((t) => (
+                          <option key={t.value} value={t.value}>{t.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>}
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                  <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs text-slate-800 dark:text-slate-200" title="Chờ SEO và ảnh hoàn tất, tự sync lên Shopify ở trạng thái nháp (Draft). Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.">
+                    <input type="checkbox" className="peer sr-only" checked={settings.autoSyncAfterSeo ?? true}
+                      onChange={(event) => updateSetting("autoSyncAfterSeo", event.target.checked)} />
+                    <span aria-hidden="true" className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-xs after:transition-transform peer-checked:after:translate-x-4 after:content-[''] dark:bg-slate-700" />
+                    <span className="font-semibold">Tự sync sau Codex SEO</span>
+                    <span className="hidden text-slate-500 sm:inline dark:text-slate-400">· tự đẩy Draft khi SEO &amp; ảnh xong</span>
+                  </label>
+                  <div className="flex items-center gap-3 text-xs">
+                    {startBlockers.length > 0 && (
+                      <span className="font-medium text-amber-700 dark:text-amber-300">{startBlockers.join(" ")}</span>
+                    )}
+                    <button aria-expanded={isAdvancedOpen} className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" type="button" onClick={toggleCrawlerAdvancedOpen}>
+                      {isAdvancedOpen ? "Ẩn" : "Hiện"} cài đặt nâng cao
+                    </button>
+                  </div>
+                </div>
               </section>
-            <div className="min-w-0 space-y-3 lg:col-span-2">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-3 text-xs text-slate-600 dark:text-slate-400 shadow-xs">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span aria-hidden="true" className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${startBlockers.length === 0 ? "bg-blue-600" : "bg-amber-500"}`}>
-            {startBlockers.length === 0 ? "i" : "!"}
-          </span>
-          <p className="min-w-0">
-            <strong className="mr-2 font-bold text-slate-900 dark:text-slate-100">{startBlockers.length === 0 ? "Sẵn sàng chạy crawl" : "Chưa sẵn sàng chạy crawl"}</strong>
-            <span>{startBlockers.length === 0 ? `Đã cấu hình nguồn ASIN, store, collection và quy tắc giá. Nhấn "Bắt đầu cào" để tạo phiên crawl và gửi ${urls.length} link vào hàng đợi.` : startBlockers.join(" ")}</span>
-          </p>
-        </div>
-        <button aria-expanded={isAdvancedOpen} className="shrink-0 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100" type="button" onClick={toggleCrawlerAdvancedOpen}>
-          {isAdvancedOpen ? "Ẩn" : "Hiện"} cài đặt nâng cao
-        </button>
-      </div>
       {isAdvancedOpen ? (
-        <div className="grid gap-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 p-4 shadow-xs sm:grid-cols-3">
+        <div className="grid gap-3 rounded-xl border border-slate-300 bg-white p-4 shadow-xs sm:grid-cols-3 lg:col-span-2 dark:border-slate-700 dark:bg-slate-800">
           <NumberSetting label="Product threads" min={1} max={16} value={settings.productThreads} onChange={(value) => updateSetting("productThreads", value)} />
           <NumberSetting label="Variant threads" min={1} max={32} value={settings.variantThreads} onChange={(value) => updateSetting("variantThreads", value)} />
           <NumberSetting label="HTTP threads" min={1} max={64} value={settings.urllibThreads} onChange={(value) => updateSetting("urllibThreads", value)} />
@@ -3158,8 +3064,8 @@ export function AmazonCrawlerPage({
           <NumberSetting label="Tabs / profile" min={1} max={12} value={settings.browserTabs} onChange={(value) => updateSetting("browserTabs", value)} />
           <NumberSetting label="CAPTCHA timeout (s)" min={30} max={900} value={settings.captchaTimeoutSeconds} onChange={(value) => updateSetting("captchaTimeoutSeconds", value)} />
           <NumberSetting label="Matrix cap" min={1} max={5000} value={settings.maxMatrixVariants} onChange={(value) => updateSetting("maxMatrixVariants", value)} />
-          <label className="grid gap-1 text-sm text-slate-700 dark:text-slate-300">Amazon ZIP<input className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2" value={settings.amazonZip} onChange={(event) => updateSetting("amazonZip", event.target.value)} /></label>
-          <label className="grid gap-1 text-sm text-slate-700 dark:text-slate-300">Chỉ định Agent group (không bắt buộc)<input className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2" value={settings.allowedAgentGroup ?? ""} onChange={(event) => updateSetting("allowedAgentGroup", event.target.value.trim() || undefined)} placeholder="Ví dụ: amazon-us" /></label>
+          <label className="grid gap-1 text-sm text-slate-700 dark:text-slate-300">Amazon ZIP<input className="rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900" value={settings.amazonZip} onChange={(event) => updateSetting("amazonZip", event.target.value)} /></label>
+          <label className="grid gap-1 text-sm text-slate-700 dark:text-slate-300">Chỉ định Agent group (không bắt buộc)<input className="rounded-lg border border-slate-300 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900" value={settings.allowedAgentGroup ?? ""} onChange={(event) => updateSetting("allowedAgentGroup", event.target.value.trim() || undefined)} placeholder="Ví dụ: amazon-us" /></label>
           <p className="self-end text-xs text-slate-600 dark:text-slate-400">Chế độ ẩn/hiện Chrome được đặt riêng trên từng Windows Agent.</p>
           <details className="sm:col-span-3">
             <summary className="cursor-pointer text-sm font-semibold text-blue-700 dark:text-blue-300">Giới hạn thời gian xử lý</summary>
@@ -3178,7 +3084,6 @@ export function AmazonCrawlerPage({
           </details>
         </div>
       ) : null}
-            </div>
           </section>
           <CrawlerDialog title="Thay danh sách cào?" isOpen={pendingFilterAsin !== null} onClose={() => handleResolveFilterAsin(false)}>
             <p className="text-sm leading-6 text-slate-600 dark:text-slate-400">Danh sách hiện tại có {urls.length} dòng. Dùng ASIN {pendingFilterAsin} sẽ thay toàn bộ danh sách này. Collection và giá vẫn giữ nguyên; thao tác này chưa bắt đầu cào.</p>
@@ -3270,8 +3175,8 @@ export function AmazonCrawlerPage({
           <p className="mt-1">{handoverError}</p>
         </div>
       )}
-          <div aria-label="Thao tác phiên cào" className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 px-4 py-2.5 shadow-[0_-4px_24px_-12px_#0f172a40] backdrop-blur-sm">
-            <div className="w-full min-w-0 text-xs text-slate-600 dark:text-slate-400 2xl:w-auto 2xl:flex-1">
+          <div aria-label="Thao tác phiên cào" className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 px-4 py-2.5 shadow-[0_-4px_24px_-12px_#0f172a40] backdrop-blur-sm dark:border-slate-700 dark:bg-slate-900/95">
+            <div className="w-full min-w-0 text-xs text-slate-600 lg:w-auto lg:flex-1 dark:text-slate-400">
               <p className="sr-only">{statusJob ? `Phiên ${statusJob.jobId.slice(0, 8)} · Store ${statusJob.settings.storeId || "capozen"}` : `${activeStoreId} · ${inputAnalysis.validCount} ASIN`} · {settings.classificationMode !== "manual" ? "Codex tự phân loại" : `${activeCollectionIds.length} collection · ${settings.productType || "Loại gốc Amazon"}`}</p>
               <CrawlStatusNotice id="crawler-start-readiness" status={crawlStatus} errors={isCheckingAsins && !isRunning && !statusJob ? [] : statusErrors} />
               {statusJob && <CrawlTaskControls tasks={stickyTaskControls} isDisabled={isJobSnapshotStale || controlledJobId !== null}
@@ -3279,19 +3184,48 @@ export function AmazonCrawlerPage({
               {finishedBeforeStop && (statusJob?.jobId ?? recentStoreJob?.jobId) === finishedBeforeStop.jobId &&
                 <p role="status" className="mt-1">{finishedBeforeStop.asin} đã kết thúc trước khi nhận yêu cầu dừng.</p>}
             </div>
-            <div className="flex w-full flex-wrap items-center justify-end gap-4 2xl:w-auto">
-              {!hasSavedStoreConfig ? <button type="button" className="min-h-9 text-sm font-medium text-blue-700 dark:text-blue-300" onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}
-              <button type="button" className="min-h-9 text-sm font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100" onClick={() => setWorkspaceSection("results")}>{progress ? `${progress.completed}/${progress.total} link · ` : urls.length > 0 ? `${urls.length}/${urls.length} link · ` : ""}Phiên & kết quả →</button>
+            <div className="flex w-full flex-wrap items-center justify-end gap-3 lg:w-auto">
+              {!hasSavedStoreConfig ? <button type="button" className="min-h-9 text-xs font-medium text-blue-700 dark:text-blue-300" onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}
+              <button type="button" className="min-h-9 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" onClick={() => setWorkspaceSection("results")}>{progress ? `${progress.completed}/${progress.total} link · ` : urls.length > 0 ? `${urls.length}/${urls.length} link · ` : ""}Phiên &amp; kết quả →</button>
               {startCrawlButton}
             </div>
           </div>
           </div>
-          <aside aria-label={isEtsy ? "Kiểm tra listing Etsy" : "Kiểm tra ASIN trên Shopify"} className="min-w-0 xl:sticky xl:top-20 xl:max-h-[calc(100dvh-6rem)] xl:overflow-y-auto">
-            {isEtsy ? <EtsyListingPanel key={`etsy:${activeStoreId}`} storeId={activeStoreId} client={etsyClient} isBusy={isRunning || isCheckingAsins}
-              onUseListing={listingId => { setCrawlerUrlText(listingId); setAsinPreflightError(null); crawlerInputRef.current?.focus(); }} />
-              : <ShopifyAsinFilterPanel key={activeStoreId} storeId={activeStoreId} filterShopifyAsins={filterShopifyAsins}
-                onSelectAsin={handleSelectFilterAsin} isSelectionDisabled={isRunning || isCheckingAsins} />}
-          </aside>
+
+          <div hidden={!isShopifyFilterOpen} className="fixed inset-0 z-40">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Đóng bộ lọc Shopify"
+              onClick={() => setIsShopifyFilterOpen(false)}
+              className="absolute inset-0 bg-slate-900/30 backdrop-blur-[1px]"
+            />
+            <aside
+              aria-label={isEtsy ? "Kiểm tra listing Etsy" : "Kiểm tra ASIN trên Shopify"}
+              className="absolute inset-y-0 right-0 flex w-full max-w-lg flex-col border-l border-slate-200 bg-white shadow-xl dark:border-slate-700 dark:bg-slate-900"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">{isEtsy ? "Kiểm tra listing Etsy" : "Lọc ASIN trên Shopify"}</h2>
+                <button
+                  type="button"
+                  aria-label="Đóng"
+                  onClick={() => setIsShopifyFilterOpen(false)}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                >
+                  Đóng
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {isEtsy ? <EtsyListingPanel key={`etsy:${activeStoreId}`} storeId={activeStoreId} client={etsyClient} isBusy={isRunning || isCheckingAsins}
+                  onUseListing={listingId => { setCrawlerUrlText(listingId); setAsinPreflightError(null); setIsShopifyFilterOpen(false); crawlerInputRef.current?.focus(); }} />
+                  : <ShopifyAsinFilterPanel key={activeStoreId} storeId={activeStoreId} filterShopifyAsins={filterShopifyAsins}
+                    onSelectAsin={async (asin) => {
+                      const applied = await handleSelectFilterAsin(asin);
+                      if (applied) setIsShopifyFilterOpen(false);
+                      return applied;
+                    }} isSelectionDisabled={isRunning || isCheckingAsins} />}
+              </div>
+            </aside>
           </div>
         </>}
         results={<>
