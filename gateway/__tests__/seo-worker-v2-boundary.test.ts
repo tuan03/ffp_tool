@@ -213,6 +213,85 @@ test("Preaureum worker keeps the wallet out of research, SEO drafts and crawler 
   }
 });
 
+test("Preaureum Amazon workflow enforces configured Leather Handbag fixedProductType", async () => {
+  const profile = resolveStoreProfile({ profileId: "preaureum-handbags", storeId: "preaureum" });
+  assert.ok(profile);
+  const original = {
+    crawlerClassificationMode: "automatic",
+    crawlerConfiguredProductType: "Leather Handbag",
+    preset: "preaureum_handbag_wallet_v1",
+    variants: [
+      { options: { Size: 'Medium (11.4" W x 7.9" H x 4.7" D)', "Would you like to purchase a matching Leather Long Wallet?": "No, thank you" } },
+      { options: { Size: 'Medium (11.4" W x 7.9" H x 4.7" D)', "Would you like to purchase a matching Leather Long Wallet?": "Yes, I want to" } },
+    ],
+  };
+  const input = { ...enqueue.input, niche: profile.niche, storeProfile: profile };
+  const job = normalizePersisted({
+    ...enqueue,
+    input,
+    execution: { ...enqueue.execution, storeId: "preaureum", source: "amazon", originalSnapshot: original },
+    id: "preaureum-fixed-type-job",
+    storeId: "preaureum",
+    source: "amazon",
+    sourceIdentity: "preaureum-123",
+    original,
+    inputHash: "hash",
+    settings: { provider: "codex_mcp", batchSize: 1, version: 1, language: "English", instructions: "" },
+    status: "IN_PROGRESS",
+    checkpoints: { analysis: {}, research: {} },
+    createdAt: 1,
+    updatedAt: 1,
+  } as GptSeoJob);
+  let saved: unknown;
+  const repository = {
+    checkpointReceipt: async () => null,
+    readJob: async () => job,
+    saveCheckpoint: async (_token: string, _lease: unknown, payload: { payload: unknown }) => { saved = payload.payload; return {}; },
+  } as unknown as SeoWorkerRepository;
+  const handbagCategory = {
+    ...beddingCategory,
+    name: "Satchel Bags",
+    fullName: "Apparel & Accessories > Handbags, Wallets & Cases > Handbags > Satchel Bags",
+  };
+  const workflow = createWorkerWorkflow(repository, {
+    checkSource: async () => undefined,
+    classificationCatalog: async () => ({ collections: [{ id: "collection-1", title: "Floral", description: "" }], productTypes: ["Leather Handbag"] }),
+    categoryMetafields: async () => ({ ...categoryContext, storeId: "preaureum" }),
+    taxonomyCategoryResolve: async () => handbagCategory,
+  });
+  const lease = { jobId: job.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
+  const context = await workflow.context("token", lease);
+  assert.equal(context.classification?.fixedProductType, "Leather Handbag");
+  assert.ok(context.walletPolicy?.allowedFaq);
+
+  const searchIntents = testSearchIntents("floral leather handbag", ["image-1"]);
+  const baseClassification = {
+    status: "ready",
+    collectionId: "collection-1",
+    productType: "Tote Bag",
+    taxonomyCategoryId: handbagCategory.id,
+    categoryMetafields: categoryProposal,
+    reason: "Floral leather handbag",
+    seoTagProfile: { product: "Leather Handbag", theme: "Flowers", audience: "", occasion: "", isPersonalized: false },
+    evidence: { imageIds: ["image-1"], visualTheme: "Flowers", collectionTheme: "Floral", alternatives: [] },
+    searchIntents,
+  };
+  await assert.rejects(
+    workflow.submit("token", lease, "wrong-type", {
+      draft: { productTitle: "Floral Handbag", aeo_faq: [context.walletPolicy.allowedFaq] },
+      alts: { "image-1": "Floral handbag" },
+      classification: baseClassification,
+    }),
+    /CLASSIFICATION_INVALID|PRODUCT_TYPE/i,
+  );
+  await workflow.submit("token", lease, "right-type", {
+    draft: { productTitle: "Floral Handbag", aeo_faq: [context.walletPolicy.allowedFaq] },
+    alts: { "image-1": "Floral handbag" },
+    classification: { ...baseClassification, productType: "Leather Handbag" },
+  });
+  assert.equal((saved as { classification?: { productType?: string } }).classification?.productType, "Leather Handbag");
+});
+
 test("crawler classification is required in manual and automatic modes but never enabled for Auto SEO", async () => {
   for (const { source, classificationMode } of [
     { source: "amazon", classificationMode: "automatic" },

@@ -799,6 +799,15 @@ async function processClaim(
                         : claim.settings.productType === "Bedding" || claim.settings.productType === "Blanket"
                         ? claim.settings.productType : baseNormalizedProduct.productType,
                   }
+                : !isEtsyClaim && (
+                    targetStore.toLowerCase().startsWith("preaureum")
+                    || claim.settings.profileSlug === "preaurem"
+                    || claim.settings.profileSlug === "preaureum"
+                    || String(baseNormalizedProduct.preset ?? "").startsWith("preaureum_handbag_")
+                  )
+                ? {
+                    crawlerConfiguredProductType: "Leather Handbag",
+                  }
                 : {}),
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
               ...((claim.settings.profileSlug ?? "default") === "default" ? { crawlerSizeOptionsVersion: 1 } : {}),

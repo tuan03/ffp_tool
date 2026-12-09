@@ -5,8 +5,8 @@ const WALLET = /\b(?:wallets?|billfolds?|card[ -]?holders?|coin purses?)\b/i;
 const HANDBAG = /\b(?:hand[ -]?bags?|bags?|satchels?|totes?|purses?|crossbody)\b/i;
 const BUNDLE = /\b(?:(?:handbags?|bags?|satchels?|totes?|purses?)\s+(?:gift\s+)?(?:sets?|bundles?|duos?)|(?:two|2)[ -]?(?:pieces?|packs?)|(?:bundle|set) of (?:two|2))\b/i;
 const INCLUSION_CLAIM = /\b(?:includ(?:e|es|ed|ing)|comes? with|sold together|bundled|sold as (?:a )?set)\b/i;
-const NO_WALLET = /^(?:no|none|without (?:a |the |matching )?wallet|(?:hand)?bag only)$/i;
-const ADD_WALLET = /^(?:yes|(?:add|with) (?:a |the |matching )?wallet|(?:hand)?bag (?:with|\+) (?:a |the |matching )?wallet)$/i;
+const NO_WALLET = /^(?:no(?:,\s*thank you|\s+thanks?)?|none|without (?:a |the |matching )?wallet|(?:hand)?bag only)$/i;
+const ADD_WALLET = /^(?:yes(?:,\s*i want to)?|(?:add|with) (?:a |the |matching )?wallet|(?:hand)?bag (?:with|\+) (?:a |the |matching )?wallet)$/i;
 
 const WALLET_FAQ: GeneratedFaqItem = Object.freeze({
   question: "Is the matching wallet included?",

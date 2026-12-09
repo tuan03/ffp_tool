@@ -247,6 +247,36 @@ test("Preaureum SEO reserves an optional wallet for a verified FAQ and visual al
   assert.equal(validateExternalSeoAnalysis(input, {
     ...analysis, physicalProductIdentity: "Floral zip-around wallet",
   }).understanding.physicalProductIdentity, "Floral zip-around wallet");
+
+  const presetWalletSnapshot = {
+    preset: "preaureum_handbag_wallet_v1",
+    variants: [
+      {
+        options: {
+          Size: 'Medium (11.4" W x 7.9" H x 4.7" D)',
+          "Would you like to purchase a matching Leather Long Wallet?": "No, thank you",
+        },
+      },
+      {
+        options: {
+          Size: 'Medium (11.4" W x 7.9" H x 4.7" D)',
+          "Would you like to purchase a matching Leather Long Wallet?": "Yes, I want to",
+        },
+      },
+    ],
+  };
+  const { output: presetOutput } = await finalize(draft, alts, presetWalletSnapshot);
+  assert.equal(presetOutput.aeo_faq?.[2]?.answer, draft.aeo_faq[2]?.answer);
+
+  const presetSizeOnlySnapshot = {
+    preset: "preaureum_handbag_v1",
+    variants: [
+      { options: { Size: 'Medium (11.4" W x 7.9" H x 4.7" D)' } },
+      { options: { Size: 'Large (13.8" W x 10.6" H x 5.5" D)' } },
+      { options: { Size: 'X-Large (16.1" W x 13.4" H x 7.5" D)' } },
+    ],
+  };
+  await assert.rejects(finalize(draft, alts, presetSizeOnlySnapshot), /draft\.aeo_faq/);
 });
 test("external analysis rejects evidence for another product image", () => {
   assert.throws(() => validateExternalSeoAnalysis(input, { physicalProductIdentity: "rug", evidence: [{ imageId: "wrong", observation: "red" }] }), /image|evidence/i);

@@ -47,6 +47,37 @@ export function toProductIdentityTitleCase(value: string): string {
     .join(" ");
 }
 
+const GENERIC_TITLE_TOKENS = new Set([
+  "a",
+  "an",
+  "and",
+  "bag",
+  "bags",
+  "custom",
+  "for",
+  "gift",
+  "gifts",
+  "handbag",
+  "handbags",
+  "in",
+  "leather",
+  "of",
+  "on",
+  "personalised",
+  "personalized",
+  "pu",
+  "purse",
+  "satchel",
+  "style",
+  "the",
+  "to",
+  "tote",
+  "with",
+  "woman",
+  "women",
+  "womens",
+]);
+
 export function hasProductIdentityInTitle(
   title: string,
   identity: StoreProductTitleIdentity,
@@ -54,6 +85,19 @@ export function hasProductIdentityInTitle(
   return identity.acceptedTerms.some((term) =>
     term.trim().length > 0 && identityPattern(term).test(title),
   );
+}
+
+export function hasDistinctiveTitleMotif(
+  title: string,
+  identity: StoreProductTitleIdentity,
+): boolean {
+  let remainder = title;
+  for (const term of [identity.preferredTerm, ...identity.acceptedTerms]) {
+    if (!term.trim()) continue;
+    remainder = remainder.replace(new RegExp(identityPattern(term).source, "gi"), "$1 ");
+  }
+  const tokens = remainder.toLowerCase().match(/[a-z0-9]+/g) ?? [];
+  return tokens.some((token) => !GENERIC_TITLE_TOKENS.has(token));
 }
 
 export function ensureProductIdentityInTitle(

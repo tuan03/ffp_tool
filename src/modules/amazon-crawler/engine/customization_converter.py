@@ -29,20 +29,47 @@ _PREAUREM_SMALL_RE = re.compile(r"small", re.I)
 _PREAUREM_SIZE_LABELS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(r"(?<![A-Za-z0-9])4\s*x[\s-]*large(?![A-Za-z0-9])", re.I),
-        '4X-Large (16.1" W × 13.4" H × 7.5" D)',
+        '4X-Large (16.1" W x 13.4" H x 7.5" D)',
     ),
     (
         re.compile(r"(?<![A-Za-z0-9])x[\s-]*large(?![A-Za-z0-9])", re.I),
-        'X-Large (16.1" W × 13.4" H × 7.5" D)',
+        'X-Large (16.1" W x 13.4" H x 7.5" D)',
     ),
     (
         re.compile(r"(?<![A-Za-z0-9])large(?![A-Za-z0-9])", re.I),
-        'Large (13.8" W × 10.6" H × 5.5" D)',
+        'Large (13.8" W x 10.6" H x 5.5" D)',
     ),
     (
         re.compile(r"(?<![A-Za-z0-9])medium(?![A-Za-z0-9])", re.I),
-        'Medium (11.4" W × 7.9" H × 4.7" D)',
+        'Medium (11.4" W x 7.9" H x 4.7" D)',
     ),
+)
+_PREAUREM_BACKGROUND_RE = re.compile(
+    r"\b(?:remove|erase|delete|strip|clear|cut\s*out|transparent)\s+(?:the\s+|photo\s+|image\s+|picture\s+)?background\b"
+    r"|\bbackground\s+removal\b"
+    r"|\b(?:bag|handbag|leather|canvas|pattern|choose|select|pick|change|custom)\s+(?:your\s+)?(?:handbag\s+|bag\s+)?background\b"
+    r"|\bbackground\s+(?:and\s+bottom\s+)?(?:color|colour|style|pattern|option|choice|theme|design|leather|print)\b",
+    re.I,
+)
+_PREAUREM_NON_VARIANT_SIZE_RE = re.compile(
+    r"\b(?:font|text|letter|photo|image|picture|name|print|monogram)\s+size\b",
+    re.I,
+)
+_PREAUREM_VARIANT_CHOOSER_LABEL_RE = re.compile(
+    r"\b(?:choose|select|pick)?\s*(?:the\s+|your\s+|bag\s+|handbag\s+)?size\b"
+    r"|\b(?:choose|select|pick)?\s*(?:the\s+|your\s+)?(?:material|leather(?:\s+type|\s+material)?|fabric)\b"
+    r"|\bwallets?\b"
+    r"|\bnumber\s+of\s+items?\b|\bitem\s+count\b|\bquantity\b"
+    r"|\b(?:choose|select)\s+(?:your\s+)?customization\s+type\b",
+    re.I,
+)
+_PREAUREM_TYPE_CHOOSER_LABEL_RE = re.compile(
+    r"\b(?:choose|select)\s+(?:your\s+)?(?:product|bag)\s+type\b|\bchoose\s+type\b",
+    re.I,
+)
+_PREAUREM_VARIANT_CHOOSER_OPTION_RE = re.compile(
+    r"^\s*(?:x[\s-]*small|small|medium|large|x[\s-]*large|xl|4x[\s-]*large|pu\s+leather|twill\s+faux\s+leather|top\s+grain\s+leather|genuine\s+leather|only\s+custom\s+text|no\s+design|handbag\s+only|bag\s+only|handbag\s*\+\s*wallet|bag\s*\+\s*wallet|wallet\s+only|handbag|wallet)\b",
+    re.I,
 )
 
 
@@ -725,14 +752,207 @@ def _expand_design_variants(bases: list[dict], customization: dict | None, by_as
     return expanded
 
 
-def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
+def detect_preaureum_background_customization(customization: dict[str, Any] | None) -> str | None:
+    """Detect bag-background selector or photo background-removal option choosers unsupported by PreAureum."""
+    if not isinstance(customization, dict):
+        return None
+    groups: list[dict[str, Any]] = []
+    for key in ("optionGroups", "pricingGroups"):
+        entries = customization.get(key)
+        if isinstance(entries, list):
+            groups.extend(entry for entry in entries if isinstance(entry, dict))
+    pricing = customization.get("pricing")
+    if isinstance(pricing, dict) and isinstance(pricing.get("paidOptionGroups"), list):
+        groups.extend(entry for entry in pricing["paidOptionGroups"] if isinstance(entry, dict))
+    for control in groups:
+        label = str(control.get("label") or "").strip()
+        if _PREAUREM_BACKGROUND_RE.search(label):
+            return label
+        for option in control.get("options") or []:
+            if not isinstance(option, dict):
+                continue
+            option_label = str(option.get("label") or "").strip()
+            if _PREAUREM_BACKGROUND_RE.search(option_label):
+                return f"{label}: {option_label}" if label else option_label
+    return None
+
+
+def _contains_string_value(node: Any, needles: set[str]) -> bool:
+    if not needles:
+        return False
+    if isinstance(node, str):
+        return node in needles
+    if isinstance(node, dict):
+        return any(_contains_string_value(value, needles) for value in node.values())
+    if isinstance(node, list):
+        return any(_contains_string_value(item, needles) for item in node)
+    return False
+
+
+def _is_preaureum_variant_option_group(group: dict[str, Any]) -> bool:
+    label = str(group.get("label") or "").strip()
+    if _PREAUREM_NON_VARIANT_SIZE_RE.search(label):
+        return False
+    if _PREAUREM_VARIANT_CHOOSER_LABEL_RE.search(label):
+        return True
+    option_labels = [
+        str(option.get("label") or "").strip()
+        for option in group.get("options") or []
+        if isinstance(option, dict) and str(option.get("label") or "").strip()
+    ]
+    if _PREAUREM_TYPE_CHOOSER_LABEL_RE.search(label):
+        return bool(option_labels) and any(_PREAUREM_VARIANT_CHOOSER_OPTION_RE.search(opt) for opt in option_labels)
+    if option_labels and all(_PREAUREM_VARIANT_CHOOSER_OPTION_RE.search(opt) for opt in option_labels):
+        return True
+    return False
+
+
+def _remove_selected_option_choosers(
+    customization: dict[str, Any] | None,
+    *,
+    remove_free_group: Callable[[dict[str, Any]], bool],
+) -> dict[str, Any] | None:
     if customization is None:
         return None
     filtered = deepcopy(customization)
-    filtered["optionGroups"] = []
-    filtered["controlOrder"] = [entry for entry in filtered.get("controlOrder", []) if entry.get("type") != "option"]
+    kept_free_groups: list[dict[str, Any]] = []
+    removed_groups: list[dict[str, Any]] = []
+    for candidate in filtered.get("optionGroups") or []:
+        if not isinstance(candidate, dict):
+            continue
+        if remove_free_group(candidate):
+            removed_groups.append(candidate)
+        else:
+            kept_free_groups.append(candidate)
     pricing = filtered.get("pricing")
     if isinstance(pricing, dict):
+        for candidate in pricing.get("paidOptionGroups") or []:
+            if isinstance(candidate, dict):
+                removed_groups.append(candidate)
+    for candidate in filtered.get("pricingGroups") or []:
+        if isinstance(candidate, dict):
+            removed_groups.append(candidate)
+
+    kept_free_ids: set[str] = {
+        str(group.get("id")) for group in kept_free_groups if isinstance(group.get("id"), str) and group.get("id")
+    }
+    removed_ids: set[str] = {
+        str(group.get("id")) for group in removed_groups if isinstance(group.get("id"), str) and group.get("id")
+    }
+    component_types = filtered.get("componentTypes")
+    if isinstance(component_types, dict):
+        for component_id, component_type in list(component_types.items()):
+            if component_type == OPTION_CHOOSER and str(component_id) not in kept_free_ids:
+                removed_ids.add(str(component_id))
+
+    removed_choice_ids: set[str] = set()
+    removed_asset_urls: set[str] = set()
+    for group in removed_groups:
+        for option in group.get("options") or []:
+            if not isinstance(option, dict):
+                continue
+            option_id = option.get("id")
+            if isinstance(option_id, str) and option_id:
+                removed_choice_ids.add(option_id)
+            for asset_field in ("overlayImage", "thumbnailImage"):
+                asset = option.get(asset_field)
+                if isinstance(asset, dict) and isinstance(asset.get("url"), str) and asset.get("url"):
+                    removed_asset_urls.add(asset["url"])
+
+    filtered["optionGroups"] = kept_free_groups
+    filtered["controlOrder"] = [
+        entry
+        for entry in filtered.get("controlOrder", [])
+        if isinstance(entry, dict)
+        and entry.get("id") not in removed_ids
+        and (entry.get("type") != "option" or entry.get("id") in kept_free_ids)
+    ]
+    if isinstance(pricing, dict):
         pricing["paidOptionGroups"] = []
+        pricing.pop("designSelection", None)
     filtered.pop("pricingGroups", None)
+
+    if isinstance(component_types, dict) and removed_ids:
+        for removed_id in removed_ids:
+            component_types.pop(removed_id, None)
+
+    component_parent = filtered.get("componentParent")
+    if isinstance(component_parent, dict) and removed_ids:
+        filtered["componentParent"] = {
+            child_id: parent_id
+            for child_id, parent_id in component_parent.items()
+            if child_id not in removed_ids
+            and parent_id not in removed_ids
+            and (
+                not isinstance(component_types, dict)
+                or not component_types
+                or (child_id in component_types and parent_id in component_types)
+            )
+        }
+
+    conditional_rules = filtered.get("conditionalRules")
+    if isinstance(conditional_rules, list):
+        has_types = isinstance(component_types, dict) and bool(component_types)
+        kept_rules: list[dict[str, Any]] = []
+        for rule in conditional_rules:
+            if not isinstance(rule, dict):
+                continue
+            owner_id = str(rule.get("ownerComponentId") or "")
+            dependent_id = str(rule.get("dependentId") or "")
+            if owner_id in removed_ids or dependent_id in removed_ids:
+                continue
+            if has_types and ((owner_id and owner_id not in component_types) or (dependent_id and dependent_id not in component_types)):
+                continue
+            matcher = rule.get("matcher")
+            if isinstance(matcher, dict):
+                matcher_component = str(matcher.get("componentIdentifier") or "")
+                if matcher_component in removed_ids:
+                    continue
+                if has_types and matcher_component and matcher_component not in component_types:
+                    continue
+                matcher_choices: set[str] = set()
+                if isinstance(matcher.get("choiceIds"), list):
+                    matcher_choices.update(str(choice_id) for choice_id in matcher["choiceIds"])
+                for key in ("optionId", "optionIdentifier"):
+                    if matcher.get(key):
+                        matcher_choices.add(str(matcher[key]))
+                if matcher_choices & removed_choice_ids:
+                    continue
+            kept_rules.append(rule)
+        filtered["conditionalRules"] = kept_rules
+
+    if removed_ids:
+        for control_key in ("textInputs", "imageInputs", "fontGroups", "colorGroups"):
+            controls = filtered.get(control_key)
+            if not isinstance(controls, list):
+                continue
+            for control in controls:
+                if isinstance(control, dict) and isinstance(control.get("ancestors"), list):
+                    control["ancestors"] = [ancestor for ancestor in control["ancestors"] if ancestor not in removed_ids]
+
+    if removed_asset_urls and isinstance(filtered.get("assets"), list):
+        existing_assets = filtered.pop("assets")
+        filtered["assets"] = [
+            asset
+            for asset in existing_assets
+            if not isinstance(asset, dict)
+            or asset.get("url") not in removed_asset_urls
+            or _contains_string_value(filtered, {str(asset.get("url"))})
+        ]
+
+    if removed_ids and "fingerprint" in filtered:
+        fingerprint_payload = {key: value for key, value in filtered.items() if key != "fingerprint"}
+        filtered["fingerprint"] = hashlib.sha256(
+            json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest()[:16]
+
     return filtered
+
+
+def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
+    return _remove_selected_option_choosers(customization, remove_free_group=lambda _group: True)
+
+
+def remove_preaureum_variant_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Remove paid/variant option choosers for PreAureum while preserving free personalization choices."""
+    return _remove_selected_option_choosers(customization, remove_free_group=_is_preaureum_variant_option_group)

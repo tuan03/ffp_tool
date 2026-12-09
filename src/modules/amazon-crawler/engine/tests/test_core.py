@@ -1062,10 +1062,10 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(
             [option["label"] for option in paid_group["options"]],
             [
-                'Medium (11.4" W × 7.9" H × 4.7" D)',
-                'Large (13.8" W × 10.6" H × 5.5" D)',
-                'X-Large (16.1" W × 13.4" H × 7.5" D)',
-                '4X-Large (16.1" W × 13.4" H × 7.5" D)',
+                'Medium (11.4" W x 7.9" H x 4.7" D)',
+                'Large (13.8" W x 10.6" H x 5.5" D)',
+                'X-Large (16.1" W x 13.4" H x 7.5" D)',
+                '4X-Large (16.1" W x 13.4" H x 7.5" D)',
                 "Custom Size",
             ],
         )
@@ -1101,15 +1101,67 @@ class CoreTests(unittest.TestCase):
             ["XL", "4XL", "Custom Size ⭐"],
         )
 
-    def test_preaurem_profile_blocks_publish_when_small_is_the_only_size(self) -> None:
-        raw = {"components": [{
-            "componentType": "OptionChooserComponent", "id": "size", "label": "Size", "required": True,
-            "defaultOptionId": "small",
-            "options": [{"id": "small", "label": "🔥 Small Best Seller", "price": 3}],
-        }]}
+    def test_preaurem_profile_normalizes_size_only_handbag_to_three_fixed_variants_and_prunes_conditional_rules(self) -> None:
+        raw = {
+            "asin": "B012345678",
+            "sellerConfigComponents": {
+                "type": "PreviewContainerComponent",
+                "identifier": "front",
+                "label": "Front",
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "size",
+                        "label": "Choose Size",
+                        "isRequired": True,
+                        "defaultOptionIdentifier": "small",
+                        "options": [
+                            {"identifier": "small", "label": "🔥 Small Best Seller", "additionalCost": {"amount": 0}},
+                            {"identifier": "large", "label": "Larger-Best Seller", "additionalCost": {"amount": 20}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "material",
+                        "label": "Choose Material",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "pu", "label": "PU Leather", "additionalCost": {"amount": 0}},
+                            {"identifier": "twill", "label": "Twill Faux Leather", "additionalCost": {"amount": 15}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "items",
+                        "label": "Number of Items",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "one", "label": "1", "additionalCost": {"amount": 0}},
+                        ],
+                    },
+                    {
+                        "type": "TextInputComponent",
+                        "identifier": "custom-name",
+                        "label": "Enter Your Name",
+                        "isRequired": True,
+                        "maxLength": 20,
+                        "conditionalDisplayRules": [
+                            {
+                                "dependentId": "custom-name",
+                                "matcher": {
+                                    "matcherType": "ChoiceMatcher",
+                                    "componentIdentifier": "size",
+                                    "choiceIds": ["large"],
+                                },
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
         customization, _ = normalize_customization(raw)
         family = {
-            "parentAsin": "B012345678", "canonicalUrl": "https://www.amazon.com/dp/B012345678", "sourceTitle": "Custom Bag",
+            "parentAsin": "B012345678", "canonicalUrl": "https://www.amazon.com/dp/B012345678", "sourceTitle": "Christmas Cat Leather Handbag",
             "description": None, "bulletPoints": [], "media": [],
             "sourceVariants": [source_variant("B012345678", "Ocean", "One Size", customization)],
             "variantMatrix": {"dimensions": {"Design": ["Ocean"], "Size": ["One Size"]}, "expectedCount": 1, "discoveredCount": 1, "complete": True, "safetyCap": 500},
@@ -1119,9 +1171,336 @@ class CoreTests(unittest.TestCase):
             crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="preaurem"), browser_pool=FakeBrowser(PRODUCT_HTML))
             product = crawler._products_from_family(family)[0]
 
-        self.assertEqual(product["customization"]["pricing"]["paidOptionGroups"][0]["options"], [])
-        self.assertTrue(any("Customization" in warning for warning in product["warnings"]))
-        self.assertIn("customization_incomplete", AmazonCrawler._product_publish_blockers(product))
+        self.assertEqual(product["preset"], "preaureum_handbag_v1")
+        self.assertEqual(len(product["variants"]), 3)
+        self.assertEqual(
+            [(v["options"], v["price"]["amount"]) for v in product["variants"]],
+            [
+                ({"Size": 'Medium (11.4" W x 7.9" H x 4.7" D)'}, 48.9),
+                ({"Size": 'Large (13.8" W x 10.6" H x 5.5" D)'}, 68.9),
+                ({"Size": 'X-Large (16.1" W x 13.4" H x 7.5" D)'}, 99.9),
+            ],
+        )
+        self.assertEqual(product["customization"]["optionGroups"], [])
+        self.assertEqual(product["customization"]["pricing"]["paidOptionGroups"], [])
+        self.assertEqual(product["customization"]["conditionalRules"], [])
+        self.assertNotIn("size", product["customization"]["componentTypes"])
+        self.assertEqual(len(product["customization"]["textInputs"]), 1)
+        self.assertEqual(product["customization"]["textInputs"][0]["id"], "custom-name")
+        self.assertTrue(product["customization"]["textInputs"][0]["required"])
+        self.assertEqual(product["customization"]["controlOrder"], [{"type": "text", "id": "custom-name"}])
+        self.assertEqual(product.get("syncBlockers"), None)
+
+    def test_preaurem_profile_auto_detects_wallet_addon_and_builds_six_variants(self) -> None:
+        raw = {
+            "asin": "B0WALLET01",
+            "sellerConfigComponents": {
+                "type": "PreviewContainerComponent",
+                "identifier": "front",
+                "label": "Front",
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "size",
+                        "label": "Size",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "m", "label": "Medium", "additionalCost": {"amount": 0}},
+                            {"identifier": "l", "label": "Large", "additionalCost": {"amount": 20}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "wallet",
+                        "label": "Add Matching Wallet",
+                        "isRequired": False,
+                        "options": [
+                            {"identifier": "no", "label": "Handbag Only", "additionalCost": {"amount": 0}},
+                            {"identifier": "yes", "label": "Handbag + Matching Wallet", "additionalCost": {"amount": 25}},
+                        ],
+                    },
+                    {
+                        "type": "TextInputComponent",
+                        "identifier": "name",
+                        "label": "Custom Name",
+                        "isRequired": False,
+                        "maxLength": 15,
+                    },
+                ],
+            },
+        }
+        customization, _ = normalize_customization(raw)
+        wallet_only = source_variant("B0WALLET00", "Floral", "Wallet", None)
+        handbag_variant = source_variant("B0WALLET01", "Floral", "Medium", customization)
+        family = {
+            "parentAsin": "B0WALLET99", "canonicalUrl": "https://www.amazon.com/dp/B0WALLET99", "sourceTitle": "Floral Leather Handbag",
+            "description": None, "bulletPoints": [], "media": [],
+            "sourceVariants": [wallet_only, handbag_variant],
+            "variantMatrix": {"dimensions": {"Design": ["Floral"], "Size": ["Wallet", "Medium"]}, "expectedCount": 2, "discoveredCount": 2, "complete": True, "safetyCap": 500},
+            "diagnostics": {"fetchMode": "http", "attempts": 1, "captchaEncountered": False, "locationFallbackUsed": False, "matrixSwept": False, "cacheHit": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="preaurem"), browser_pool=FakeBrowser(PRODUCT_HTML))
+            product = crawler._products_from_family(family)[0]
+
+        self.assertEqual(product["preset"], "preaureum_handbag_wallet_v1")
+        self.assertEqual(product["asin"], "B0WALLET01")
+        self.assertEqual(len(product["variants"]), 6)
+        self.assertEqual(
+            [(v["options"]["Size"], v["options"]["Would you like to purchase a matching Leather Long Wallet?"], v["price"]["amount"]) for v in product["variants"]],
+            [
+                ('Medium (11.4" W x 7.9" H x 4.7" D)', "No, thank you", 48.9),
+                ('Medium (11.4" W x 7.9" H x 4.7" D)', "Yes, I want to", 74.9),
+                ('Large (13.8" W x 10.6" H x 5.5" D)', "No, thank you", 68.9),
+                ('Large (13.8" W x 10.6" H x 5.5" D)', "Yes, I want to", 94.9),
+                ('X-Large (16.1" W x 13.4" H x 7.5" D)', "No, thank you", 99.9),
+                ('X-Large (16.1" W x 13.4" H x 7.5" D)', "Yes, I want to", 125.9),
+            ],
+        )
+        self.assertFalse(product["customization"]["textInputs"][0]["required"])
+
+    def test_preaurem_profile_blocks_background_editing_customizer(self) -> None:
+        raw = {
+            "asin": "B0BGEDIT01",
+            "sellerConfigComponents": {
+                "type": "PreviewContainerComponent",
+                "identifier": "front",
+                "label": "Front",
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "bg",
+                        "label": "Choose Bag Background",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "bg1", "label": "Brown Background", "additionalCost": {"amount": 0}},
+                            {"identifier": "bg2", "label": "Black Background", "additionalCost": {"amount": 0}},
+                        ],
+                    },
+                ],
+            },
+        }
+        customization, _ = normalize_customization(raw)
+        family = {
+            "parentAsin": "B0BGEDIT01", "canonicalUrl": "https://www.amazon.com/dp/B0BGEDIT01", "sourceTitle": "Custom Pet Handbag",
+            "description": None, "bulletPoints": [], "media": [],
+            "sourceVariants": [source_variant("B0BGEDIT01", "Dog", "Medium", customization)],
+            "variantMatrix": {"dimensions": {"Design": ["Dog"], "Size": ["Medium"]}, "expectedCount": 1, "discoveredCount": 1, "complete": True, "safetyCap": 500},
+            "diagnostics": {"fetchMode": "http", "attempts": 1, "captchaEncountered": False, "locationFallbackUsed": False, "matrixSwept": False, "cacheHit": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="preaurem"), browser_pool=FakeBrowser(PRODUCT_HTML))
+            product = crawler._products_from_family(family)[0]
+
+        self.assertTrue(product.get("syncBlockers"))
+        self.assertIn("Choose Bag Background", product["syncBlockers"][0])
+        self.assertEqual(product["variants"], [])
+
+    def test_preaurem_profile_preserves_free_personalization_option_groups_and_thumbnails(self) -> None:
+        raw = {
+            "asin": "B0HTFH5HYW",
+            "sellerConfigComponents": {
+                "type": "PreviewContainerComponent",
+                "identifier": "front",
+                "label": "Front",
+                "baseImage": {"imageUrl": "https://img/base.jpg", "dimension": {"width": 1200, "height": 1200}},
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "slwbuTVC",
+                        "label": "Choose The Size",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "m", "label": "Medium", "additionalCost": {"amount": 0}},
+                            {"identifier": "l", "label": "Large", "additionalCost": {"amount": 14}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "McHTQYKK",
+                        "label": "Choose Material",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "pu", "label": "PU Leather", "additionalCost": {"amount": 0}},
+                            {"identifier": "tw", "label": "Twill Faux Leather", "additionalCost": {"amount": 10}},
+                        ],
+                    },
+                    {
+                        "type": "ContainerComponent",
+                        "identifier": "R-XpwSox",
+                        "conditionalDisplayRules": [
+                            {
+                                "dependentId": "R-XpwSox",
+                                "matcher": {
+                                    "matcherType": "ChoiceMatcher",
+                                    "componentIdentifier": "slwbuTVC",
+                                    "choiceIds": ["m", "l"],
+                                },
+                            },
+                        ],
+                        "children": [
+                            {
+                                "type": "OptionChooserComponent",
+                                "identifier": "L2OQ2dqn",
+                                "label": "Choose The Color",
+                                "isRequired": True,
+                                "options": [
+                                    {"identifier": "c1", "label": "1", "additionalCost": {"amount": 0}, "thumbnailImage": {"imageUrl": "https://img/c1.jpg"}},
+                                    {"identifier": "c2", "label": "2", "additionalCost": {"amount": 0}, "thumbnailImage": {"imageUrl": "https://img/c2.jpg"}},
+                                ],
+                            },
+                            {
+                                "type": "OptionChooserComponent",
+                                "identifier": "SsuqTheI",
+                                "label": "Choose Quote",
+                                "isRequired": True,
+                                "options": [
+                                    {"identifier": "q1", "label": "BLESSED", "additionalCost": {"amount": 0}},
+                                    {"identifier": "q2", "label": "CLASSIC", "additionalCost": {"amount": 0}},
+                                ],
+                            },
+                            {
+                                "type": "TextInputComponent",
+                                "identifier": "xrU9hMEX",
+                                "label": "Add The Name",
+                                "isRequired": True,
+                                "maxLength": 20,
+                            },
+                            {
+                                "type": "ImageInputComponent",
+                                "identifier": "qM58vPtn",
+                                "label": "Upload Photo",
+                                "isRequired": True,
+                            },
+                        ],
+                    },
+                ],
+            },
+        }
+        customization, _ = normalize_customization(raw)
+        family = {
+            "parentAsin": "B0HTFH5HYW", "canonicalUrl": "https://www.amazon.com/dp/B0HTFH5HYW",
+            "sourceTitle": "Personalized Paisley Leather Handbag",
+            "description": None, "bulletPoints": [], "media": [],
+            "sourceVariants": [source_variant("B0HTFH5HYW", "Paisley", "One Size", customization)],
+            "variantMatrix": {"dimensions": {"Design": ["Paisley"], "Size": ["One Size"]}, "expectedCount": 1, "discoveredCount": 1, "complete": True, "safetyCap": 500},
+            "diagnostics": {"fetchMode": "http", "attempts": 1, "captchaEncountered": False, "locationFallbackUsed": False, "matrixSwept": False, "cacheHit": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="preaurem"), browser_pool=FakeBrowser(PRODUCT_HTML))
+            product = crawler._products_from_family(family)[0]
+
+        self.assertEqual(product["preset"], "preaureum_handbag_v1")
+        self.assertEqual(len(product["variants"]), 3)
+        self.assertEqual([g["label"] for g in product["customization"]["optionGroups"]], ["Choose The Color", "Choose Quote"])
+        self.assertEqual(product["customization"]["pricing"]["paidOptionGroups"], [])
+        self.assertEqual(product["customization"]["conditionalRules"], [])
+        self.assertEqual([t["label"] for t in product["customization"]["textInputs"]], ["Add The Name"])
+        self.assertEqual([i["label"] for i in product["customization"]["imageInputs"]], ["Upload Photo"])
+        self.assertEqual(
+            [entry["id"] for entry in product["customization"]["controlOrder"]],
+            ["L2OQ2dqn", "SsuqTheI", "xrU9hMEX", "qM58vPtn"],
+        )
+        asset_urls = {asset["url"] for asset in product["customization"]["assets"]}
+        self.assertTrue({"https://img/base.jpg", "https://img/c1.jpg", "https://img/c2.jpg"}.issubset(asset_urls))
+
+    def test_preaurem_profile_does_not_block_photo_upload_instructions_or_strip_font_size_and_family_type(self) -> None:
+        raw = {
+            "asin": "B0SAFE0001",
+            "sellerConfigComponents": {
+                "type": "PreviewContainerComponent",
+                "identifier": "front",
+                "label": "Front",
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "font-size",
+                        "label": "Font Size",
+                        "isRequired": False,
+                        "options": [
+                            {"identifier": "fs1", "label": "Regular", "additionalCost": {"amount": 0}},
+                            {"identifier": "fs2", "label": "Bold", "additionalCost": {"amount": 0}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "family-type",
+                        "label": "Choose Type",
+                        "isRequired": True,
+                        "options": [
+                            {"identifier": "mom", "label": "Mom", "additionalCost": {"amount": 0}},
+                            {"identifier": "grandma", "label": "Grandma", "additionalCost": {"amount": 0}},
+                        ],
+                    },
+                    {
+                        "type": "ImageInputComponent",
+                        "identifier": "photo",
+                        "label": "Upload Photo",
+                        "isRequired": True,
+                        "instructions": "Upload a clear photo with a clean or transparent background.",
+                    },
+                ],
+            },
+        }
+        customization, _ = normalize_customization(raw)
+        family = {
+            "parentAsin": "B0SAFE0001", "canonicalUrl": "https://www.amazon.com/dp/B0SAFE0001",
+            "sourceTitle": "Custom Family Portrait Leather Handbag",
+            "description": None, "bulletPoints": [], "media": [],
+            "sourceVariants": [source_variant("B0SAFE0001", "Family", "Medium", customization)],
+            "variantMatrix": {"dimensions": {"Design": ["Family"], "Size": ["Medium"]}, "expectedCount": 1, "discoveredCount": 1, "complete": True, "safetyCap": 500},
+            "diagnostics": {"fetchMode": "http", "attempts": 1, "captchaEncountered": False, "locationFallbackUsed": False, "matrixSwept": False, "cacheHit": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=CrawlSettings(profile_slug="preaurem"), browser_pool=FakeBrowser(PRODUCT_HTML))
+            product = crawler._products_from_family(family)[0]
+
+        self.assertIsNone(product.get("syncBlockers"))
+        self.assertEqual(len(product["variants"]), 3)
+        self.assertEqual([g["label"] for g in product["customization"]["optionGroups"]], ["Font Size", "Choose Type"])
+        self.assertEqual([i["label"] for i in product["customization"]["imageInputs"]], ["Upload Photo"])
+
+    def test_child_failure_with_list_diagnostics_defers_cleanly_without_parser_error(self) -> None:
+        from engine.crawler_core import classify_crawl_failure
+        from engine.retry_policy import AmazonAccessCooldown
+
+        captcha_err = RuntimeError("generic browser failure")
+        setattr(captcha_err, "diagnostics", [{"attempt": 1, "outcome": "captcha"}])
+        captcha_policy = classify_crawl_failure(captcha_err)
+        self.assertEqual(captcha_policy["status"], "temporarily_blocked")
+        self.assertEqual(captcha_policy["reason"], "captcha")
+        self.assertTrue(captcha_policy["retryable"])
+
+        cooldown = AmazonAccessCooldown(60)
+        setattr(cooldown, "diagnostics", [{"attempt": 1, "outcome": "access_cooldown", "route": "direct"}])
+
+        class ChildCooldownFetcher:
+            def fetch(self, url: str) -> tuple[str, int]:
+                if "B012345679" in url:
+                    raise cooldown
+                return PRODUCT_HTML, 200
+
+        class ChildCooldownBrowser(FakeBrowser):
+            def fetch(self, url: str, *, cancel_event: threading.Event | None = None) -> str:
+                if "B012345679" in url:
+                    raise cooldown
+                return super().fetch(url, cancel_event=cancel_event)
+
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(
+                root=Path(directory),
+                settings=CrawlSettings(profile_slug="preaurem"),
+                fetcher=ChildCooldownFetcher(),
+                browser_pool=ChildCooldownBrowser(PRODUCT_HTML),
+            )
+            result = crawler.run(job_id="test-list-diag", sources=["B012345678"], write_export=False)
+
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(len(result["errors"]), 1)
+        self.assertEqual(result["errors"][0]["reason"], "access_cooldown")
+        self.assertIn("B012345679", result["errors"][0]["deferredAccessAsins"])
+        self.assertTrue(result["errors"][0]["retryable"])
+        self.assertNotIn("not a mapping", result["errors"][0]["message"])
 
     def test_customization_ports_amazon_identifiers_costs_hierarchy_and_assets(self) -> None:
         raw = {

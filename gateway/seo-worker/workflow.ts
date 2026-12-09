@@ -23,9 +23,10 @@ import { validateAutoSeoTags } from "./auto-seo-tags";
 import type { AutoSeoTagContext } from "./auto-seo-tags";
 import { describeCollectionAssignment } from "./collection-assignment";
 
-function jeminiseFixedProductType(job: GptSeoJob): string | undefined {
+function configuredFixedProductType(job: GptSeoJob): string | undefined {
   if (job.execution.source !== "amazon") return undefined;
-  if (!job.storeId.split("--")[0]?.toLowerCase().startsWith("jeminise")) return undefined;
+  const normalizedStore = job.storeId.split("--")[0]?.toLowerCase() ?? "";
+  if (!normalizedStore.startsWith("jeminise") && !normalizedStore.startsWith("preaureum")) return undefined;
   const parsed = z.object({ crawlerConfiguredProductType: z.string().trim().min(1).max(255).optional() })
     .passthrough().safeParse(job.execution.originalSnapshot);
   return parsed.success ? parsed.data.crawlerConfiguredProductType : undefined;
@@ -118,6 +119,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
         "If the crawler fixed productType from the variant preset, evaluate collection membership with that exact value. A general collection rejected by a type rule does not disqualify unrelated thematic matches. Check each visible theme against the actual assignment, including single-tag collections that can receive their required tag from the server. Save grounded analysis and keyword research before a final collection blocker when those stages remain feasible.",
         "Submit all independently justified eligible matches together. Report CLASSIFICATION_AMBIGUOUS only if the available evidence cannot distinguish mutually exclusive interpretations. When a candidate cannot meet its membership rules, proceed with other independently eligible collections if any. Use CLASSIFICATION_RULES_NOT_MET, CLASSIFICATION_RULES_UNSUPPORTED or CLASSIFICATION_UNRESOLVED when no eligible collection remains. Supply relevant catalog IDs and preserve SEO checkpoints when repairing.",
         "Choose a concise English physical product type. Use the exact spelling of an equivalent store type, including a TYPE value in the applicable collection, when it accurately names the observed product. Preserve fixedProductType when supplied. After viewing the images call job_search_taxonomy_categories and submit the exact best leaf taxonomyCategoryId. This is required even when retaining an existing category.",
+        ...(walletPolicy ? ["For PreAureum leather handbags, preserve fixedProductType ('Leather Handbag') when supplied and prefer the Shopify leaf taxonomy category Satchel Bags when the observed product is a handbag. Report PRODUCT_IDENTITY_AMBIGUOUS only if the images clearly show a plain fabric/canvas tote or a wallet-only item without a handbag."] : []),
         "Submit seoTagProfile as classification context (product, theme, audience, occasion). Leave unsupported theme, audience or occasion empty.",
         etsySource ? "Set isPersonalized true only when etsySource.personalization.auditStatus is verified_custom."
           : "Set isPersonalized true only when the same submission resolves customizerAudit as verified_custom. For Amazon judge personalization from firstImageId only.",
@@ -138,7 +140,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           taxonomyCategoryRequired: true,
           categoryMetafieldsRequired: true,
           categoryMetafieldInstructions: "After selecting the category, call job_get_category_metafields with its exact ID. Submit classification.categoryMetafields with version, categoryId, sourceHash and every supplied field ID. For each field return decision set/keep/missing, values (exact provided choice IDs for references), imageIds, variantIds and reason. Do not infer fabric, care, treatment or performance from appearance. Variants can confirm offered sizes/options only. Keep existing values when uncertain; missing preserves them too. Never delete fields. Inactive definitions, unsupported types or absent store choices must be reported missing with the setup blocker. Inspect all category fields, not a fixed bedding schema.",
-          ...(jeminiseFixedProductType(job) ? { fixedProductType: jeminiseFixedProductType(job) } : {}),
+          ...(configuredFixedProductType(job) ? { fixedProductType: configuredFixedProductType(job) } : {}),
           instructions: classificationInstructions } } : {}),
         ...(job.execution.source === "auto_seo" ? { category: { required: true,
           instructions: "View every image, search Shopify taxonomy and choose the exact best leaf category for the sold product. Call job_get_category_metafields and submit category {taxonomyCategoryId, reason, categoryMetafields} alongside draft/alts. Assess every returned field using set/keep/missing with evidence and sourceHash. No guessing materials/care/performance from appearance. Keep unverified existing values. Report missing definitions/options as setup blockers; do not create or activate them during SEO. This task applies to every store and industry. Collection and product type changes are not part of this Auto SEO task." } } : {}),
@@ -279,7 +281,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           const { categoryMetafields: proposal, ...classificationProposal } = classificationInput;
           const classification = requireProductClassification(classificationProposal, catalog, {
             imageIds: job.input.images.map(image => image.id), requireProductType: true,
-            fixedProductType: jeminiseFixedProductType(job),
+            fixedProductType: configuredFixedProductType(job),
             requireTaxonomyCategory: true, taxonomyCategory,
             customizerAuditStatus: customizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus,
           });

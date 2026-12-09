@@ -32,7 +32,16 @@ from .amazon_customization_entry import BUY_BOX_IDS, RenderedCustomizationEntry,
 from .amazon_locale import AMAZON_ORIGIN, DEFAULT_HEADERS, force_us_profile_url, html_is_location_blocked
 from .cache import RawFamilyCache
 from .bounded_http import BoundedHTTPHandler, BoundedHTTPSHandler
-from .customization_converter import apply_preaurem_size_profile, customization_form_signature, expand_paid_variants, normalize_customization, remove_option_choosers, scoped_seller_components
+from .customization_converter import (
+    apply_preaurem_size_profile,
+    customization_form_signature,
+    detect_preaureum_background_customization,
+    expand_paid_variants,
+    normalize_customization,
+    remove_option_choosers,
+    remove_preaureum_variant_option_choosers,
+    scoped_seller_components,
+)
 from .design_choices import needs_design_source
 from .playwright_pool import CaptchaTimeout, PlaywrightPool, PlaywrightUnavailable, html_is_captcha
 from .proxy_profiles import ProxyAssignment, resolve_proxy_assignments
@@ -41,10 +50,15 @@ from .size_option_labels import clean_customization_size_options, clean_source_s
 from .variant_presets import (
     BEDDING_PRESET_ID,
     BLANKET_PRESET_ID,
+    PREAUREUM_HANDBAG_PRESET_ID,
+    PREAUREUM_HANDBAG_WALLET_PRESET_ID,
     PRESET_ID,
     build_jeminise_blanket_variants,
     build_jeminise_preset_variants,
     build_jeminise_variants,
+    build_preaureum_handbag_variants,
+    detect_preaureum_wallet_option,
+    is_wallet_only_option_set,
 )
 from .timeouts import CrawlTimeout, TIMEOUT_FIELDS, acquire_slot, bounded_method, check_deadline, remaining_seconds, timeout_scope, transport_context, wait_blocking
 from .observability import asin_scope, emit_event, mark_captcha, observe_attempt, observed_stage, redact, trace_fields, trace_scope, write_log
@@ -1070,8 +1084,13 @@ def classify_crawl_failure(error: Exception) -> dict[str, Any]:
         return response_failure(error.code, "", error.headers).policy()
     message = str(error).casefold()
     diagnostics = getattr(error, "diagnostics", {})
-    traces = diagnostics.get("fetchTrace", {}) if isinstance(diagnostics, dict) else {}
-    browser_trace = traces.get("playwright", []) if isinstance(traces, dict) else []
+    if isinstance(diagnostics, dict):
+        traces = diagnostics.get("fetchTrace", {})
+        browser_trace = traces.get("playwright", []) if isinstance(traces, dict) else []
+    elif isinstance(diagnostics, list):
+        browser_trace = diagnostics
+    else:
+        browser_trace = []
     has_captcha = isinstance(error, CaptchaTimeout) or "captcha" in message or "bot-check" in message or any(
         isinstance(attempt, dict) and attempt.get("outcome") == "captcha" for attempt in browser_trace
     )
@@ -2069,12 +2088,27 @@ class AmazonCrawler:
                                 details={"failureScope": "variant", **{key: policy[key] for key in (*TIMEOUT_FIELDS, *RETRY_FIELDS) if key in policy},
                                          **({"observedInJob": trace_fields().get("jobId")} if policy["reason"] == "product_unavailable" else {})},
                             )
-                    failed_diagnostics = deepcopy(getattr(error, "diagnostics", {
+                    raw_diagnostics = deepcopy(getattr(error, "diagnostics", None))
+                    default_failed_diagnostics: dict[str, Any] = {
                         "fetchMode": "failed", "attempts": 0, "captchaEncountered": False,
                         "locationFallbackUsed": False, "amazonZip": self.settings.amazon_zip,
                         "usProfileApplied": False, "matrixSwept": False, "cacheHit": False,
                         "fetchTrace": {"http": [], "playwright": []},
-                    }))
+                    }
+                    if isinstance(raw_diagnostics, dict):
+                        failed_diagnostics = {**default_failed_diagnostics, **raw_diagnostics}
+                    elif isinstance(raw_diagnostics, list):
+                        failed_diagnostics = {
+                            **default_failed_diagnostics,
+                            "attempts": len(raw_diagnostics),
+                            "captchaEncountered": any(
+                                isinstance(entry, dict) and entry.get("outcome") == "captcha"
+                                for entry in raw_diagnostics
+                            ),
+                            "fetchTrace": {"http": [], "playwright": raw_diagnostics},
+                        }
+                    else:
+                        failed_diagnostics = default_failed_diagnostics
                     variants.append({
                         "asin": asin, "url": f"https://www.amazon.com/dp/{asin}", "options": deepcopy(asin_options.get(asin, {})),
                         "price": None, "media": [],
@@ -2363,7 +2397,21 @@ class AmazonCrawler:
             source_asins = [variant["asin"] for variant in source_variants]
             group_key = _stable_token(family["parentAsin"], split_attribute or "none", str(split_value or "none"))
             fingerprints = {variant.get("customizationFingerprint") for variant in source_variants}
-            representative = next((variant for variant in source_variants if variant.get("customization") is not None), source_variants[0])
+            uses_preaureum_preset = self.settings.profile_slug in {"preaurem", "preaureum"}
+            excluded_split_axes = {mapped_split_attribute} if mapped_split_attribute else set()
+            if uses_preaureum_preset:
+                handbag_variants = [
+                    variant
+                    for variant in source_variants
+                    if not is_wallet_only_option_set(variant.get("options"), excluded_split_axes)
+                ]
+                representative = (
+                    next((variant for variant in handbag_variants if variant.get("customization") is not None), None)
+                    or (handbag_variants[0] if handbag_variants else None)
+                    or next((variant for variant in source_variants if variant.get("customization") is not None), source_variants[0])
+                )
+            else:
+                representative = next((variant for variant in source_variants if variant.get("customization") is not None), source_variants[0])
             customization = deepcopy(representative.get("customization"))
             customization_audit_source = deepcopy(customization)
             description = next((variant.get("description") for variant in source_variants if variant.get("description")), family.get("description"))
@@ -2372,21 +2420,53 @@ class AmazonCrawler:
             product_details = next((variant.get("productDetails") for variant in source_variants if variant.get("productDetails")), family.get("productDetails", {}))
             warnings = [*size_warnings, *(warning for variant in source_variants for warning in variant.get("warnings", []))]
             remaining_axes = {name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute}
-            customization, profile_warnings = self._profile_customization(customization, remaining_axes)
-            warnings.extend(profile_warnings)
+            if not uses_preaureum_preset:
+                customization, profile_warnings = self._profile_customization(customization, remaining_axes)
+                warnings.extend(profile_warnings)
             has_design_selection = any((variant.get("customization") or {}).get("pricing", {}).get("designSelection")
                                        for variant in source_variants)
-            uses_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset and not has_design_selection
-            sync_blockers = [f"{variant['asin']}: cần cào lại form gốc để xác minh giá và các trường của mẫu có thiết kế."
-                             for variant in source_variants if not variant.get("customizationRaw")
-                             and needs_design_source(variant.get("customization"))]
+            uses_jeminise_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset and not has_design_selection
+            uses_preset = uses_jeminise_preset or uses_preaureum_preset
+            sync_blockers = (
+                []
+                if uses_preaureum_preset
+                else [f"{variant['asin']}: cần cào lại form gốc để xác minh giá và các trường của mẫu có thiết kế."
+                      for variant in source_variants if not variant.get("customizationRaw")
+                      and needs_design_source(variant.get("customization"))]
+            )
+            if uses_preaureum_preset:
+                for candidate_form in [customization_audit_source, *(variant.get("customization") for variant in source_variants)]:
+                    background_control = detect_preaureum_background_customization(candidate_form)
+                    if background_control:
+                        sync_blockers.append(
+                            f"Mẫu có cấu hình nền túi hoặc xử lý nền ảnh ('{background_control}') không hỗ trợ tự động cho PreAureum. Cần kiểm tra hoặc bỏ qua trước khi đồng bộ."
+                        )
+                        break
             size_forms = None
             if len(fingerprints) > 1:
                 forms = {customization_form_signature(variant.get("customizationRaw")) or variant.get("customizationFingerprint")
                          for variant in source_variants}
                 if len(forms) > 1:
                     size_axes = {name for name in remaining_axes if is_size_name(name)}
-                    if not uses_preset and self._has_verified_size_forms(source_variants, size_axes):
+                    if uses_preaureum_preset:
+                        stripped_signatures = set()
+                        for variant in source_variants:
+                            if is_wallet_only_option_set(variant.get("options"), excluded_split_axes):
+                                continue
+                            stripped = remove_preaureum_variant_option_choosers(variant.get("customization"))
+                            if stripped is None:
+                                stripped_signatures.add("none")
+                            else:
+                                stripped_signatures.add(json.dumps({
+                                    "optionGroups": stripped.get("optionGroups", []),
+                                    "textInputs": stripped.get("textInputs", []),
+                                    "imageInputs": stripped.get("imageInputs", []),
+                                    "fontGroups": stripped.get("fontGroups", []),
+                                    "colorGroups": stripped.get("colorGroups", []),
+                                }, sort_keys=True, separators=(",", ":")))
+                        if len(stripped_signatures) > 1:
+                            warnings.append(f"{CUSTOMIZATION_CONFLICT_WARNING}; review this group before handoff.")
+                    elif not uses_preset and self._has_verified_size_forms(source_variants, size_axes):
                         size_forms = {}
                         for variant in source_variants:
                             form, notes = self._profile_customization(variant.get("customization"), remaining_axes)
@@ -2410,20 +2490,32 @@ class AmazonCrawler:
                     "metadata": {"priceInference": deepcopy(variant.get("priceInference"))},
                 })
             if uses_preset and not sync_blockers:
-                source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
-                                if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
-                                for value in values]
-                final_variants, preset = build_jeminise_preset_variants(
-                    group_key,
-                    product_type=self.settings.product_type,
-                    title=family["sourceTitle"],
-                    categories=categories,
-                    source_types=source_types,
-                )
-                if preset:
-                    customization = remove_option_choosers(customization)
+                if uses_preaureum_preset:
+                    include_wallet = detect_preaureum_wallet_option(
+                        source_variants,
+                        customization_audit_source,
+                        excluded_option_names=excluded_split_axes,
+                    )
+                    final_variants, preset = build_preaureum_handbag_variants(
+                        group_key,
+                        include_wallet=include_wallet,
+                    )
+                    customization = remove_preaureum_variant_option_choosers(customization)
                 else:
-                    sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
+                    source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
+                                    if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
+                                    for value in values]
+                    final_variants, preset = build_jeminise_preset_variants(
+                        group_key,
+                        product_type=self.settings.product_type,
+                        title=family["sourceTitle"],
+                        categories=categories,
+                        source_types=source_types,
+                    )
+                    if preset:
+                        customization = remove_option_choosers(customization)
+                    else:
+                        sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
             else:
                 final_variants = [] if sync_blockers else expand_paid_variants(
                     base_variants,

@@ -10,20 +10,20 @@ import type { SeoContentInput } from "../types";
 import { TEST_STORE_PROFILE } from "./test-profile";
 
 test("B5 fits both retail titles from a queued handbag draft and uses the final product name in JSON-LD", async () => {
-  const storeProfile = { ...PREAUREUM_HANDBAG_PROFILE, profileVersion: "2.3.0" };
+  const storeProfile = { ...PREAUREUM_HANDBAG_PROFILE, profileVersion: "2.4.0" };
   const context = evolveContext(createInitialContext({ niche: storeProfile.niche, images: [], storeProfile }), {
     productUnderstanding: { physicalProductIdentity: "structured top-handle handbag with a meadow illustration",
       visualEntities: "Two hares sit in a meadow of red poppies.", typography: { visibleTexts: [], styleSummary: "" },
       sceneContext: "", confidence: 0.95 },
-    conflictResult: { approvedKeywords: ["poppy purse"], discardedKeywords: [], conflictReasons: {} },
+    conflictResult: { approvedKeywords: ["poppy handbag"], discardedKeywords: [], conflictReasons: {} },
   });
   const { contentResult } = await executeB5ContentGeneration(context, { generator: { generate: async () => ({
-    productTitle: "Meadow Hares Handbag", productSeoTitle: "Meadow Hares Handbag | Poppy Purse",
+    productTitle: "Meadow Hares Handbag", productSeoTitle: "Meadow Hares Handbag | Poppy Handbag",
     intro: "Hares sit among red poppies.", closing: "Explore the meadow design.",
     bullets: [], guidance: [], productSeoDescription: "Discover a meadow of bright red poppies.",
   }) } });
   assert.equal(contentResult?.productTitle, "Meadow Hares Handbag");
-  assert.equal(contentResult.productSeoTitle, "Poppy Purse – Meadow Hares");
+  assert.equal(contentResult.productSeoTitle, "Poppy Handbag – Meadow Hares");
   assert.match(contentResult.aeo_json_ld ?? "", /"name": "Meadow Hares Handbag"/);
 });
 

@@ -4,13 +4,17 @@ import {
   formatExcludedLiteralViolations,
 } from "../literal-text-guard";
 import {
+  hasDistinctiveTitleMotif,
   hasProductIdentityInTitle,
   isJeminiseBeddingProduct,
   JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
 } from "../store-profiles";
 import { checkClaimGrounding } from "./claim-guard";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
-import { findPreaureumWalletReferences } from "../store-profiles/preaureum-wallet-policy";
+import {
+  findPreaureumWalletReferences,
+  isPreaureumHandbagProfile,
+} from "../store-profiles/preaureum-wallet-policy";
 import {
   ContentGenerationSchemaError,
   ContentGroundingViolationError,
@@ -247,7 +251,14 @@ export function validateFinalContent(
     );
   }
 
-  // 1. Length constraints
+  // 1. Length and non-empty SEO metadata constraints
+  if (!result.productSeoTitle.trim()) {
+    throw new ContentGenerationSchemaError("SEO Title must not be empty");
+  }
+  if (!result.productSeoDescription.trim()) {
+    throw new ContentGenerationSchemaError("SEO Description must not be empty");
+  }
+
   if (result.productSeoTitle.length > constraints.maxSeoTitleLength) {
     throw new ContentLengthViolationError(
       `SEO Title exceeds maximum length of ${constraints.maxSeoTitleLength} chars`,
@@ -279,9 +290,16 @@ export function validateFinalContent(
     const identityViolations = [
       ["Product title", result.productTitle],
       ["SEO title", result.productSeoTitle],
-    ].flatMap(([field, value]) => hasProductIdentityInTitle(value, titleIdentity)
-      ? []
-      : [`${field} must name the physical product using one of: ${titleIdentity.acceptedTerms.join(", ")}`]);
+    ].flatMap(([field, value]) => {
+      const errors: string[] = [];
+      if (!hasProductIdentityInTitle(value, titleIdentity)) {
+        errors.push(`${field} must name the physical product using one of: ${titleIdentity.acceptedTerms.join(", ")}`);
+      }
+      if (isPreaureumHandbagProfile(facts.storeProfile) && !hasDistinctiveTitleMotif(value, titleIdentity)) {
+        errors.push(`${field} must include distinctive visible motif wording instead of a generic handbag title`);
+      }
+      return errors;
+    });
     if (identityViolations.length > 0) {
       throw new ContentGroundingViolationError(
         `Product title identity policy violated: ${identityViolations.join("; ")}`,

@@ -997,5 +997,136 @@ test("rollbackProductSync rejects missing productId", async () => {
   assertStrict.ok(result.error?.includes("productId is required"));
 });
 
+test("fromCustomizationNormalizerProduct keeps Size before Wallet for PreAureum handbag preset", () => {
+  const walletOption = "Would you like to purchase a matching Leather Long Wallet?";
+  const adapted = fromCustomizationNormalizerProduct({
+    id: "preaureum-hb-1",
+    asin: "B0PREAUR01",
+    parentAsin: "B0PREAUR00",
+    title: "Christmas Cat Leather Handbag",
+    preset: "preaureum_handbag_wallet_v1",
+    variants: [
+      {
+        id: "preaureum_handbag_wallet_v1:MD:NW",
+        sku: "AMZ-PRE-HB-MD-NW",
+        options: {
+          [walletOption]: "No, thank you",
+          Size: 'Medium (11.4" W x 7.9" H x 4.7" D)',
+        },
+        price: { raw: "$48.90", amount: 48.9, currency: "USD" },
+      },
+      {
+        id: "preaureum_handbag_wallet_v1:MD:WW",
+        sku: "AMZ-PRE-HB-MD-WW",
+        options: {
+          [walletOption]: "Yes, I want to",
+          Size: 'Medium (11.4" W x 7.9" H x 4.7" D)',
+        },
+        price: { raw: "$74.90", amount: 74.9, currency: "USD" },
+      },
+    ],
+  } as unknown as CrawlProduct);
+
+  assertStrict.deepEqual(
+    adapted.variants?.[0]?.optionValues?.map((option) => option.optionName),
+    ["Size", walletOption],
+  );
+  assertStrict.equal(adapted.variants?.[0]?.price, "48.90");
+  assertStrict.equal(adapted.variants?.[1]?.price, "74.90");
+});
+
+test("prepareShopifySyncProduct prunes orphaned conditionalRules targeting removed option choosers", () => {
+  const prepared = prepareShopifySyncProduct({
+    title: "Christmas Cat Leather Handbag",
+    descriptionHtml: "<p>Festive cat artwork.</p>",
+    amazonAsin: "B0PREAUR01",
+    amazonParentAsin: "B0PREAUR00",
+    customizerAuditStatus: "verified_custom",
+    variants: [
+      {
+        sku: "AMZ-PRE-HB-MD",
+        price: "48.90",
+        optionValues: [{ optionName: "Size", name: 'Medium (11.4" W x 7.9" H x 4.7" D)' }],
+      },
+    ],
+    customization: {
+      hasCustomization: true,
+      optionGroups: [],
+      pricing: { currencyCode: "USD", paidOptionGroups: [] },
+      textInputs: [{ id: "custom-name", type: "TextInputComponent", label: "Enter Your Name", required: true }],
+      conditionalRules: [
+        {
+          ownerComponentId: "custom-name",
+          dependentId: "custom-name",
+          matcher: {
+            matcherType: "ChoiceMatcher",
+            componentIdentifier: "removed-size-chooser",
+            choiceIds: ["medium-choice"],
+          },
+        },
+      ],
+      componentTypes: { "custom-name": "TextInputComponent" },
+    } as unknown as ShopifySyncProductInput["customization"],
+  });
+
+  assertStrict.deepEqual((prepared.customization as Record<string, unknown>)?.conditionalRules, []);
+});
+
+test("syncSingleProduct derives real filename extension from asset URL when friendlyFileName is missing", async () => {
+  const uploadedFilenames: string[] = [];
+  const fakeGateway: ShopifyGateway = {
+    async createProduct() {
+      return { productId: "gid://shopify/Product/1001", productHandle: "test-handbag", createdVariantsCount: 1 };
+    },
+    async createVariants() {
+      return { createdCount: 1 };
+    },
+    async uploadFile(input) {
+      uploadedFilenames.push(input.filename ?? "");
+      return { shopifyCdnUrl: `https://cdn.shopify.com/${input.filename}`, fileId: "gid://shopify/MediaImage/1" };
+    },
+    async uploadFilesBatch(inputs) {
+      return inputs.map((input, idx) => {
+        uploadedFilenames.push(input.filename ?? "");
+        return {
+          originalSource: input.originalSource,
+          shopifyCdnUrl: `https://cdn.shopify.com/${input.filename}`,
+          fileId: `gid://shopify/MediaImage/${idx + 1}`,
+        };
+      });
+    },
+    async setProductMetafield() {
+      return { success: true };
+    },
+  };
+
+  const result = await syncSingleProduct(
+    {
+      title: "Paisley Leather Handbag",
+      descriptionHtml: "<p>Paisley artwork.</p>",
+      amazonAsin: "B0HTFH5HYW",
+      amazonParentAsin: "B0HTFH5HY0",
+      customizerAuditStatus: "verified_custom",
+      variants: [{ sku: "AMZ-HB-MD", price: "48.90", optionValues: [{ optionName: "Size", name: "Medium" }] }],
+      customization: {
+        hasCustomization: true,
+        assets: [
+          { url: "https://m.media-amazon.com/images/S/gestalt/48cf68a93af9d6a1330b31bc355c4253.jpg", roles: ["base"] },
+          { url: "https://m.media-amazon.com/images/S/gestalt/eddfc64e3ed0135174a54d7e88aab9ee.jpg", roles: ["thumbnail"] },
+        ],
+        optionGroups: [],
+        textInputs: [{ id: "name", type: "TextInputComponent", label: "Add The Name", required: true }],
+      } as unknown as ShopifySyncProductInput["customization"],
+    },
+    { dryRun: false, gateway: fakeGateway },
+  );
+
+  assertStrict.equal(result.success, true);
+  assertStrict.deepEqual(uploadedFilenames, [
+    "48cf68a93af9d6a1330b31bc355c4253.jpg",
+    "eddfc64e3ed0135174a54d7e88aab9ee.jpg",
+  ]);
+});
+
 
 

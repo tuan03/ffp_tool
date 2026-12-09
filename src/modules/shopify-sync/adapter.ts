@@ -62,6 +62,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const JEMINISE_BEDDING_PRESETS = new Set(["jeminise_bedding_v2", "jeminise_bedding_v3"]);
 const JEMINISE_BEDDING_OPTION_ORDER = ["Bedding Type", "Size", "Set Options"] as const;
+const PREAUREUM_HANDBAG_PRESETS = new Set(["preaureum_handbag_v1", "preaureum_handbag_wallet_v1"]);
+const PREAUREUM_HANDBAG_OPTION_ORDER = [
+  "Size",
+  "Would you like to purchase a matching Leather Long Wallet?",
+] as const;
 const LEGACY_COMFORTER_SIZES: Readonly<Record<string, string>> = {
   'Twin (68" x 86")': "Twin (173 x 218 cm)",
   'Full (79" x 90")': "Full (200 x 230 cm)",
@@ -74,13 +79,22 @@ function orderedVariantOptions(
   variantOptions: Readonly<Record<string, unknown>>,
 ): readonly (readonly [string, unknown])[] {
   const entries = Object.entries(variantOptions);
-  if (typeof product.preset !== "string" || !JEMINISE_BEDDING_PRESETS.has(product.preset)) {
+  if (typeof product.preset !== "string") {
     return entries;
   }
 
-  const orderedNames = new Set<string>(JEMINISE_BEDDING_OPTION_ORDER);
+  const order = JEMINISE_BEDDING_PRESETS.has(product.preset)
+    ? JEMINISE_BEDDING_OPTION_ORDER
+    : PREAUREUM_HANDBAG_PRESETS.has(product.preset)
+      ? PREAUREUM_HANDBAG_OPTION_ORDER
+      : undefined;
+  if (!order) {
+    return entries;
+  }
+
+  const orderedNames = new Set<string>(order);
   return [
-    ...JEMINISE_BEDDING_OPTION_ORDER.flatMap((optionName) =>
+    ...order.flatMap((optionName) =>
       Object.prototype.hasOwnProperty.call(variantOptions, optionName)
         ? [[optionName, variantOptions[optionName]] as const]
         : [],

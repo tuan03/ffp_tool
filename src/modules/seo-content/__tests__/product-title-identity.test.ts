@@ -72,6 +72,7 @@ test("title identity policies cover the known Bedding, Blanket, Rug, and Handbag
     [JEMINISE_BEDDING_PROFILE, "quilt bedding set", "Bedding", "Bedding"],
     [JEMINISE_BEDDING_PROFILE, "fleece blanket", "Blanket", "Blanket"],
     [CAPOZEN_RUG_PROFILE, "area rug", "Rug", "Area Rug"],
+    [PREAUREUM_HANDBAG_PROFILE, "structured handbag", "Leather Handbag", "Handbag"],
     [PREAUREUM_HANDBAG_PROFILE, "structured handbag", "Handbag", "Handbag"],
   ] as const;
 
@@ -97,12 +98,12 @@ test("the store niche resolves the handbag policy even when the image identity i
   const profile = projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE,
     "structured top-handle handbag with an alpine illustration", "Personalized Handbags", 0.95);
   assert.equal(profile.titleIdentity?.preferredTerm, "Handbag");
-  assert.ok(profile.titleIdentity?.acceptedTerms.includes("Purse"));
+  assert.deepEqual(profile.titleIdentity?.acceptedTerms, ["Handbag"]);
   assert.ok(projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, "wall print", "Personalized Handbags", 0.95).titleIdentityConflict);
   assert.equal(projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, "handbag", "Personalized Handbags", 0.6).titleIdentity, undefined);
 });
 
-test("final handbag titles retain a grounded retail draft and never append the full image caption", () => {
+test("final handbag titles retain a grounded retail draft and normalize toward Handbag", () => {
   const identity = "structured top-handle handbag with an alpine illustration";
   const profile = projectStoreContentProfile(PREAUREUM_HANDBAG_PROFILE, identity, "Personalized Handbags", 0.95);
   const facts = { ...createFacts(profile, identity), supportedOccasions: ["Christmas"],
@@ -110,15 +111,55 @@ test("final handbag titles retain a grounded retail draft and never append the f
   for (const limit of [70, 80]) {
     assert.equal(fitGroundedProductTitle("Alpine Fox Handbag", facts, limit, "leather handbag"), "Alpine Fox Handbag");
     assert.equal(fitGroundedProductTitle("Alpine Fox Handbag Structured Top-handle Handbag", facts, limit), "Alpine Fox Handbag");
-    assert.equal(fitGroundedProductTitle("Alpine Fox Purse | Christmas Handbag", facts, limit), "Alpine Fox Purse");
     assert.equal(fitGroundedProductTitle("Alpine Fox Handbag | Waterproof Purse", facts, limit, "waterproof purse"), "Alpine Fox Handbag");
     assert.equal(fitGroundedProductTitle("Alpine Fox Handbag | Waterproof Fox Purse", facts, limit, "waterproof fox purse"), "Alpine Fox Handbag");
-    assert.equal(fitGroundedProductTitle("Fox Purse | Handbag with Alpine Pines", facts, limit), "Fox Purse – Alpine Pines");
-    assert.equal(fitGroundedProductTitle("Snowy Alpine Village Handbag | Fox Purse", facts, limit, "fox purse"),
-      "Fox Purse – Snowy Alpine Village");
-    assert.equal(fitGroundedProductTitle("Fox Purse – Alpine Village", facts, limit, "fox purse"), "Fox Purse – Alpine Village");
-    assert.doesNotMatch(fitGroundedProductTitle("Halloween Handbag", facts, limit, "fox purse"), /Halloween|stand among/i);
+    assert.equal(fitGroundedProductTitle("Snowy Alpine Village Handbag | Fox Handbag", facts, limit, "fox handbag"),
+      "Fox Handbag – Snowy Alpine Village");
+    assert.equal(fitGroundedProductTitle("Fox Handbag – Alpine Village", facts, limit, "fox handbag"), "Fox Handbag – Alpine Village");
+    assert.doesNotMatch(fitGroundedProductTitle("Halloween Handbag", facts, limit, "fox handbag"), /Halloween|stand among/i);
   }
+});
+
+test("Preaureum validation rejects Purse, Satchel, Tote Bag, generic Handbag titles, and empty SEO metadata", () => {
+  const storeProfile = projectStoreContentProfile(
+    PREAUREUM_HANDBAG_PROFILE,
+    "structured handbag",
+    "Leather Handbag",
+    0.95,
+  );
+  const facts = createFacts(storeProfile, "structured handbag");
+  for (const badTitle of ["Alpine Fox Purse", "Alpine Fox Satchel", "Alpine Fox Tote Bag", "Handbag", "Leather Handbag", "Custom Leather Handbag"]) {
+    const draft = createDraft(badTitle);
+    assert.throws(
+      () => validateFinalContent({
+        productTitle: draft.productTitle,
+        productDescription: "<p>Red and blue wolves face each other.</p>",
+        productSeoTitle: draft.productSeoTitle,
+        productSeoDescription: draft.productSeoDescription,
+      }, draft, facts, KEYWORDS, CONSTRAINTS),
+      /identity policy violated/i,
+    );
+  }
+  const emptySeoTitle = createDraft("Wolf Design Handbag", "   ");
+  assert.throws(
+    () => validateFinalContent({
+      productTitle: emptySeoTitle.productTitle,
+      productDescription: "<p>Red and blue wolves face each other.</p>",
+      productSeoTitle: emptySeoTitle.productSeoTitle,
+      productSeoDescription: emptySeoTitle.productSeoDescription,
+    }, emptySeoTitle, facts, KEYWORDS, CONSTRAINTS),
+    /SEO Title must not be empty/i,
+  );
+  const emptySeoDescription = { ...createDraft("Wolf Design Handbag"), productSeoDescription: "  " };
+  assert.throws(
+    () => validateFinalContent({
+      productTitle: emptySeoDescription.productTitle,
+      productDescription: "<p>Red and blue wolves face each other.</p>",
+      productSeoTitle: emptySeoDescription.productSeoTitle,
+      productSeoDescription: emptySeoDescription.productSeoDescription,
+    }, emptySeoDescription, facts, KEYWORDS, CONSTRAINTS),
+    /SEO Description must not be empty/i,
+  );
 });
 
 test("title identity is not inferred from uncertain image recognition", () => {

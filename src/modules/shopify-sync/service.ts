@@ -180,7 +180,93 @@ export function prepareShopifySyncProduct(product: ShopifySyncProductInput): Sho
   if (prepared.customizerAuditStatus === "error" && prepared.customization) {
     throw new Error("error audit status must not expose unresolved customization JSON.");
   }
+  if (prepared.customization) {
+    return {
+      ...prepared,
+      customization: sanitizeOrphanedConditionalRules(
+        prepared.customization as unknown as Record<string, unknown>,
+      ) as unknown as ShopifySyncProductInput["customization"],
+    };
+  }
   return prepared;
+}
+
+function sanitizeOrphanedConditionalRules(
+  config: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const rules = config.conditionalRules;
+  if (!Array.isArray(rules) || rules.length === 0) {
+    return { ...config };
+  }
+  const activeChooserIds = new Set<string>();
+  const activeChoiceIds = new Set<string>();
+  const collectGroups = (groups: unknown): void => {
+    if (!Array.isArray(groups)) return;
+    for (const entry of groups) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const group = entry as Record<string, unknown>;
+      if (typeof group.id === "string" && group.id.trim()) {
+        activeChooserIds.add(group.id);
+      }
+      if (Array.isArray(group.options)) {
+        for (const option of group.options) {
+          if (option && typeof option === "object" && !Array.isArray(option)) {
+            const optionId = (option as Record<string, unknown>).id;
+            if (typeof optionId === "string" && optionId.trim()) {
+              activeChoiceIds.add(optionId);
+            }
+          }
+        }
+      }
+    }
+  };
+  collectGroups(config.optionGroups);
+  collectGroups(config.fontGroups);
+  collectGroups(config.colorGroups);
+  if (config.pricing && typeof config.pricing === "object" && !Array.isArray(config.pricing)) {
+    collectGroups((config.pricing as Record<string, unknown>).paidOptionGroups);
+  }
+  const componentTypes =
+    config.componentTypes && typeof config.componentTypes === "object" && !Array.isArray(config.componentTypes)
+      ? (config.componentTypes as Record<string, unknown>)
+      : undefined;
+  const hasComponentTypes = Boolean(componentTypes && Object.keys(componentTypes).length > 0);
+
+  const keptRules = rules.filter((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+    const rule = entry as Record<string, unknown>;
+    const ownerId = typeof rule.ownerComponentId === "string" ? rule.ownerComponentId : "";
+    const dependentId = typeof rule.dependentId === "string" ? rule.dependentId : "";
+    if (hasComponentTypes && componentTypes) {
+      if (ownerId && !(ownerId in componentTypes)) return false;
+      if (dependentId && !(dependentId in componentTypes)) return false;
+    }
+    const matcher = rule.matcher && typeof rule.matcher === "object" && !Array.isArray(rule.matcher)
+      ? (rule.matcher as Record<string, unknown>)
+      : undefined;
+    if (matcher) {
+      const matcherComponent = typeof matcher.componentIdentifier === "string" ? matcher.componentIdentifier : "";
+      if (matcherComponent) {
+        if (!activeChooserIds.has(matcherComponent)) return false;
+        if (hasComponentTypes && componentTypes && !(matcherComponent in componentTypes)) return false;
+      }
+      if (Array.isArray(matcher.choiceIds) && matcher.choiceIds.length > 0) {
+        const allChoicesExist = matcher.choiceIds.every(
+          (choiceId) => typeof choiceId === "string" && activeChoiceIds.has(choiceId),
+        );
+        if (!allChoicesExist) return false;
+      }
+    }
+    return true;
+  });
+
+  if (keptRules.length === rules.length) {
+    return { ...config };
+  }
+  return {
+    ...config,
+    conditionalRules: keptRules,
+  };
 }
 
 export function replaceUrlsInObject(
@@ -485,6 +571,26 @@ export async function syncSingleProduct(
         return targetProductId ? `${prefix} | product:${targetProductId}` : prefix;
       };
 
+      const buildAssetFilename = (
+        asset: { readonly url: string; readonly friendlyFileName?: string },
+        index: number,
+      ): string => {
+        if (asset.friendlyFileName && asset.friendlyFileName.trim() !== "") {
+          return asset.friendlyFileName.trim();
+        }
+        try {
+          const pathname = new URL(asset.url).pathname;
+          const rawBase = pathname.split("/").filter(Boolean).pop() ?? "";
+          const cleaned = rawBase.replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+          if (cleaned && /\.[a-zA-Z0-9]{2,5}$/.test(cleaned)) {
+            return cleaned;
+          }
+        } catch {
+          // Fall back to generic filename below when URL cannot be parsed.
+        }
+        return `amzcustom-asset-${index + 1}.png`;
+      };
+
       if (gateway.uploadFilesBatch && uniqueAssets.length > 0) {
         const BATCH_SIZE = 250;
         for (let i = 0; i < uniqueAssets.length; i += BATCH_SIZE) {
@@ -492,9 +598,9 @@ export async function syncSingleProduct(
           try {
             throwIfCancelled();
             const batchOutputs = await gateway.uploadFilesBatch(
-              chunk.map((a) => ({
+              chunk.map((a, idx) => ({
                 originalSource: a.url,
-                filename: a.friendlyFileName || "amzcustom-asset.png",
+                filename: buildAssetFilename(a, i + idx),
                 alt: buildAssetAlt(a.alt),
               })),
             );
@@ -507,12 +613,12 @@ export async function syncSingleProduct(
             });
 
             const missingAssets = chunk.filter((asset) => !replacements.has(asset.url));
-            for (const asset of missingAssets) {
+            for (const [missingIdx, asset] of missingAssets.entries()) {
               try {
                 throwIfCancelled();
                 const uploaded = await gateway.uploadFile({
                   originalSource: asset.url,
-                  filename: asset.friendlyFileName || "amzcustom-asset.png",
+                  filename: buildAssetFilename(asset, i + missingIdx),
                   alt: buildAssetAlt(asset.alt),
                 });
                 replacements.set(asset.url, uploaded.shopifyCdnUrl);
@@ -530,12 +636,12 @@ export async function syncSingleProduct(
             warnings.push(
               `Batch upload chunk failed (${errDetail}); falling back to single file uploads`,
             );
-            for (const asset of chunk) {
+            for (const [chunkIdx, asset] of chunk.entries()) {
               try {
                 throwIfCancelled();
                 const uploaded = await gateway.uploadFile({
                   originalSource: asset.url,
-                  filename: asset.friendlyFileName || "amzcustom-asset.png",
+                  filename: buildAssetFilename(asset, i + chunkIdx),
                   alt: buildAssetAlt(asset.alt),
                 });
                 replacements.set(asset.url, uploaded.shopifyCdnUrl);
@@ -551,12 +657,12 @@ export async function syncSingleProduct(
         }
       } else {
         // Fallback to sequential uploads when uploadFilesBatch is not available
-        for (const asset of uniqueAssets) {
+        for (const [assetIdx, asset] of uniqueAssets.entries()) {
           try {
             throwIfCancelled();
             const uploaded = await gateway.uploadFile({
               originalSource: asset.url,
-              filename: asset.friendlyFileName || "amzcustom-asset.png",
+              filename: buildAssetFilename(asset, assetIdx),
               alt: buildAssetAlt(asset.alt),
             });
             replacements.set(asset.url, uploaded.shopifyCdnUrl);
@@ -607,6 +713,7 @@ export async function syncSingleProduct(
         string,
         unknown
       >;
+      finalConfig = sanitizeOrphanedConditionalRules(finalConfig);
 
       // Ensure customizer config fits safely within Shopify 128KB (131,072 bytes) limit
       finalConfig = compactCustomizerConfigForMetafield(finalConfig);
