@@ -71,6 +71,25 @@ _PREAUREM_VARIANT_CHOOSER_OPTION_RE = re.compile(
     r"^\s*(?:x[\s-]*small|small|medium|large|x[\s-]*large|xl|4x[\s-]*large|pu\s+leather|twill\s+faux\s+leather|top\s+grain\s+leather|genuine\s+leather|only\s+custom\s+text|no\s+design|handbag\s+only|bag\s+only|handbag\s*\+\s*wallet|bag\s*\+\s*wallet|wallet\s+only|handbag|wallet)\b",
     re.I,
 )
+_CHILLGEN_VARIANT_CHOOSER_LABEL_RE = re.compile(
+    r"\b(?:choose|select|pick)?\s*(?:the\s+|your\s+|rug\s+|mat\s+|doormat\s+|runner\s+)?(?:size|sizes|dimension|dimensions)\b"
+    r"|\b(?:choose|select|pick)?\s*(?:the\s+|your\s+|rug\s+|mat\s+)?(?:shape|backing|thickness|pile|material|fabric)\b"
+    r"|\b(?:choose|select|pick)?\s*(?:the\s+|your\s+)?(?:rug\s+|mat\s+)?set\b"
+    r"|\bnumber\s+of\s+items?\b|\bitem\s+count\b|\bquantity\b",
+    re.I,
+)
+_CHILLGEN_TYPE_CHOOSER_LABEL_RE = re.compile(
+    r"\b(?:choose|select)\s+(?:your\s+)?(?:product|rug|mat)\s+type\b|\bchoose\s+type\b",
+    re.I,
+)
+_CHILLGEN_VARIANT_CHOOSER_OPTION_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:xx|x|2x|3x)?[\s-]*(?:small|medium|large|xs|sm|md|lg|xl|2xl)\b"
+    r"|\d+(?:\.\d+)?\s*(?:\"|''|in(?:ch(?:es)?)?|'|ft|feet|cm)?\s*(?:x|×|by)\s*\d+(?:\.\d+)?"
+    r"|(?:round|rectangular|rectangle|runner|doormat|door\s*mat|area\s+rug|kitchen\s+mat|rug\s+set(?:\s+\d+)?|2[\s-]*(?:piece|pcs?)|non[\s-]*slip\s+backing|rubber\s+backing|flannel|velvet|faux\s+wool|polyester|low\s+pile|thick)\b"
+    r")",
+    re.I,
+)
 
 
 def money(value: Any, default: Decimal = Decimal("0")) -> dict[str, Any]:
@@ -949,6 +968,24 @@ def _remove_selected_option_choosers(
     return filtered
 
 
+def _is_chillgen_variant_option_group(group: dict[str, Any]) -> bool:
+    label = str(group.get("label") or "").strip()
+    if _PREAUREM_NON_VARIANT_SIZE_RE.search(label):
+        return False
+    if _CHILLGEN_VARIANT_CHOOSER_LABEL_RE.search(label):
+        return True
+    option_labels = [
+        str(option.get("label") or "").strip()
+        for option in group.get("options") or []
+        if isinstance(option, dict) and str(option.get("label") or "").strip()
+    ]
+    if _CHILLGEN_TYPE_CHOOSER_LABEL_RE.search(label):
+        return bool(option_labels) and any(_CHILLGEN_VARIANT_CHOOSER_OPTION_RE.search(opt) for opt in option_labels)
+    if option_labels and all(_CHILLGEN_VARIANT_CHOOSER_OPTION_RE.search(opt) for opt in option_labels):
+        return True
+    return False
+
+
 def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
     return _remove_selected_option_choosers(customization, remove_free_group=lambda _group: True)
 
@@ -956,3 +993,8 @@ def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, An
 def remove_preaureum_variant_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
     """Remove paid/variant option choosers for PreAureum while preserving free personalization choices."""
     return _remove_selected_option_choosers(customization, remove_free_group=_is_preaureum_variant_option_group)
+
+
+def remove_chillgen_variant_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Remove paid/variant size, shape, backing, and set choosers for Chillgen while preserving free personalization."""
+    return _remove_selected_option_choosers(customization, remove_free_group=_is_chillgen_variant_option_group)

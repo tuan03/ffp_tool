@@ -38,6 +38,7 @@ from .customization_converter import (
     detect_preaureum_background_customization,
     expand_paid_variants,
     normalize_customization,
+    remove_chillgen_variant_option_choosers,
     remove_option_choosers,
     remove_preaureum_variant_option_choosers,
     scoped_seller_components,
@@ -53,6 +54,7 @@ from .variant_presets import (
     PREAUREUM_HANDBAG_PRESET_ID,
     PREAUREUM_HANDBAG_WALLET_PRESET_ID,
     PRESET_ID,
+    build_chillgen_preset_variants,
     build_jeminise_blanket_variants,
     build_jeminise_preset_variants,
     build_jeminise_variants,
@@ -108,10 +110,10 @@ class CrawlSettings:
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "CrawlSettings":
         profile = str(payload.get("profileSlug") or "default").strip().casefold()
-        aliases = {"jeminse": "jeminise", "chi_yeu_minh_em": "jeminise"}
+        aliases = {"jeminse": "jeminise", "chi_yeu_minh_em": "jeminise", "chillgen-real": "chillgen"}
         profile = aliases.get(profile, profile)
-        if profile not in {"default", "jeminise", "preaurem"}:
-            raise ValueError("profileSlug must be 'default', 'jeminise', or 'preaurem'.")
+        if profile not in {"default", "jeminise", "preaurem", "chillgen"}:
+            raise ValueError("profileSlug must be 'default', 'jeminise', 'preaurem', or 'chillgen'.")
 
         def bounded(key: str, default: int, minimum: int, maximum: int) -> int:
             value = int(payload.get(key, default))
@@ -2398,6 +2400,7 @@ class AmazonCrawler:
             group_key = _stable_token(family["parentAsin"], split_attribute or "none", str(split_value or "none"))
             fingerprints = {variant.get("customizationFingerprint") for variant in source_variants}
             uses_preaureum_preset = self.settings.profile_slug in {"preaurem", "preaureum"}
+            uses_chillgen_profile = self.settings.profile_slug == "chillgen"
             excluded_split_axes = {mapped_split_attribute} if mapped_split_attribute else set()
             if uses_preaureum_preset:
                 handbag_variants = [
@@ -2420,13 +2423,14 @@ class AmazonCrawler:
             product_details = next((variant.get("productDetails") for variant in source_variants if variant.get("productDetails")), family.get("productDetails", {}))
             warnings = [*size_warnings, *(warning for variant in source_variants for warning in variant.get("warnings", []))]
             remaining_axes = {name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute}
-            if not uses_preaureum_preset:
+            if not uses_preaureum_preset and not uses_chillgen_profile:
                 customization, profile_warnings = self._profile_customization(customization, remaining_axes)
                 warnings.extend(profile_warnings)
             has_design_selection = any((variant.get("customization") or {}).get("pricing", {}).get("designSelection")
                                        for variant in source_variants)
             uses_jeminise_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset and not has_design_selection
-            uses_preset = uses_jeminise_preset or uses_preaureum_preset
+            uses_chillgen_preset = uses_chillgen_profile and not has_design_selection
+            uses_preset = uses_jeminise_preset or uses_preaureum_preset or uses_chillgen_preset
             sync_blockers = (
                 []
                 if uses_preaureum_preset
@@ -2448,12 +2452,16 @@ class AmazonCrawler:
                          for variant in source_variants}
                 if len(forms) > 1:
                     size_axes = {name for name in remaining_axes if is_size_name(name)}
-                    if uses_preaureum_preset:
+                    if uses_preaureum_preset or uses_chillgen_preset:
                         stripped_signatures = set()
                         for variant in source_variants:
-                            if is_wallet_only_option_set(variant.get("options"), excluded_split_axes):
+                            if uses_preaureum_preset and is_wallet_only_option_set(variant.get("options"), excluded_split_axes):
                                 continue
-                            stripped = remove_preaureum_variant_option_choosers(variant.get("customization"))
+                            stripped = (
+                                remove_preaureum_variant_option_choosers(variant.get("customization"))
+                                if uses_preaureum_preset
+                                else remove_chillgen_variant_option_choosers(variant.get("customization"))
+                            )
                             if stripped is None:
                                 stripped_signatures.add("none")
                             else:
@@ -2501,6 +2509,26 @@ class AmazonCrawler:
                         include_wallet=include_wallet,
                     )
                     customization = remove_preaureum_variant_option_choosers(customization)
+                elif uses_chillgen_preset:
+                    final_variants, preset, ambiguous_candidates = build_chillgen_preset_variants(
+                        group_key,
+                        product_type=self.settings.product_type,
+                        title=family["sourceTitle"],
+                        categories=categories,
+                        source_variants=source_variants,
+                        product_details=product_details,
+                    )
+                    if preset:
+                        customization = remove_chillgen_variant_option_choosers(customization)
+                    elif ambiguous_candidates:
+                        candidates_text = " / ".join(ambiguous_candidates)
+                        sync_blockers.append(
+                            f"Chưa xác định chắc chắn dòng thảm Chillgen ({candidates_text}). Chọn đúng loại thảm cho lô rồi cào lại mẫu này."
+                        )
+                    else:
+                        sync_blockers.append(
+                            "Chưa xác định được dòng thảm Chillgen (DES-01 → DES-05). Chọn đúng loại thảm cho lô rồi cào lại mẫu này."
+                        )
                 else:
                     source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
                                     if name.casefold().strip() in {"bedding type", "product type", "style", "type"}

@@ -44,3 +44,24 @@ test("client rejects invalid configured responses instead of silently choosing d
     await assert.rejects(controller.storeCrawlSettings.get("store-a"), /Cấu hình store không hợp lệ/);
   }
 });
+
+test("mock and client accept chillgen crawl profile with applyJeminisePreset disabled", async () => {
+  const chillgenDefaults = { profileSlug: "chillgen", imageProfileSlug: "chillgen_new", applyJeminisePreset: false } as const;
+  const mockController = getAmazonCrawlerJobController("mock", "");
+  assert.ok(mockController.storeCrawlSettings);
+  const saved = await mockController.storeCrawlSettings.save("chillgen-real", { vendor: "CHILLGEN", ...chillgenDefaults });
+  assert.deepEqual(saved.defaults, chillgenDefaults);
+  await assert.rejects(mockController.storeCrawlSettings.save("chillgen-real", {
+    vendor: "CHILLGEN",
+    ...chillgenDefaults,
+    applyJeminisePreset: true,
+  }));
+
+  const realController = createAmazonCrawlerJobController({
+    engineUrl: "http://localhost:8766",
+    fetchImplementation: async () =>
+      Response.json({ storeId: "chillgen-real", vendor: "CHILLGEN", defaults: chillgenDefaults, updatedAt: "revision-2" }),
+  });
+  assert.ok(realController.storeCrawlSettings);
+  assert.deepEqual((await realController.storeCrawlSettings.get("chillgen-real")).defaults, chillgenDefaults);
+});

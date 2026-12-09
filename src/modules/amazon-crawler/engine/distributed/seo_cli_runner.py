@@ -141,12 +141,31 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         if not status.get("canContinue", True) or local_stalls >= 2:
             _clear_thread(thread)
             return "CLI_NO_PROGRESS"
+        stalled_count = int(status.get("stalled") or 0) if "stalled" in status else local_stalls
+        if followup and stalled_count >= 1 and thread.exists():
+            _prepare_thread(thread, work["jobId"], reset=True)
+        resuming_thread = followup and thread.exists()
         prompt = prompt_for(work["jobId"], not thread.exists())
         if followup:
-            prompt += ("\nContinue this same product from its saved checkpoints in job_get_context and job_status. "
-                       "Perform the next missing step. For NEEDS_CHANGES repair the reported fields. "
-                       "If already submitted, check status before making another submission.")
-        turn = asyncio.create_task(run_turn({**work, "_resumingProduct": followup}, directory, thread, url, prompt))
+            checkpoint_name = status.get("checkpoint") or "none"
+            prompt += (
+                "\nContinue this same product from its saved checkpoints in job_get_context and job_status "
+                f"(current saved checkpoint: {checkpoint_name}). Perform the next missing step. "
+                "For NEEDS_CHANGES repair the reported fields. "
+                "If already submitted, check status before making another submission. "
+                "If this product has an unresolvable product-specific blocker (for example PRODUCT_IDENTITY_AMBIGUOUS, "
+                "IMAGE_UNUSABLE, CLASSIFICATION_AMBIGUOUS, or CLASSIFICATION_RULES_NOT_MET), "
+                "you MUST call job_report_blocker with the exact error code instead of only replying in text."
+            )
+            last_tool_error = status.get("lastToolError")
+            if isinstance(last_tool_error, dict) and last_tool_error.get("code"):
+                tool_name = str(last_tool_error.get("tool") or "mcp")
+                err_code = str(last_tool_error.get("code") or "")
+                err_summary = str(last_tool_error.get("summary") or "")
+                prompt += f"\nPrevious MCP tool error to fix or report as blocker: {tool_name} -> {err_code}" + (
+                    f" ({err_summary})" if err_summary else ""
+                ) + "."
+        turn = asyncio.create_task(run_turn({**work, "_resumingProduct": resuming_thread}, directory, thread, url, prompt))
         heartbeat = asyncio.create_task(monitor())
         try:
             done, _ = await asyncio.wait((turn, heartbeat), return_when=asyncio.FIRST_COMPLETED)

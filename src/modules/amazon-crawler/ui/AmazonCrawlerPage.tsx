@@ -258,6 +258,7 @@ export function AmazonCrawlerPage({
   const {
     urlText,
     jeminiseProductType,
+    chillgenProductType,
     settings,
     isAdvancedOpen,
     isRunning,
@@ -1181,6 +1182,8 @@ export function AmazonCrawlerPage({
     && imageProfiles.some((profile) => profile.slug === storeConfig.defaults?.imageProfileSlug));
   const usesJeminisePreset = !isEtsy && storeConfig?.storeId === activeStoreId
     && storeConfig.defaults?.profileSlug === "jeminise" && storeConfig.defaults.applyJeminisePreset;
+  const usesChillgenPreset = !isEtsy && storeConfig?.storeId === activeStoreId
+    && storeConfig.defaults?.profileSlug === "chillgen";
   const activeShopDomain = selectedStoreProfile?.shopDomain || `${activeStoreId}.myshopify.com`;
 
   const currentStoreProductTypes = useMemo(() => {
@@ -1215,7 +1218,7 @@ export function AmazonCrawlerPage({
     setJobPage(0);
     setAsinPreflightError(null);
     setAsinPreflightMatches([]);
-    updateCrawlerSession({ jeminiseProductType: "" });
+    updateCrawlerSession({ jeminiseProductType: "", chillgenProductType: "" });
     const nextStoreLower = nextStore.trim().toLowerCase();
     updateSetting("storeId", nextStore);
     updateSetting("collectionId", "");
@@ -1364,10 +1367,13 @@ export function AmazonCrawlerPage({
     }
     const sources = [...urls];
     const jobSettings = { ...settings, ...storeConfig.defaults, sequentialBatch: true, vendor: storeConfig.vendor ?? undefined,
+      targetClientId: selectedTargetClientId || undefined,
+      targetClientName: selectedTargetClient?.displayName || undefined,
       ...(isEtsy ? { sourcePlatform: "etsy" as const, profileSlug: "default" as const, applyJeminisePreset: false } : {}),
       storeCrawlSettingsUpdatedAt: storeConfig.updatedAt ?? undefined, autoSyncAfterSeo: settings.autoSyncAfterSeo ?? true,
       ...(settings.classificationMode !== "manual" ? { classificationMode: "automatic" as const, collectionIds: [], collectionId: "", productType: "" } : {}),
-      ...(usesJeminisePreset ? { productType: jeminiseProductType } : {}) };
+      ...(usesJeminisePreset ? { productType: jeminiseProductType } : {}),
+      ...(usesChillgenPreset ? { productType: chillgenProductType } : {}) };
     await checkBeforeCrawl(sources, jobSettings.storeId || "capozen", async (
       allowedSources,
       existingShopifyAsins,
@@ -2130,7 +2136,7 @@ export function AmazonCrawlerPage({
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2" key={job.jobId}>
                     <div className="min-w-0">
-                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className="text-left text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60">{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.progress.total} link</button>
+                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className="text-left text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60">{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.progress.total} link{job.settings.targetClientName ? ` · Máy: ${job.settings.targetClientName}` : ""}</button>
                       <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"><span className="font-mono" title={job.jobId}>#{job.jobId.slice(0, 8)}</span><button type="button" aria-label={`Sao chép ID phiên ${job.jobId}`} onClick={() => void handleCopyJobId(job.jobId)} className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100">Sao chép ID</button></div>
                       <p className={`text-sm ${presentation.tone === "success" ? "text-emerald-700 dark:text-emerald-300" : presentation.tone === "warning" ? "text-amber-700 dark:text-amber-300" : presentation.tone === "error" ? "text-rose-700 dark:text-rose-300" : presentation.tone === "active" ? "text-blue-700 dark:text-blue-300" : "text-slate-700 dark:text-slate-300"}`}>
                         {presentation.label}
@@ -2427,8 +2433,19 @@ export function AmazonCrawlerPage({
     </>
   );
 
+  const selectedTargetClientId = (settings.targetClientId ?? "").trim();
+  const eligibleCrawlClients = connectedClients.filter(client => isEtsy ? Boolean(client.capabilities?.etsy) : client.capabilities?.amazon !== false);
+  const selectedTargetClient = selectedTargetClientId
+    ? eligibleCrawlClients.find(client => client.id === selectedTargetClientId)
+    : undefined;
+  const targetClientBlocker = selectedTargetClientId && amazonCrawlerJobs !== undefined && !isLoadingClients && !isClientSnapshotStale && !selectedTargetClient
+    ? connectedClients.some(client => client.id === selectedTargetClientId)
+      ? "Máy Windows Agent đã chọn chưa hỗ trợ cào Etsy. Chọn máy khác hoặc chuyển sang Tự động."
+      : "Máy Windows Agent đã chọn hiện không trực tuyến. Chọn máy khác hoặc chuyển sang Tự động."
+    : null;
   const isStartDisabled = !hasSavedStoreConfig || urls.length === 0 || inputAnalysis.invalidEntries.length > 0 || isRunning || isCheckingAsins || isJobSnapshotStale
     || inputAnalysis.validCount > 200 || (isEtsy && !connectedClients.some(client => client.capabilities?.etsy))
+    || Boolean(targetClientBlocker)
     || coordinatorActiveJob !== undefined || (amazonCrawlerJobs !== undefined && lastMonitorAt === null) || admissionGate?.state === "STOPPED"
     || (amazonCrawlerJobs !== undefined && (isClientSnapshotStale || isLoadingClients || connectedClients.length === 0));
   const finishedTrackedJob = trackedJob && !isActiveCrawlJob(trackedJob)
@@ -2446,6 +2463,7 @@ export function AmazonCrawlerPage({
   const startBlockers = [
     inputAnalysis.validCount > 200 ? "Mỗi phiên tối đa 200 link." : null,
     isEtsy && !connectedClients.some(client => client.capabilities?.etsy) ? "Cần Agent đã cập nhật hỗ trợ Etsy và đang kết nối." : null,
+    targetClientBlocker,
     !hasSavedStoreConfig ? "Tải và lưu cấu hình cào cho store này." : null,
     urls.length === 0 ? `Nhập ít nhất một URL ${isEtsy ? "Etsy hoặc listing ID" : "Amazon hoặc ASIN"}.` : null,
     inputAnalysis.invalidEntries.length > 0 ? `Sửa ${inputAnalysis.invalidEntries.length} dòng chưa hợp lệ.` : null,
@@ -2673,6 +2691,40 @@ export function AmazonCrawlerPage({
             <button type="button" aria-label="Thêm store" disabled={isRunning} onClick={() => setIsAddStoreOpen(true)} className="border-r border-slate-200 dark:border-slate-700 pr-3 text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-50">Thêm store</button>
             <button type="button" aria-label="Xóa store" disabled={isRunning} onClick={() => setIsDeleteStoreOpen(true)} className="text-rose-600 dark:text-rose-400 hover:underline disabled:opacity-50">Xóa store</button>
           </div>
+          {amazonCrawlerJobs !== undefined ? (
+            <label className="grid gap-1.5 pt-1 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <span>Máy nhận việc cào</span>
+              <select
+                aria-label="Máy nhận việc cào"
+                value={selectedTargetClientId}
+                disabled={isRunning || isCheckingAsins}
+                onChange={(event) => {
+                  const nextId = event.target.value;
+                  const matched = eligibleCrawlClients.find(client => client.id === nextId);
+                  updateCrawlerSession({
+                    settings: {
+                      ...settings,
+                      targetClientId: nextId || undefined,
+                      targetClientName: matched?.displayName || undefined,
+                    },
+                  });
+                }}
+                className="min-w-0 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900 px-3 py-2 text-sm font-medium text-slate-900 dark:text-slate-100 disabled:opacity-50"
+              >
+                <option value="">Tự động phân bổ ({eligibleCrawlClients.length} máy sẵn sàng)</option>
+                {selectedTargetClientId && !selectedTargetClient ? (
+                  <option value={selectedTargetClientId}>
+                    Không khả dụng: {settings.targetClientName || selectedTargetClientId}
+                  </option>
+                ) : null}
+                {eligibleCrawlClients.map((client) => (
+                  <option key={client.id} value={client.id}>
+                    {client.displayName} · {client.activeTasks}/{client.maxConcurrentInputs} đang chạy
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           </div>
 
           <CrawlerStoreSettings key={activeStoreId} storeId={activeStoreId} manager={amazonCrawlerJobs?.storeCrawlSettings}
@@ -2693,7 +2745,7 @@ export function AmazonCrawlerPage({
                     <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-slate-100">3. Collection, loại sản phẩm & định giá</h2>
                     <span aria-hidden="true" title="Thiết lập phân loại sản phẩm và quy tắc giá khi đồng bộ sang Shopify" className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">i</span>
                   </div>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings.classificationMode !== "manual" ? "Collection tự động khi chạy SEO" : `${activeCollectionIds.length} collection`} · {usesJeminisePreset ? (jeminiseProductType || "Tự nhận diện loại sản phẩm") : (settings.classificationMode === "manual" ? settings.productType || "Chưa chọn loại" : "Loại sản phẩm tự động")} · Giá cộng thêm: {"$"}{settings.priceAddition ?? 0} · Compare-at: {settings.discountPercent ? "Giảm " + settings.discountPercent + "%" : "Không dùng"}</p>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{settings.classificationMode !== "manual" ? "Collection tự động khi chạy SEO" : `${activeCollectionIds.length} collection`} · {usesJeminisePreset ? (jeminiseProductType || "Tự nhận diện loại sản phẩm") : usesChillgenPreset ? (chillgenProductType || "Tự nhận diện dòng thảm Chillgen") : (settings.classificationMode === "manual" ? settings.productType || "Chưa chọn loại" : "Loại sản phẩm tự động")} · Giá cộng thêm: {"$"}{settings.priceAddition ?? 0} · Compare-at: {settings.discountPercent ? "Giảm " + settings.discountPercent + "%" : "Không dùng"}</p>
                 </div>
                 <div className="mt-3">      {/* Cấu hình Đồng bộ Shopify, Phân loại & Định giá */}
       <section className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
@@ -2747,6 +2799,35 @@ export function AmazonCrawlerPage({
             <option value="Blanket">Blanket · 8 biến thể</option>
           </select>
         </label>}
+        {usesChillgenPreset && <label className="col-span-full grid gap-2 text-sm font-medium text-slate-800 dark:text-slate-200 sm:max-w-md">
+          Loại thảm cho lô (Chillgen)
+          <select aria-label="Loại thảm cho lô (Chillgen)" value={chillgenProductType} disabled={isRunning || isCheckingAsins}
+            onChange={(event) => {
+              const value = event.target.value;
+              const allowed = new Set([
+                "Rectangular Area Rug",
+                "Round Area Rug",
+                "Shaped Area Rug",
+                "Kitchen Runner",
+                "Hallway Runner",
+                "Doormat",
+              ]);
+              updateCrawlerSession({
+                chillgenProductType: allowed.has(value)
+                  ? (value as typeof chillgenProductType)
+                  : "",
+              });
+            }}
+            className="rounded-lg border border-slate-300 bg-slate-50/70 px-3 py-1.5 dark:border-slate-700 dark:bg-slate-900">
+            <option value="">Tự nhận diện theo từng sản phẩm</option>
+            <option value="Rectangular Area Rug">DES-01 · Thảm chữ nhật (4 size · $31.90–$136.90)</option>
+            <option value="Round Area Rug">DES-02 · Thảm tròn (5 size · $30.90–$124.90)</option>
+            <option value="Shaped Area Rug">DES-03 · Thảm cắt hình / Die-Cut (6 size · $24.90–$123.90)</option>
+            <option value="Kitchen Runner">DES-04A · Thảm bếp / Entryway Runner (6 biến thể · $30.90–$76.90)</option>
+            <option value="Hallway Runner">DES-04B · Thảm hành lang dài (3 size · $54.90–$84.90)</option>
+            <option value="Doormat">DES-05 · Thảm chùi chân Doormat (3 size · $25.90–$34.90)</option>
+          </select>
+        </label>}
         <div className={settings.classificationMode === "manual" ? "contents" : "hidden"}>
           <div className="min-w-0 2xl:row-span-2">
           <CrawlerCollectionPicker key={activeStoreId} collections={availableCollections} selectedIds={activeCollectionIds}
@@ -2754,7 +2835,7 @@ export function AmazonCrawlerPage({
           </div>
 
           {/* Product Type selector */}
-          {!usesJeminisePreset && <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
+          {!usesJeminisePreset && !usesChillgenPreset && <div className="min-w-0 space-y-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium text-slate-900 dark:text-slate-100">
                 Loại sản phẩm

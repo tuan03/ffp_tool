@@ -172,13 +172,27 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     await update("exported", selected);
     setMessage("Đã xuất " + selected.length + " ASIN.");
   }
-  function handleRemoveResults(asins: string[]): void {
+  function handleRemoveResults(asins: string[], skipConfirm = false): void {
+    if (!run || asins.length === 0) return;
     const description = asins.length === 1 ? asins[0] : asins.length + " ASIN";
-    if (!window.confirm("Xóa " + description + " khỏi kết quả của lượt tìm này?")) return;
-    void act(async () => {
-      await update("remove_results", asins);
-      setMessage("Đã xóa " + description + " khỏi lượt tìm.");
-    });
+    if (!skipConfirm && !window.confirm("Xóa " + description + " khỏi kết quả của lượt tìm này?")) return;
+    const removed = new Set(asins);
+    mutationVersionRef.current += 1;
+    inFlightMutationsRef.current += 1;
+    setSnapshot(current => current
+      ? {
+          ...current,
+          rows: current.rows.filter(row => !removed.has(row.asin)),
+        }
+      : current);
+    void client.update(store, run.id, "remove_results", asins)
+      .catch((error: unknown) => {
+        setMessage(error instanceof Error ? error.message : "Thao tác chưa thành công.");
+        refresh(n => n + 1);
+      })
+      .finally(() => {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      });
   }
   function handleDeleteRun(): void {
     if (!run) return;
@@ -264,7 +278,7 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
               aria-label={"Xóa ASIN " + row.asin}
               title="Xóa ASIN"
               className="absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-white/90 text-xs font-bold text-slate-500 shadow-sm hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:bg-slate-900/90 dark:text-slate-300 dark:hover:text-red-400"
-              onClick={() => handleRemoveResults([row.asin])}
+              onClick={() => handleRemoveResults([row.asin], true)}
             >
               ×
             </button>

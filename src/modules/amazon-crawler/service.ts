@@ -967,7 +967,16 @@ async function submitCrawlerJob(baseUrl: string, fetchImplementation: typeof fet
     throw new AmazonCrawlerServiceError("Không kết nối được coordinator. Hãy chạy npm run dev.", "COORDINATOR_OFFLINE");
   });
   const clients = readClients(await readJson(clientsResponse));
-  if (input.sourcePlatform === "etsy" && !clients.some(client => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status) && client.capabilities?.etsy)) {
+  const requestedClientId = input.targetClientId?.trim() || "";
+  if (requestedClientId) {
+    const matchedClient = clients.find(client => client.id === requestedClientId);
+    if (!matchedClient || !matchedClient.isConnected || !AVAILABLE_CLIENT_STATUSES.has(matchedClient.status)) {
+      throw new AmazonCrawlerServiceError("Máy Windows Agent đã chọn hiện không trực tuyến. Chọn máy khác hoặc chuyển sang Tự động.", "TARGET_CLIENT_UNAVAILABLE");
+    }
+    if (input.sourcePlatform === "etsy" && !matchedClient.capabilities?.etsy) {
+      throw new AmazonCrawlerServiceError("Máy Windows Agent đã chọn chưa hỗ trợ cào Etsy.", "NO_ETSY_AGENT_AVAILABLE");
+    }
+  } else if (input.sourcePlatform === "etsy" && !clients.some(client => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status) && client.capabilities?.etsy)) {
     throw new AmazonCrawlerServiceError("Chưa có Agent hỗ trợ Etsy đang kết nối. Cập nhật Agent rồi kết nối lại.", "NO_ETSY_AGENT_AVAILABLE");
   }
   if (!clients.some((client) => client.isConnected && AVAILABLE_CLIENT_STATUSES.has(client.status))) {
@@ -1094,7 +1103,7 @@ export function createAmazonCrawlerJobController({
     }
     const defaults = payload.defaults;
     if (defaults === null) return { storeId, vendor: payload.vendor, updatedAt: payload.updatedAt, defaults: null };
-    if (!isRecord(defaults) || !["default", "jeminise", "preaurem"].includes(String(defaults.profileSlug))
+    if (!isRecord(defaults) || !["default", "jeminise", "preaurem", "chillgen"].includes(String(defaults.profileSlug))
       || typeof defaults.imageProfileSlug !== "string" || !defaults.imageProfileSlug
       || typeof defaults.applyJeminisePreset !== "boolean"
       || (defaults.applyJeminisePreset && defaults.profileSlug !== "jeminise")

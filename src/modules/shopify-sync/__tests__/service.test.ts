@@ -1035,6 +1035,45 @@ test("fromCustomizationNormalizerProduct keeps Size before Wallet for PreAureum 
   assertStrict.equal(adapted.variants?.[1]?.price, "74.90");
 });
 
+test("fromCustomizationNormalizerProduct keeps Choose Your Size and existing AMZ-ASIN-HASH8 SKU formula for Chillgen presets", () => {
+  const adapted = fromCustomizationNormalizerProduct({
+    id: "chillgen-kr-1",
+    asin: "B0CHILL901",
+    parentAsin: "B0CHILL900",
+    title: "Rustic Kitchen Runner Mat Set",
+    preset: "chillgen_kitchen_runner_v1",
+    variants: [
+      {
+        id: "chillgen_kitchen_runner_v1:XS",
+        sku: "AMZ-CHILL-KR-XS",
+        sourceAsin: null,
+        options: { "Choose Your Size": 'XS - 20"x31"' },
+        price: { raw: "$30.90", amount: 30.9, currency: "USD" },
+      },
+      {
+        id: "chillgen_kitchen_runner_v1:SET2",
+        sku: "AMZ-CHILL-KR-SET2",
+        sourceAsin: null,
+        options: { "Choose Your Size": "Rug Set 2 (XS + L)" },
+        price: { raw: "$76.90", amount: 76.9, currency: "USD" },
+      },
+    ],
+  } as unknown as CrawlProduct);
+
+  assertStrict.deepEqual(
+    adapted.variants?.map((v) => v.optionValues),
+    [
+      [{ optionName: "Choose Your Size", name: 'XS - 20"x31"' }],
+      [{ optionName: "Choose Your Size", name: "Rug Set 2 (XS + L)" }],
+    ],
+  );
+  assertStrict.equal(adapted.variants?.[0]?.price, "30.90");
+  assertStrict.equal(adapted.variants?.[1]?.price, "76.90");
+  assertStrict.match(adapted.variants?.[0]?.sku ?? "", /^AMZ-B0CHILL901-[A-F0-9]{8}$/);
+  assertStrict.match(adapted.variants?.[1]?.sku ?? "", /^AMZ-B0CHILL901-[A-F0-9]{8}$/);
+  assertStrict.notEqual(adapted.variants?.[0]?.sku, adapted.variants?.[1]?.sku);
+});
+
 test("prepareShopifySyncProduct prunes orphaned conditionalRules targeting removed option choosers", () => {
   const prepared = prepareShopifySyncProduct({
     title: "Christmas Cat Leather Handbag",

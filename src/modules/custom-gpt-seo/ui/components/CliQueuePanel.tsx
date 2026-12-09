@@ -171,13 +171,19 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
         {" · "}{Number(batch.status === "running")} đang chạy · {Math.max(0, batch.reservedJobIds.length - Number(batch.status === "running"))} chờ đến lượt</span>
       {batch.outcomes.some(o => o.status !== "delivered") && <span>{batch.outcomes.filter(o => o.status === "failed").length} cần xử lý · {batch.outcomes.filter(o => o.status === "skipped").length} bỏ qua</span>}
       {batch.status === "stopped" && batch.outcomes.length < batch.total && <span>{batch.total - batch.outcomes.length} đã trả về hàng đợi</span>}
-      {batch.current && !["stopped","done"].includes(batch.status) && <span>Job {batch.current}</span>}
+      {batch.current && !["stopped","done"].includes(batch.status) && <span>Job {batch.current}{batch.productLabel && batch.productLabel !== batch.current ? ` (${batch.productLabel})` : ""}</span>}
       {batch.reason && <span role="status">{describeCliReason(batch.reason)}</span>}
+      {batch.status === "paused" && batch.lastToolError && (
+        <span className="basis-full text-xs text-amber-700 dark:text-amber-300">
+          Lỗi MCP gần nhất: {batch.lastToolError.tool} · {batch.lastToolError.code}
+          {batch.lastToolError.summary ? ` — ${batch.lastToolError.summary}` : ""}
+        </span>
+      )}
       {["queued", "running", "paused"].includes(batch.status) && <button type="button" className={secondary} disabled={busy || batch.pausing} onClick={() => void action("/" + batch.id + (batch.status === "paused" && !batch.autoResume ? "/resume" : "/pause"), {})}>
         {batch.autoResume ? "Tạm dừng" : batch.status === "paused" ? "Tiếp tục" : "Dừng sau sản phẩm hiện tại"}</button>}
       {batch.status === "paused" && <button type="button" className={secondary} disabled={busy} onClick={() => void action("/" + batch.id + "/stop", {})}>Kết thúc lô</button>}
       {batch.outcomes.some(o => o.status !== "delivered") && <details className="basis-full"><summary>Chi tiết sản phẩm lỗi hoặc bỏ qua</summary>
-        {batch.outcomes.filter(o => o.status !== "delivered").map(o => <p key={o.jobId}>{o.jobId} · {describeCliReason(o.reason)}</p>)}</details>}
+        {batch.outcomes.filter(o => o.status !== "delivered").map(o => <p key={o.jobId}>{o.jobId} · {describeCliReason(o.reason)}{o.detail ? ` (${o.detail})` : ""}</p>)}</details>}
     </div>)}
   </section>{children({ startJob: target => start([target]), blockedReason, assignedInFilter: availability?.assigned ?? 0,
     refreshing: !data || busy || awaitingSnapshot || Boolean(loadError) })}</>;

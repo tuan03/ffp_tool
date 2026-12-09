@@ -14,7 +14,7 @@ export const PREAUREUM_HANDBAG_PROFILE: SeoStoreProfile = Object.freeze({
     "The base product is the handbag. A matching wallet is an optional add-on. Keep it out of product and SEO titles, Shopify description, meta description, AEO summary, keywords, and search tags.",
     "Name every handbag listing with 'Handbag' (never 'Purse', 'Satchel', or 'Tote Bag') in both the product title and SEO title, and always include distinctive visible motif words so no listing has a generic title like 'Handbag' or 'Leather Handbag' alone.",
     "Always provide a non-empty product SEO title and motif-grounded SEO meta description.",
-    "If the viewed images clearly show a plain fabric/canvas tote bag or a wallet-only item without a handbag, set reviewRequired: true so it pauses for manual review.",
+    "If the viewed images clearly show a plain fabric/canvas tote bag or a wallet-only item without a handbag, set reviewRequired: true and call job_report_blocker with code PRODUCT_IDENTITY_AMBIGUOUS so it is released cleanly for manual review.",
     "A wallet pictured in the gallery can be described in the relevant image alt text. Use the verified wallet FAQ from job context when clarification helps.",
     "Describe visible artwork, colors, shapes, carrying style, and readable personalization without inferring hidden product details.",
     "Write the Shopify product description only about the visible artwork, distinctive visual details, aesthetic appeal, and grounded reasons the design may interest a shopper.",

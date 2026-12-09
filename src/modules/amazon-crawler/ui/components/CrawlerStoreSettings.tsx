@@ -88,7 +88,7 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
     {!isLoading && !isEditing && saved?.defaults ? <>
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
         <dt className="text-slate-500 dark:text-slate-400">Vendor</dt><dd className="break-words font-semibold text-slate-900 dark:text-slate-100">{saved.vendor}</dd>
-        <dt className="text-slate-500 dark:text-slate-400">Profile cào</dt><dd className="font-semibold text-slate-900 dark:text-slate-100">{saved.defaults.profileSlug}{saved.defaults.applyJeminisePreset ? " · preset variants bật" : ""}</dd>
+        <dt className="text-slate-500 dark:text-slate-400">Profile cào</dt><dd className="font-semibold text-slate-900 dark:text-slate-100">{saved.defaults.profileSlug}{saved.defaults.applyJeminisePreset ? " · preset variants bật" : saved.defaults.profileSlug === "chillgen" ? " · preset 6 nhánh DES" : ""}</dd>
         <dt className="text-slate-500 dark:text-slate-400">Xử lý ảnh</dt><dd className="font-semibold text-slate-900 dark:text-slate-100">{savedImage ? `${savedImage.name} · ${savedImage.enabled ? "bật" : "tắt"}` : "Profile ảnh không khả dụng — tải lại hoặc chỉnh cấu hình"}</dd>
       </dl>
       {!savedImage ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">Chưa thể cào khi không tìm thấy Profile ảnh đã lưu.</p> : null}
@@ -101,11 +101,11 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
       <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">Profile cào
         <select aria-label="Profile cào" className={fieldClass} value={profileSlug} onChange={(event) => {
           const value = event.target.value;
-          if (value === "default" || value === "jeminise" || value === "preaurem" || value === "") {
+          if (value === "default" || value === "jeminise" || value === "preaurem" || value === "chillgen" || value === "") {
             setProfileSlug(value);
             if (value !== "jeminise") setPreset(false);
           }
-        }}><option value="">Chọn Profile cào</option><option value="default">Default</option><option value="jeminise">Jeminise</option><option value="preaurem">Preaurem</option></select>
+        }}><option value="">Chọn Profile cào</option><option value="default">Default</option><option value="jeminise">Jeminise</option><option value="preaurem">Preaurem</option><option value="chillgen">Chillgen</option></select>
       </label>
       <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-700 dark:text-slate-300">Xử lý ảnh
         <select aria-label="Profile xử lý ảnh" className={fieldClass} value={imageSlug} onChange={(event) => setImageSlug(event.target.value)}>
@@ -115,6 +115,7 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
         </select>
       </label>
       {profileSlug === "jeminise" ? <label className="flex items-start gap-2 text-xs sm:col-span-2"><input type="checkbox" checked={preset} onChange={(event) => setPreset(event.target.checked)} />Thay variants bằng preset Jeminise (Bedding 47v / Blanket 8v)</label> : null}
+      {profileSlug === "chillgen" ? <p className="text-xs text-slate-600 dark:text-slate-300 sm:col-span-2">Tự động áp preset 6 nhánh DES của Chillgen (chọn theo lô hoặc tự nhận diện theo từng sản phẩm).</p> : null}
       <div className="flex flex-wrap gap-3 text-xs text-blue-600 dark:text-blue-400 sm:col-span-2">
         <button type="button" className="hover:underline disabled:opacity-50" disabled={!imageProfiles.some((profile) => profile.slug === imageSlug)} onClick={() => onEditImage(imageSlug)}>Cấu hình ảnh</button>
         <button type="button" className="hover:underline" onClick={onCreateImage}>Tạo Profile ảnh</button>

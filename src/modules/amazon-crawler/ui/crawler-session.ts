@@ -21,10 +21,34 @@ import { notifyUser } from "../../../shared/utils";
 
 export type ResultTab = "overview" | "source" | "final" | "customize" | "json";
 export type JeminiseProductType = "" | "Bedding" | "Blanket";
+export type ChillgenProductType =
+  | ""
+  | "Rectangular Area Rug"
+  | "Round Area Rug"
+  | "Shaped Area Rug"
+  | "Kitchen Runner"
+  | "Hallway Runner"
+  | "Doormat";
+
+const VALID_CHILLGEN_PRODUCT_TYPES: ReadonlySet<string> = new Set([
+  "Rectangular Area Rug",
+  "Round Area Rug",
+  "Shaped Area Rug",
+  "Kitchen Runner",
+  "Hallway Runner",
+  "Doormat",
+]);
+
+function normalizeChillgenProductType(value: unknown): ChillgenProductType {
+  return typeof value === "string" && VALID_CHILLGEN_PRODUCT_TYPES.has(value)
+    ? (value as ChillgenProductType)
+    : "";
+}
 
 export interface AmazonCrawlerSessionState {
   urlText: string;
   jeminiseProductType: JeminiseProductType;
+  chillgenProductType: ChillgenProductType;
   settings: AmazonCrawlerSettings;
   isAdvancedOpen: boolean;
   isRunning: boolean;
@@ -44,6 +68,7 @@ interface PersistedCrawlerSession {
   pricingDraftVersion?: 1;
   urlText: string;
   jeminiseProductType?: JeminiseProductType;
+  chillgenProductType?: ChillgenProductType;
   settings: AmazonCrawlerSettings;
   isAdvancedOpen: boolean;
   output: AmazonCrawlerOutput | null;
@@ -66,6 +91,7 @@ function useCurrentAmazonZip(settings: AmazonCrawlerSettings): AmazonCrawlerSett
 const DEFAULT_SESSION_STATE: AmazonCrawlerSessionState = {
   urlText: "",
   jeminiseProductType: "",
+  chillgenProductType: "",
   settings: DEFAULT_AMAZON_CRAWLER_SETTINGS,
   isAdvancedOpen: false,
   isRunning: false,
@@ -124,6 +150,7 @@ function readPersistedSession(): AmazonCrawlerSessionState {
       urlText: typeof parsed.urlText === "string" ? parsed.urlText : "",
       jeminiseProductType: parsed.jeminiseProductType === "Bedding" || parsed.jeminiseProductType === "Blanket"
         ? parsed.jeminiseProductType : "",
+      chillgenProductType: normalizeChillgenProductType(parsed.chillgenProductType),
       settings,
       isAdvancedOpen: typeof parsed.isAdvancedOpen === "boolean" ? parsed.isAdvancedOpen : false,
       output,
@@ -148,6 +175,7 @@ function persistSession(state: AmazonCrawlerSessionState): void {
     pricingDraftVersion: 1,
     urlText: state.urlText,
     jeminiseProductType: state.jeminiseProductType,
+    chillgenProductType: state.chillgenProductType,
     settings: state.settings,
     isAdvancedOpen: state.isAdvancedOpen,
     output: state.output,
@@ -551,6 +579,7 @@ export function resetCrawlerSettings(): void {
     ...sessionState,
     settings: { ...DEFAULT_AMAZON_CRAWLER_SETTINGS },
     jeminiseProductType: "",
+    chillgenProductType: "",
   };
   persistSession(sessionState);
   notifyListeners();

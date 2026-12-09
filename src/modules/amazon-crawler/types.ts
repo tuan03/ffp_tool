@@ -1,6 +1,6 @@
 import type { SeoReviewActions, SeoReviewListPage, SeoReviewListQuery } from "../../shared/seo-review-list";
 
-export type AmazonCrawlerProfile = "default" | "jeminise" | "preaurem";
+export type AmazonCrawlerProfile = "default" | "jeminise" | "preaurem" | "chillgen";
 
 export type AmazonCrawlerJobStatus =
   | "queued"
@@ -36,6 +36,8 @@ export interface AmazonCrawlerSettings {
   headless: boolean;
   amazonZip: string;
   allowedAgentGroup?: string;
+  targetClientId?: string;
+  targetClientName?: string;
   captchaTimeoutSeconds: number;
   dnsTimeoutSeconds?: number;
   connectTimeoutSeconds?: number;

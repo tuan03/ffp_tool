@@ -808,6 +808,16 @@ async function processClaim(
                 ? {
                     crawlerConfiguredProductType: "Leather Handbag",
                   }
+                : !isEtsyClaim && String(baseNormalizedProduct.preset ?? "").startsWith("chillgen_")
+                ? {
+                    crawlerConfiguredProductType:
+                      baseNormalizedProduct.preset === "chillgen_doormat_v1"
+                        ? "Doormat"
+                        : baseNormalizedProduct.preset === "chillgen_kitchen_runner_v1"
+                          || baseNormalizedProduct.preset === "chillgen_hallway_runner_v1"
+                        ? "Runner Rug"
+                        : "Area Rug",
+                  }
                 : {}),
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
               ...((claim.settings.profileSlug ?? "default") === "default" ? { crawlerSizeOptionsVersion: 1 } : {}),

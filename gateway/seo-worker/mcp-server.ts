@@ -96,7 +96,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CLASSIFICATION_INVALID: "Read the classification schema and repair only its fields. Preserve draft/alts and existing checkpoints; resubmit the complete payload with a new requestId.",
       CLASSIFICATION_COLLECTION_INVALID: "Refresh job context. Use distinct exact collection IDs from this store's catalog. Use the collections list for multiple matches. Preserve SEO and resubmit with a new requestId.",
       CLASSIFICATION_PRODUCT_TYPE_REQUIRED: "Add a concise physical productType, preferring the catalog's existing types. Preserve SEO and resubmit with a new requestId.",
-      CLASSIFICATION_PRODUCT_TYPE_FIXED: "This Jeminise job has a configured product type. Remove the replacement value or use fixedProductType exactly; preserve all other work.",
+      CLASSIFICATION_PRODUCT_TYPE_FIXED: "This job has a configured fixed product type. Remove the replacement value or use fixedProductType exactly; preserve all other work.",
       CLASSIFICATION_TAXONOMY_INVALID: "Category is required for every store including Jeminise. View the images, call job_search_taxonomy_categories with a concise physical product query, and submit one exact leaf taxonomyCategoryId returned by Shopify. Preserve all other work.",
       CLASSIFICATION_TAXONOMY_UNAVAILABLE: "Keep the SEO draft and retry Shopify taxonomy search later. Never invent a taxonomy ID.",
       CATEGORY_METAFIELDS_REQUIRED: "Keep SEO work. Call job_get_category_metafields and include every field decision in category.categoryMetafields for Auto SEO or classification.categoryMetafields for crawler jobs; resubmit with a new requestId.",

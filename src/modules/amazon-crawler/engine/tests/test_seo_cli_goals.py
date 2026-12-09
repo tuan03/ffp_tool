@@ -300,3 +300,23 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(CliError, "^CLI_MCP_START_TIMEOUT$") as raised:
                 await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_get_context")
         self.assertEqual(raised.exception.details["runtimeStatus"], "starting")
+
+    async def test_stalled_followup_resets_conversation_and_includes_last_tool_error(self):
+        replies = iter([
+            {"delivered": False, "status": "IN_PROGRESS", "checkpoint": None, "stalled": 0, "canContinue": True},
+            {"delivered": False, "status": "IN_PROGRESS", "checkpoint": None, "stalled": 1, "canContinue": True,
+             "lastToolError": {"tool": "job_save_analysis", "code": "PRODUCT_IDENTITY_AMBIGUOUS", "summary": "Tote bag"}},
+            {"delivered": True},
+        ])
+        turns = []
+        async def turn(work, cwd, thread, url, prompt):
+            turns.append((thread.exists(), work["_resumingProduct"], prompt))
+            cli_process.remember(thread, f"session-{len(turns)}")
+        result = await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "fixture", lambda _: next(replies), turn)
+        self.assertEqual(result, "delivered")
+        self.assertEqual(len(turns), 2)
+        # Turn 2 saw stalled == 1 so it cleared the stuck thread, re-enabled /goal (_resumingProduct=False), and injected lastToolError
+        self.assertEqual(turns[1][0], False)
+        self.assertEqual(turns[1][1], False)
+        self.assertIn("job_save_analysis -> PRODUCT_IDENTITY_AMBIGUOUS (Tote bag)", turns[1][2])
+        self.assertIn("job_report_blocker", turns[1][2])

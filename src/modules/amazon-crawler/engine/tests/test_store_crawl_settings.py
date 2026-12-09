@@ -72,6 +72,9 @@ class StoreCrawlSettingsTests(unittest.TestCase):
                     self.assertEqual(client.put(path, json={**valid, **patch}, auth=auth).status_code, 422)
                 self.assertIsNone(client.get(path, auth=auth).json()['defaults'])
                 self.assertEqual(client.put(path, json=valid, auth=auth).status_code, 200)
+                chillgen_valid = {**valid, 'profileSlug': 'chillgen', 'applyJeminisePreset': False}
+                self.assertEqual(client.put(path, json=chillgen_valid, auth=auth).status_code, 200)
+                self.assertEqual(client.put(path, json={**chillgen_valid, 'applyJeminisePreset': True}, auth=auth).status_code, 422)
 
     def test_deleted_image_profile_blocks_new_jobs_without_falling_back(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -87,3 +90,48 @@ class StoreCrawlSettingsTests(unittest.TestCase):
                     'imageProfileSlug': 'default', 'storeCrawlSettingsUpdatedAt': config['updatedAt']})
                 self.assertEqual(rejected.status_code, 422)
                 self.assertIn('Unknown image profile', rejected.json()['detail'])
+
+    def test_target_client_id_pins_job_to_selected_agent_even_when_peer_is_idle(self):
+        from sqlalchemy import create_engine
+        from engine.distributed.coordinator_models import Base, create_session_factory
+        from engine.distributed.coordinator_store import CoordinatorStore
+        from engine.distributed.global_admission_gate import GLOBAL_ADMISSION_GATE_ID, GlobalAdmissionGate
+        with tempfile.TemporaryDirectory() as directory:
+            url = f"sqlite:///{(Path(directory) / 'targeted.sqlite3').as_posix()}"
+            engine = create_engine(url)
+            Base.metadata.create_all(engine)
+            sessions = create_session_factory(engine)
+            with sessions.begin() as session:
+                session.add(GlobalAdmissionGate(id=GLOBAL_ADMISSION_GATE_ID, state='OPEN', revision=0))
+            store = CoordinatorStore(sessions)
+            store.save_store_crawl_settings('store-a', {
+                'vendor': 'Brand A', 'profileSlug': 'default', 'imageProfileSlug': 'default', 'applyJeminisePreset': False,
+            })
+            store.register_client({
+                'clientId': 'agent-idle', 'displayName': 'Idle PC', 'agentVersion': '5.3.28',
+                'maxConcurrentInputs': 3, 'capabilities': {'amazon': True, 'etsy': False},
+            })
+            store.register_client({
+                'clientId': 'agent-busy', 'displayName': 'Busy PC', 'agentVersion': '5.3.28',
+                'maxConcurrentInputs': 3, 'capabilities': {'amazon': True, 'etsy': True},
+            })
+            # Unknown or offline client must be rejected
+            with self.assertRaises(ValueError):
+                store.create_job({'urls': ['B0CHILL001'], 'storeId': 'store-a', 'targetClientId': 'agent-missing'}, require_store_vendor=True)
+            # Agent without Etsy capability must be rejected for Etsy jobs
+            with self.assertRaises(ValueError):
+                store.create_job({'urls': ['1876543210'], 'storeId': 'store-a', 'sourcePlatform': 'etsy', 'targetClientId': 'agent-idle'}, require_store_vendor=True)
+
+            # Create a 2-ASIN job targeted at agent-busy while agent-idle is completely idle
+            pinned = store.create_job({'urls': ['B0CHILL001', 'B0CHILL002'], 'storeId': 'store-a', 'targetClientId': 'agent-busy'}, require_store_vendor=True)
+            self.assertEqual(pinned['settings']['targetClientId'], 'agent-busy')
+            self.assertEqual(pinned['settings']['targetClientName'], 'Busy PC')
+            self.assertEqual(store.lease_tasks('agent-idle', available_slots=1), [])
+            first_claimed = store.lease_tasks('agent-busy', available_slots=1)
+            self.assertEqual(len(first_claimed), 1)
+            # Now agent-busy has higher load ratio (1/3) than agent-idle (0/3), yet must still claim its 2nd targeted task
+            self.assertEqual(store.lease_tasks('agent-idle', available_slots=1), [])
+            second_claimed = store.lease_tasks('agent-busy', available_slots=1)
+            self.assertEqual(len(second_claimed), 1)
+            self.assertEqual(second_claimed[0]['jobId'], pinned['id'])
+            self.assertNotEqual(second_claimed[0]['taskId'], first_claimed[0]['taskId'])

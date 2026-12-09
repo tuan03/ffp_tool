@@ -701,7 +701,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             enriched_payload = await asyncio.to_thread(prepare_job_settings, payload)
             async with cache_maintenance_lock:
                 job = await asyncio.to_thread(store.create_job, enriched_payload, require_store_vendor=True)
-            await manager.broadcast({"type": "work_available"})
+            target_client_id = str((job.get("settings") or {}).get("targetClientId") or "").strip()
+            if target_client_id:
+                await manager.send_to_client(target_client_id, {"type": "work_available"})
+            else:
+                await manager.broadcast({"type": "work_available"})
             return job
         except KeyError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
@@ -990,6 +994,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             enriched_payload["schedulerPriority"] = 100
             async with cache_maintenance_lock:
                 replacement = await asyncio.to_thread(store.create_job, enriched_payload, require_store_vendor=True)
+            target_client_id = str((replacement.get("settings") or {}).get("targetClientId") or "").strip()
+            if target_client_id:
+                await manager.send_to_client(target_client_id, {"type": "work_available"})
+            else:
+                await manager.broadcast({"type": "work_available"})
         except KeyError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except ActiveJobExistsError as error:

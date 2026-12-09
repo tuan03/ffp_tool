@@ -365,6 +365,52 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual((saved["tool"], saved["code"], saved["summary"]),
                          ("job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed"))
 
+    def test_isolated_no_progress_fails_single_product_and_pauses_after_three_consecutive(self):
+        s = self.service
+        self.service.gateway.admin.side_effect = None
+        self.service.gateway.admin.return_value = {"jobIds": ["p1", "p2", "p3", "p4"]}
+        batch = s.start("store-a", self.body)
+
+        # Product 1: MCP active + PRODUCT_IDENTITY_AMBIGUOUS -> fails ONLY p1, batch keeps running to p2
+        w1 = s.claim("machine")
+        self.assertEqual(w1["jobId"], "p1")
+        s.record_tool_error(batch, w1["ticket"], "job_save_analysis", "PRODUCT_IDENTITY_AMBIGUOUS", "Tote bag")
+        s.receive("machine", {**w1, "reason": "CLI_NO_PROGRESS"})
+        snap1 = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(snap1["status"], "queued")
+        self.assertEqual(snap1["outcomes"][0]["jobId"], "p1")
+        self.assertEqual(snap1["outcomes"][0]["status"], "failed")
+        self.assertEqual(snap1["outcomes"][0]["reason"], "PRODUCT_IDENTITY_AMBIGUOUS")
+        self.assertIn("Tote bag", snap1["outcomes"][0]["detail"])
+
+        # Product 2: MCP active + CLASSIFICATION_RULES_NOT_MET (requires collectionIds if sent directly) -> reports CLI_NO_PROGRESS safely and advances to p3
+        w2 = s.claim("machine")
+        self.assertEqual(w2["jobId"], "p2")
+        s.record_tool_error(batch, w2["ticket"], "job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Missing tag")
+        s.receive("machine", {**w2, "reason": "CLI_NO_PROGRESS"})
+        snap2 = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(snap2["status"], "queued")
+        self.assertEqual(snap2["outcomes"][1]["jobId"], "p2")
+        self.assertEqual(snap2["outcomes"][1]["reason"], "CLI_NO_PROGRESS")
+        self.assertIn("CLASSIFICATION_RULES_NOT_MET", snap2["outcomes"][1]["detail"])
+
+        # Product 3: 3rd consecutive CLI_NO_PROGRESS -> circuit breaker pauses the batch and exposes lastToolError
+        w3 = s.claim("machine")
+        self.assertEqual(w3["jobId"], "p3")
+        s.record_tool_error(batch, w3["ticket"], "job_submit_draft", "PREAUREUM_OPTIONAL_WALLET_CONTENT", "draft.intro")
+        s.receive("machine", {**w3, "reason": "CLI_NO_PROGRESS"})
+        snap3 = s.snapshot("store-a")["batches"][0]
+        self.assertEqual(snap3["status"], "paused")
+        self.assertEqual(snap3["reason"], "CLI_NO_PROGRESS")
+        self.assertEqual(snap3["lastToolError"]["code"], "PREAUREUM_OPTIONAL_WALLET_CONTENT")
+        self.assertEqual(snap3["current"], "p3")
+
+        # Operator resumes -> resets consecutive counter and conversation
+        s.action("store-a", batch, "resume")
+        w3_retry = s.claim("machine")
+        self.assertEqual(w3_retry["jobId"], "p3")
+        self.assertTrue(w3_retry.get("resetConversation"))
+
     def test_selected_jobs_are_scoped_ordered_and_retried_individually(self):
         from engine.distributed.seo_cli_routes import SelectedJob
         self.body.mode = "selected"

@@ -519,3 +519,53 @@ test("default crawler size labels are a separate context, validated durable chec
     assert.deepEqual(await workflow.submit("token", lease, "complete", { ...draft, sizeOptions }), replay);
   }
 });
+
+test("Chillgen Amazon workflow enforces configured DES fixedProductType and skips size re-normalization", async () => {
+  const profile = resolveStoreProfile({ profileId: "capozen-rugs", storeId: "chillgen-real" });
+  assert.ok(profile);
+  const original = {
+    crawlerClassificationMode: "automatic",
+    crawlerProfileSlug: "chillgen",
+    crawlerConfiguredProductType: "Runner Rug",
+    preset: "chillgen_kitchen_runner_v1",
+    variants: [
+      { options: { "Choose Your Size": 'XS - 20"x31"' } },
+      { options: { "Choose Your Size": "Rug Set 1 (XS + M)" } },
+    ],
+  };
+  const input = { ...enqueue.input, niche: profile.niche, storeProfile: profile };
+  const job = normalizePersisted({
+    ...enqueue,
+    input,
+    execution: { ...enqueue.execution, storeId: "chillgen-real", source: "amazon", originalSnapshot: original },
+    id: "chillgen-fixed-type-job",
+    storeId: "chillgen-real",
+    source: "amazon",
+    sourceIdentity: "chillgen-123",
+    original,
+    inputHash: "hash",
+    settings: { provider: "codex_mcp", batchSize: 1, version: 1, language: "English", instructions: "" },
+    status: "IN_PROGRESS",
+    checkpoints: { analysis: {}, research: {} },
+    createdAt: 1,
+    updatedAt: 1,
+  } as GptSeoJob);
+  const repository = {
+    checkpointReceipt: async () => null,
+    readJob: async () => job,
+    saveCheckpoint: async () => ({}),
+  } as unknown as SeoWorkerRepository;
+  const workflow = createWorkerWorkflow(repository, {
+    checkSource: async () => undefined,
+    classificationCatalog: async () => ({
+      collections: [{ id: "collection-1", title: "Kitchen Rugs", description: "" }],
+      productTypes: ["Area Rug", "Runner Rug", "Doormat"],
+    }),
+    categoryMetafields: async () => ({ ...categoryContext, storeId: "chillgen-real" }),
+    taxonomyCategoryResolve: async () => beddingCategory,
+  });
+  const lease = { jobId: job.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
+  const context = await workflow.context("token", lease);
+  assert.equal(context.classification?.fixedProductType, "Runner Rug");
+  assert.equal(context.sizeOptions, undefined);
+});

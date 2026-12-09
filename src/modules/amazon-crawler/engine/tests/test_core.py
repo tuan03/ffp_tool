@@ -2580,6 +2580,204 @@ class CoreTests(unittest.TestCase):
 
             self.assertTrue(crawler._family_requires_partial_failure(family, products))
 
+    def test_chillgen_six_des_presets_match_exact_labels_and_prices(self) -> None:
+        from engine.variant_presets import (
+            CHILLGEN_DOORMAT_PRESET_ID,
+            CHILLGEN_HALLWAY_RUNNER_PRESET_ID,
+            CHILLGEN_KITCHEN_RUNNER_PRESET_ID,
+            CHILLGEN_RECT_RUG_PRESET_ID,
+            CHILLGEN_ROUND_RUG_PRESET_ID,
+            CHILLGEN_SHAPED_RUG_PRESET_ID,
+            CHILLGEN_SIZE_OPTION,
+            build_chillgen_variants,
+        )
+
+        expected = {
+            CHILLGEN_RECT_RUG_PRESET_ID: [
+                ("X-Small: 2x3ft", 31.90),
+                ("Small: 3x5ft", 66.90),
+                ("Medium: 4x6ft", 101.90),
+                ("Large: 5x8ft", 136.90),
+            ],
+            CHILLGEN_ROUND_RUG_PRESET_ID: [
+                ("2x2 ft - XS", 30.90),
+                ("3x3 ft - S", 54.90),
+                ("4x4 ft - M", 64.90),
+                ("5x5 ft - L", 94.90),
+                ("6x6 ft - XL", 124.90),
+            ],
+            CHILLGEN_SHAPED_RUG_PRESET_ID: [
+                ('XS (18"x18")', 24.90),
+                ('S (24"x24")', 31.90),
+                ('M (36"x36")', 53.90),
+                ('L (48"x48")', 63.90),
+                ('XL (60"x60")', 93.90),
+                ('2XL (72"x72")', 123.90),
+            ],
+            CHILLGEN_KITCHEN_RUNNER_PRESET_ID: [
+                ('XS - 20"x31"', 30.90),
+                ('S - 20"x48"', 38.90),
+                ('M - 20"x60"', 44.90),
+                ('L - 24"x60"', 50.90),
+                ("Rug Set 1 (XS + M)", 71.90),
+                ("Rug Set 2 (XS + L)", 76.90),
+            ],
+            CHILLGEN_HALLWAY_RUNNER_PRESET_ID: [
+                ("2x6 ft (Runner)", 54.90),
+                ("2x8 ft (Runner)", 69.90),
+                ("2x10 ft (Runner)", 84.90),
+            ],
+            CHILLGEN_DOORMAT_PRESET_ID: [
+                ('Small: 24"x16"', 25.90),
+                ('Medium: 32"x20"', 29.90),
+                ('Large: 36"x24"', 34.90),
+            ],
+        }
+        for preset_id, expected_rows in expected.items():
+            variants = build_chillgen_variants("B0CHILL001", preset_id)
+            actual_rows = [(v["options"][CHILLGEN_SIZE_OPTION], v["price"]["amount"]) for v in variants]
+            self.assertEqual(actual_rows, expected_rows)
+            self.assertTrue(all(v["sourceAsin"] is None for v in variants))
+            self.assertTrue(all(v["metadata"]["preset"] == preset_id for v in variants))
+
+    def test_chillgen_auto_detection_and_fail_closed_ambiguity(self) -> None:
+        from engine.variant_presets import (
+            CHILLGEN_DOORMAT_PRESET_ID,
+            CHILLGEN_HALLWAY_RUNNER_PRESET_ID,
+            CHILLGEN_KITCHEN_RUNNER_PRESET_ID,
+            CHILLGEN_RECT_RUG_PRESET_ID,
+            CHILLGEN_ROUND_RUG_PRESET_ID,
+            CHILLGEN_SHAPED_RUG_PRESET_ID,
+            build_chillgen_preset_variants,
+        )
+
+        # Operator override always wins
+        _, preset, ambiguous = build_chillgen_preset_variants("B01", product_type="Shaped Area Rug", title="Generic Rug")
+        self.assertEqual(preset, CHILLGEN_SHAPED_RUG_PRESET_ID)
+        self.assertEqual(ambiguous, [])
+
+        # Clear auto-detection cases
+        _, preset, _ = build_chillgen_preset_variants(
+            "B02", title="Boho Forest Area Rug for Living Room",
+            source_variants=[{"options": {"Size": "3x5 ft"}}, {"options": {"Size": "5x8 ft"}}],
+        )
+        self.assertEqual(preset, CHILLGEN_RECT_RUG_PRESET_ID)
+
+        _, preset, _ = build_chillgen_preset_variants("B03", title="Moon Phase Round Area Rug", product_details={"Shape": "Round"})
+        self.assertEqual(preset, CHILLGEN_ROUND_RUG_PRESET_ID)
+
+        _, preset, _ = build_chillgen_preset_variants("B04", title="Anime Cat Die-Cut Tufted Area Rug")
+        self.assertEqual(preset, CHILLGEN_SHAPED_RUG_PRESET_ID)
+
+        _, preset, _ = build_chillgen_preset_variants("B05", title="2 Piece Kitchen Rugs and Mats Non Slip")
+        self.assertEqual(preset, CHILLGEN_KITCHEN_RUNNER_PRESET_ID)
+
+        _, preset, _ = build_chillgen_preset_variants(
+            "B06", title="Floral Runner Rug",
+            source_variants=[{"options": {"Size": "2x8 ft"}}],
+        )
+        self.assertEqual(preset, CHILLGEN_HALLWAY_RUNNER_PRESET_ID)
+
+        _, preset, _ = build_chillgen_preset_variants("B07", title="Personalized Welcome Doormat Front Door Mat")
+        self.assertEqual(preset, CHILLGEN_DOORMAT_PRESET_ID)
+
+        # Ambiguous cases must fail closed
+        variants, preset, ambiguous = build_chillgen_preset_variants(
+            "B08", title="Cute Cat Tufted Area Rug",
+            source_variants=[{"options": {"Size": '24"x24"'}}, {"options": {"Size": '36"x36"'}}],
+        )
+        self.assertEqual((variants, preset), ([], None))
+        self.assertEqual(len(ambiguous), 2)
+
+        variants, preset, ambiguous = build_chillgen_preset_variants("B09", title="Boho Runner Rug")
+        self.assertEqual((variants, preset), ([], None))
+        self.assertEqual(len(ambiguous), 2)
+
+    def test_chillgen_profile_strips_variant_choosers_but_keeps_free_personalization(self) -> None:
+        raw_customization = {
+            "customizationData": {
+                "children": [
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "rug-size-chooser",
+                        "label": "Choose Your Rug Size",
+                        "options": [
+                            {"identifier": "sz-1", "label": "3x5ft", "additionalCost": {"amount": 20.0}},
+                            {"identifier": "sz-2", "label": "5x8ft", "additionalCost": {"amount": 50.0}},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "backing-chooser",
+                        "label": "Choose Backing",
+                        "options": [
+                            {"identifier": "bk-1", "label": "Non-Slip Backing"},
+                            {"identifier": "bk-2", "label": "Rubber Backing"},
+                        ],
+                    },
+                    {
+                        "type": "OptionChooserComponent",
+                        "identifier": "font-size-chooser",
+                        "label": "Font Size",
+                        "options": [
+                            {"identifier": "fs-1", "label": "Small Text"},
+                            {"identifier": "fs-2", "label": "Large Text"},
+                        ],
+                    },
+                    {
+                        "type": "TextInputComponent",
+                        "identifier": "family-name",
+                        "label": "Enter Family Name",
+                        "required": True,
+                    },
+                ],
+                "conditionalRules": [
+                    {
+                        "ownerComponentId": "family-name",
+                        "dependentId": "family-name",
+                        "matcher": {"componentIdentifier": "rug-size-chooser", "choiceIds": ["sz-1"]},
+                    }
+                ],
+            }
+        }
+        variant = {
+            **source_variant("B0CHILL101", None, '24"x16"'),
+            "options": {"Size": '24"x16"'},
+            "customizationRaw": raw_customization,
+        }
+        family = {
+            "parentAsin": "B0CHILL100",
+            "canonicalUrl": "https://www.amazon.com/dp/B0CHILL101",
+            "sourceTitle": "Personalized Family Welcome Doormat",
+            "description": None,
+            "bulletPoints": [],
+            "categories": ["Patio, Lawn & Garden", "Doormats"],
+            "productDetails": {},
+            "media": [],
+            "sourceVariants": [variant],
+            "variantMatrix": {"dimensions": {"Size": ['24"x16"']}, "expectedCount": 1, "discoveredCount": 1, "complete": True, "safetyCap": 500},
+            "diagnostics": {"fetchMode": "http", "attempts": 1, "captchaEncountered": False, "locationFallbackUsed": False, "matrixSwept": False, "cacheHit": False},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(
+                root=Path(directory),
+                settings=CrawlSettings.from_api({"profileSlug": "chillgen"}),
+                browser_pool=FakeBrowser(PRODUCT_HTML),
+            )
+            products = crawler._products_from_family(family)
+
+        self.assertEqual(len(products), 1)
+        product = products[0]
+        self.assertEqual(product["preset"], "chillgen_doormat_v1")
+        self.assertEqual(len(product["variants"]), 3)
+        self.assertEqual(product["variants"][0]["options"], {"Choose Your Size": 'Small: 24"x16"'})
+        self.assertEqual(product["variants"][0]["price"]["amount"], 25.90)
+        customization = product["customization"]
+        self.assertEqual([g["label"] for g in customization["optionGroups"]], ["Font Size"])
+        self.assertEqual([t["label"] for t in customization["textInputs"]], ["Enter Family Name"])
+        self.assertEqual(customization["pricing"]["paidOptionGroups"], [])
+        self.assertEqual(customization["conditionalRules"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

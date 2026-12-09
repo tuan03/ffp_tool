@@ -190,4 +190,6 @@ def install_seo_cli(app, service, notify, require_actor):
                            batch_id, lease["jobId"], tool_name, mcp_error[0], mcp_error[1])
             await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
                                     tool_name, mcp_error[0], mcp_error[1])
+        elif message.get("method") == "tools/call":
+            await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:])
         return reply

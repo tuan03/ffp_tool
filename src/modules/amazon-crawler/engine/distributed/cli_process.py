@@ -74,12 +74,43 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $client=New-Object System.Net.WebClient
 $client.Encoding=[Text.Encoding]::UTF8
-if ($env:FFP_SEO_JOB_TICKET) { $client.Headers['Authorization']='Bearer '+$env:FFP_SEO_JOB_TICKET }
-$client.Headers['User-Agent']=$env:FFP_AGENT_HTTP_ID
-$client.Headers['Content-Type']='application/json'
 while ($null -ne ($line=[Console]::ReadLine())) {
-    $reply=$client.UploadString($env:FFP_SEO_JOB_URL,'POST',$line)
-    if ($reply) { [Console]::WriteLine($reply); [Console]::Out.Flush() }
+    $sent=$false
+    $lastErr=''
+    for ($attempt=0; $attempt -lt 3; $attempt++) {
+        try {
+            $client.Headers.Clear()
+            if ($env:FFP_SEO_JOB_TICKET) { $client.Headers['Authorization']='Bearer '+$env:FFP_SEO_JOB_TICKET }
+            $client.Headers['User-Agent']=$env:FFP_AGENT_HTTP_ID
+            $client.Headers['Content-Type']='application/json'
+            $reply=$client.UploadString($env:FFP_SEO_JOB_URL,'POST',$line)
+            if ($reply) { [Console]::WriteLine($reply); [Console]::Out.Flush() }
+            $sent=$true
+            break
+        } catch [System.Net.WebException] {
+            $resp=$_.Exception.Response
+            $code=if ($resp -is [System.Net.HttpWebResponse]) { [int]$resp.StatusCode } else { 0 }
+            $lastErr=$_.Exception.Message
+            if ($attempt -lt 2 -and ($code -eq 0 -or $code -eq 502 -or $code -eq 503 -or $code -eq 504)) {
+                Start-Sleep -Seconds ($attempt + 1)
+                continue
+            }
+            break
+        } catch {
+            $lastErr=$_.Exception.Message
+            break
+        }
+    }
+    if (-not $sent) {
+        try {
+            $req=$line | ConvertFrom-Json
+            if ($null -ne $req.id) {
+                $errObj=[ordered]@{jsonrpc='2.0';id=$req.id;error=[ordered]@{code=-32001;message=('MCP relay error: '+$lastErr)}}
+                [Console]::WriteLine(($errObj | ConvertTo-Json -Compress -Depth 4))
+                [Console]::Out.Flush()
+            }
+        } catch {}
+    }
 }
 """
 

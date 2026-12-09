@@ -67,6 +67,15 @@ const PREAUREUM_HANDBAG_OPTION_ORDER = [
   "Size",
   "Would you like to purchase a matching Leather Long Wallet?",
 ] as const;
+const CHILLGEN_RUG_PRESETS = new Set([
+  "chillgen_rect_rug_v1",
+  "chillgen_round_rug_v1",
+  "chillgen_shaped_rug_v1",
+  "chillgen_kitchen_runner_v1",
+  "chillgen_hallway_runner_v1",
+  "chillgen_doormat_v1",
+]);
+const CHILLGEN_RUG_OPTION_ORDER = ["Choose Your Size"] as const;
 const LEGACY_COMFORTER_SIZES: Readonly<Record<string, string>> = {
   'Twin (68" x 86")': "Twin (173 x 218 cm)",
   'Full (79" x 90")': "Full (200 x 230 cm)",
@@ -87,7 +96,9 @@ function orderedVariantOptions(
     ? JEMINISE_BEDDING_OPTION_ORDER
     : PREAUREUM_HANDBAG_PRESETS.has(product.preset)
       ? PREAUREUM_HANDBAG_OPTION_ORDER
-      : undefined;
+      : CHILLGEN_RUG_PRESETS.has(product.preset)
+        ? CHILLGEN_RUG_OPTION_ORDER
+        : undefined;
   if (!order) {
     return entries;
   }

@@ -265,7 +265,7 @@ class CoordinatorStore(CoordinatorObservability):
         profile = payload.get("profileSlug")
         image_profile = payload.get("imageProfileSlug")
         preset = payload.get("applyJeminisePreset")
-        if profile not in ("default", "jeminise", "preaurem"):
+        if profile not in ("default", "jeminise", "preaurem", "chillgen"):
             raise ValueError("Select a supported crawl profile.")
         if not isinstance(image_profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,119}", image_profile):
             raise ValueError("Select a valid image profile.")
@@ -1626,6 +1626,11 @@ class CoordinatorStore(CoordinatorObservability):
             raise ValueError("allowedAgentGroup must contain 1-80 letters, numbers, underscores, or hyphens.")
         if allowed_agent_group:
             settings["allowedAgentGroup"] = allowed_agent_group
+        target_client_id = str(payload.get("targetClientId", payload.get("target_client_id", "")) or "").strip()
+        if target_client_id and (len(target_client_id) > 80
+                or not target_client_id[0].isalnum()
+                or any(not (character.isalnum() or character in "_-") for character in target_client_id)):
+            raise ValueError("targetClientId must contain 1-80 letters, numbers, underscores, or hyphens.")
         external_request_id = str(payload.get("externalRequestId") or "").strip() or None
         with self._job_creation_lock, self.sessions.begin() as session:
             if external_request_id:
@@ -1650,6 +1655,27 @@ class CoordinatorStore(CoordinatorObservability):
                     settings["applyJeminisePreset"] = False
                 settings["vendor"] = saved_config["vendor"]
                 settings["vendorPolicyVersion"] = 1
+
+            if target_client_id:
+                now_utc = utc_now()
+                target_client = session.get(ClientRecord, target_client_id)
+                if target_client is None:
+                    raise ValueError("Không tìm thấy máy Windows Agent đã chọn. Hãy chọn máy khác hoặc chuyển sang Tự động.")
+                target_offline_after = AgentRuntimeConfig.from_payload(target_client.applied_agent_config or {}).clientOfflineAfterSeconds
+                is_target_fresh = (
+                    target_client.status in ("online", "busy", "waiting_captcha")
+                    and target_client.desired_execution_state == "RUNNING"
+                    and _as_utc(target_client.last_seen_at) >= now_utc - timedelta(seconds=target_offline_after)
+                )
+                if not is_target_fresh:
+                    raise ValueError(f"Máy '{target_client.display_name or target_client.id}' hiện đang ngoại tuyến hoặc tạm dừng. Chọn máy khác hoặc chuyển sang Tự động.")
+                target_caps = target_client.capabilities if isinstance(target_client.capabilities, dict) else {}
+                if is_etsy_job and not bool(target_caps.get("etsy", False)):
+                    raise ValueError(f"Máy '{target_client.display_name or target_client.id}' chưa hỗ trợ cào Etsy.")
+                if not is_etsy_job and not bool(target_caps.get("amazon", True)):
+                    raise ValueError(f"Máy '{target_client.display_name or target_client.id}' chưa hỗ trợ cào Amazon.")
+                settings["targetClientId"] = target_client.id
+                settings["targetClientName"] = target_client.display_name or target_client.id
 
             effective_store_id = str(settings.get("storeId") or "").strip()
             if is_etsy_job:
@@ -2483,6 +2509,7 @@ class CoordinatorStore(CoordinatorObservability):
                 .order_by(func.coalesce(CrawlJobControl.priority, 0).desc(), CrawlJob.created_at, CrawlTask.ordinal)
             ).all()
             pending_channels: set[str] = set()
+            has_targeted_pending = False
             for pending_task_id in task_ids:
                 pending_task = session.get(CrawlTask, pending_task_id)
                 if pending_task is None:
@@ -2496,6 +2523,9 @@ class CoordinatorStore(CoordinatorObservability):
                 if control is not None and control.state != "active":
                     continue
                 pending_settings = dict(pending_job.settings if pending_job else {})
+                pending_target_client = str(pending_settings.get("targetClientId") or pending_settings.get("target_client_id") or "").strip()
+                if pending_target_client and pending_target_client != client_id:
+                    continue
                 if (pending_settings.get("allowedAgentGroup") or pending_settings.get("allowed_agent_group")) \
                         and str(pending_settings.get("allowedAgentGroup") or pending_settings.get("allowed_agent_group")) != client.agent_group:
                     continue
@@ -2505,6 +2535,9 @@ class CoordinatorStore(CoordinatorObservability):
                         or pending_channel == "amazon_reviews" and can_reviews and not amazon_blocked
                         or pending_channel == "pinterest" and can_pinterest):
                     pending_channels.add(pending_channel)
+                    if pending_target_client == client_id:
+                        has_targeted_pending = True
+            should_defer_untargeted = False
             if pending_channels:
                 capability_signature = tuple(bool(client_caps.get(key, default)) for key, default in (
                     ("amazon", True), ("etsy", False), ("amazonReviews", False), ("pinterest", False),
@@ -2536,7 +2569,9 @@ class CoordinatorStore(CoordinatorObservability):
                     least_loaded_ratio = min(active / capacity for _, active, capacity in cohort)
                     own_ratio = next((active / capacity for peer_id, active, capacity in cohort if peer_id == client_id), 0.0)
                     if own_ratio > least_loaded_ratio:
-                        return []
+                        should_defer_untargeted = True
+                        if not has_targeted_pending:
+                            return []
             for task_id in task_ids:
                 if len(leases) >= count:
                     break
@@ -2576,6 +2611,11 @@ class CoordinatorStore(CoordinatorObservability):
                     continue
                 job = session.get(CrawlJob, task.job_id)
                 job_settings = dict(job.settings if job else {})
+                job_target_client = str(job_settings.get("targetClientId") or job_settings.get("target_client_id") or "").strip()
+                if job_target_client and job_target_client != client_id:
+                    continue
+                if not job_target_client and should_defer_untargeted:
+                    continue
                 allowed_agent_group = str(job_settings.get("allowedAgentGroup") or "").strip()
                 if allowed_agent_group and client.agent_group != allowed_agent_group:
                     continue

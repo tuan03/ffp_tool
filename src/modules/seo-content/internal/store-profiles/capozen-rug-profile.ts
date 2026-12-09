@@ -21,10 +21,18 @@ export const CAPOZEN_RUG_PROFILE: SeoStoreProfile = Object.freeze({
   productTitleIdentityPolicies: Object.freeze([
     {
       policyId: "capozen-rug-title-identity-v1",
-      applicableProductTypes: Object.freeze(["Rug", "Rugs", "Area Rug"]),
+      applicableProductTypes: Object.freeze(["Rug", "Rugs", "Area Rug", "Round Rug"]),
       physicalIdentityTerms: Object.freeze(["rug", "area rug", "carpet"]),
       acceptedTitleTerms: Object.freeze(["Rug", "Area Rug"]),
       preferredTitleTerm: "Area Rug",
+      minimumIdentityConfidence: 0.8,
+    },
+    {
+      policyId: "capozen-runner-title-identity-v1",
+      applicableProductTypes: Object.freeze(["Runner Rug", "Kitchen Runner", "Hallway Runner"]),
+      physicalIdentityTerms: Object.freeze(["runner", "runner rug", "kitchen rug", "kitchen mat", "rug"]),
+      acceptedTitleTerms: Object.freeze(["Runner Rug", "Runner", "Rug"]),
+      preferredTitleTerm: "Runner Rug",
       minimumIdentityConfidence: 0.8,
     },
     {

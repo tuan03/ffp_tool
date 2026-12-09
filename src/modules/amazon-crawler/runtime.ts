@@ -47,7 +47,7 @@ export function getAmazonCrawlerJobController(environment: AppEnvironment, engin
       get: async (storeId) => structuredClone(storeSettings.get(storeId) ?? { storeId, vendor: vendors.get(storeId) ?? null, defaults: null, updatedAt: null }),
       save: async (storeId, input) => {
         if (!storeId.trim() || !input.vendor.trim() || input.vendor.trim().length > 255 || /[\u0000-\u001f\u007f]/.test(input.vendor)
-          || !["default", "jeminise", "preaurem"].includes(input.profileSlug) || !input.imageProfileSlug.trim()
+          || !["default", "jeminise", "preaurem", "chillgen"].includes(input.profileSlug) || !input.imageProfileSlug.trim()
           || typeof input.applyJeminisePreset !== "boolean" || (input.applyJeminisePreset && input.profileSlug !== "jeminise")) throw new Error("Invalid store configuration.");
         const saved: AmazonCrawlerStoreCrawlSettings = { storeId, vendor: input.vendor.trim(),
           defaults: { profileSlug: input.profileSlug, imageProfileSlug: input.imageProfileSlug, applyJeminisePreset: input.applyJeminisePreset },

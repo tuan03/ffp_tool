@@ -25,11 +25,19 @@ import { describeCollectionAssignment } from "./collection-assignment";
 
 function configuredFixedProductType(job: GptSeoJob): string | undefined {
   if (job.execution.source !== "amazon") return undefined;
+  const parsed = z.object({
+    crawlerConfiguredProductType: z.string().trim().min(1).max(255).optional(),
+    crawlerProfileSlug: z.string().trim().min(1).max(64).optional(),
+  }).passthrough().safeParse(job.execution.originalSnapshot);
+  if (!parsed.success) return undefined;
   const normalizedStore = job.storeId.split("--")[0]?.toLowerCase() ?? "";
-  if (!normalizedStore.startsWith("jeminise") && !normalizedStore.startsWith("preaureum")) return undefined;
-  const parsed = z.object({ crawlerConfiguredProductType: z.string().trim().min(1).max(255).optional() })
-    .passthrough().safeParse(job.execution.originalSnapshot);
-  return parsed.success ? parsed.data.crawlerConfiguredProductType : undefined;
+  const isFixedTypeStore =
+    normalizedStore.startsWith("jeminise")
+    || normalizedStore.startsWith("preaureum")
+    || normalizedStore.startsWith("chillgen")
+    || parsed.data.crawlerProfileSlug === "chillgen";
+  if (!isFixedTypeStore) return undefined;
+  return parsed.data.crawlerConfiguredProductType;
 }
 
 function requireWalletFreeFields(job: GptSeoJob, values: Readonly<Record<string, unknown>>): void {

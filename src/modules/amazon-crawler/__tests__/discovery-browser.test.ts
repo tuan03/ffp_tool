@@ -114,12 +114,13 @@ test("crawler discovery keeps existing matches available and exports only select
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "B000000001");
     assert.deepEqual(actions, ["select", "exported"]);
     const remove = page.getByRole("button", {name: "Xóa ASIN B000000001", exact: true});
-    page.once("dialog", d => d.dismiss());
-    await remove.click();
-    assert.ok(await remove.isVisible());
-    page.once("dialog", d => d.accept());
+    let unexpectedDialog = false;
+    const onDialog = (d: { dismiss(): Promise<void> }) => { unexpectedDialog = true; void d.dismiss(); };
+    page.on("dialog", onDialog);
     await remove.click();
     await remove.waitFor({state: "detached"});
+    page.off("dialog", onDialog);
+    assert.equal(unexpectedDialog, false);
     page.once("dialog", d => d.accept());
     await page.getByRole("button", {name: "Xóa lượt tìm", exact: true}).click();
     await page.getByText("Đã xóa lượt tìm.", {exact: true}).waitFor();
