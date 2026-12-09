@@ -110,6 +110,7 @@ integrationTest("Amazon enqueue serializes exact ASIN reservations across changi
 
 test("queue SQL binds values and rejects unsafe schema identifiers", () => {
   assert.equal(translateQueueSql("SELECT payload FROM gpt_jobs WHERE rowid>? AND COALESCE(json_extract(payload,'$.nextAttemptAt'),0)<=?", "test_schema"), "SELECT payload FROM \"test_schema\".gpt_jobs WHERE queue_order>$1 AND COALESCE((payload::jsonb->>'nextAttemptAt')::bigint,0)<=$2");
+  assert.equal(translateQueueSql("SELECT j.id FROM gpt_jobs j WHERE COALESCE(json_extract(j.payload,'$.queueArchivedAt'),'')=''", "test_schema"), "SELECT j.id FROM \"test_schema\".gpt_jobs j WHERE COALESCE((j.payload::jsonb->>'queueArchivedAt'),'')=''");
   assert.throws(() => translateQueueSql("SELECT * FROM gpt_jobs", 'public"; DROP SCHEMA public'), /Invalid/);
 });
 

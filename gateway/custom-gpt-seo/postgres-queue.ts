@@ -583,7 +583,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
       }
       const excludedIds = new Set(options.excludeJobIds ?? []);
       const statuses = options.statuses ? [...new Set(options.statuses)] : [];
-      const conditions = ["j.store_id=?", "j.status!='CANCELLED'", "COALESCE(json_extract(j.payload,'$.queueArchivedAt'),'')=''"];
+      const conditions = ["j.store_id=?", "j.status!='CANCELLED'", "COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''"];
       const parameters: Array<string | number> = [storeId];
       if (requestedIds) {
         conditions.push(`j.id IN (${requestedIds.map(() => "?").join(",")})`);

@@ -43,10 +43,12 @@ export function translateQueueSql(sql: string, schema: string): string {
   if (!/^[a-z_][a-z0-9_]*$/.test(schema)) throw new Error("Invalid SEO queue schema");
   let parameter = 0;
   return sql
-    .replace(/json_extract\(payload,'\$\.(\w+)'\)/g, (_expression, field: string) =>
-      ["nextAttemptAt", "finalizerUntil"].includes(field)
-        ? `(payload::jsonb->>'${field}')::bigint`
-        : `(payload::jsonb->>'${field}')`)
+    .replace(/json_extract\((?:([a-z_][a-z0-9_]*)\.)?payload,'\$\.(\w+)'\)/g, (_expression, alias: string | undefined, field: string) => {
+      const column = alias ? `${alias}.payload` : "payload";
+      return ["nextAttemptAt", "finalizerUntil"].includes(field)
+        ? `(${column}::jsonb->>'${field}')::bigint`
+        : `(${column}::jsonb->>'${field}')`;
+    })
     .replace(/\browid\b/g, "queue_order")
     .replace(/\bgpt_(settings|jobs|batches|mutations|deliveries|review_state|review_archives|sync|audit)\b/g, table => `"${schema}".${table}`)
     .replace(/\bseo_worker_(stores|tokens|sessions|runs|jobs|attempts|successes|requests|revisions|cutovers)\b/g, table => `"${schema}".${table}`)
