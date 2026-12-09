@@ -117,7 +117,12 @@ class SizeOptionLabelTests(unittest.TestCase):
         for profile in ("preaurem", "jeminise"):
             with self.subTest(profile=profile):
                 product = self.project(family_for([source_variant("B012345678", "3x3 ft - S - For entryways")]), profile)[0]
-                self.assertEqual(product["variants"][0]["options"]["Size"], "3x3 ft - S - For entryways")
+                self.assertEqual(product["sourceVariants"][0]["options"]["Size"], "3x3 ft - S - For entryways")
+                if profile == "preaurem":
+                    self.assertEqual(product["preset"], "preaureum_handbag_v1")
+                    self.assertEqual(product["variants"][0]["options"]["Size"], 'Medium (11.4" W x 7.9" H x 4.7" D)')
+                else:
+                    self.assertEqual(product["variants"][0]["options"]["Size"], "3x3 ft - S - For entryways")
 
 
 if __name__ == "__main__":
