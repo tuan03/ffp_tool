@@ -1,4 +1,4 @@
-export type ReviewAction = "stop" | "resume" | "retry" | "select" | "clear" | "exported" | "dismissed" | "remove_results" | "delete_run";
+export type ReviewAction = "stop" | "resume" | "retry" | "select" | "clear" | "exported" | "dismissed" | "approve_review" | "remove_results" | "delete_run";
 
 export interface DiscoveryRow {
   asin: string;

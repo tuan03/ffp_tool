@@ -253,6 +253,18 @@ class Discovery:
             run.state = state
             return run.lease if run.status == "checking" else None
 
+    def resolve_unknown_statuses(self, store, asins):
+        if not asins:
+            return {}, {}
+        matches = exact_index(store, False)
+        activity = {}
+        for offset in range(0, len(asins), 200):
+            entries = self.store.filter_asin_activity(store, asins[offset:offset + 200])["entries"]
+            activity.update({e["asin"]: e["status"] for e in entries})
+        if set(asins) != activity.keys():
+            raise ValueError("Incomplete ASIN verification")
+        return matches, activity
+
     def verify(self, run_id, fresh=False, lease=None):
         with self.sessions() as session:
             run = session.get(Run, run_id)

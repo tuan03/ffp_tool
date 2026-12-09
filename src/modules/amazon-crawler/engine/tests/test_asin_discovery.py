@@ -306,6 +306,12 @@ class DiscoveryTests(unittest.TestCase):
                     self.assertEqual(client.post("/api/v1/asin-discovery/other/" + rid,
                                      json={"action": action, "asins": ["B000000002"]}).status_code, 404)
                 self.assertEqual(client.get(api).json()["rows"], rows)
+                client.post(uri, json={"action": "approve_review", "asins": ["B000000002", "B000000003"]}).raise_for_status()
+                promoted_state = client.get(api).json()
+                promoted_by_asin = {r["asin"]: r for r in promoted_state["rows"]}
+                self.assertEqual(promoted_by_asin["B000000002"]["fit"], "match")
+                self.assertEqual(promoted_by_asin["B000000003"]["fit"], "reject")
+                self.assertEqual(promoted_state["run"]["matched"], 2)
                 client.post(uri, json={"action": "remove_results", "asins": ["B000000002", "B000000004"]}).raise_for_status()
                 client.post(uri, json={"action": "select", "asins": ["B000000004"]}).raise_for_status()
                 self.assertEqual([r["asin"] for r in client.get(api).json()["rows"]], ["B000000001", "B000000003"])
@@ -321,3 +327,55 @@ class DiscoveryTests(unittest.TestCase):
                 finish(active, queries=["late keyword"])
                 client.post(uri, json={"action": "delete_run"}).raise_for_status()
                 self.assertEqual(client.get(api).json()["runs"], [])
+
+    def test_approve_review_verifies_unknown_status_against_shopify(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import Session
+        from engine.distributed.discovery_models import DiscoveryCandidate, DiscoveryRun
+        existing_product = {"title": "Already Live", "status": "ACTIVE", "adminUrl": "https://test.myshopify.com/admin/products/9"}
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "engine.distributed.asin_discovery.exact_index",
+            return_value={"B000000012": existing_product},
+        ):
+            db_url = "sqlite:///" + str(Path(directory) / "test.db")
+            app = create_coordinator_app(database_url=db_url, operator_auth_disabled=True)
+            with TestClient(app) as client:
+                engine = create_engine(db_url)
+                with Session(engine) as session, session.begin():
+                    session.add(DiscoveryRun(
+                        id="run-legacy",
+                        created=1700000000,
+                        store="jeminise",
+                        agent="agent-1",
+                        status="paused",
+                        state={
+                            "screening": True, "runner": "agy", "model": "local", "niche": "bag",
+                            "request": "handbag", "target": 10, "collections": [], "queries": ["handbag"],
+                            "index": 0, "page": 1, "pages": 1, "dry": 0, "reason": "", "matched": 0,
+                        },
+                    ))
+                    session.add(DiscoveryCandidate(
+                        run_id="run-legacy",
+                        store="jeminise",
+                        asin="B000000011",
+                        details={"asin": "B000000011", "title": "New Bag", "image": "", "collection": "", "fit": "review", "keywords": ["handbag"], "status": "unknown"},
+                    ))
+                    session.add(DiscoveryCandidate(
+                        run_id="run-legacy",
+                        store="jeminise",
+                        asin="B000000012",
+                        details={"asin": "B000000012", "title": "Existing Bag", "image": "", "collection": "", "fit": "review", "keywords": ["handbag"], "status": "unknown"},
+                    ))
+                uri = "/api/v1/asin-discovery/jeminise/run-legacy"
+                client.post(uri, json={"action": "approve_review", "asins": ["B000000011", "B000000012"]}).raise_for_status()
+                snapshot = client.get("/api/v1/asin-discovery/jeminise", params={"runId": "run-legacy"}).json()
+                by_asin = {r["asin"]: r for r in snapshot["rows"]}
+                self.assertEqual(by_asin["B000000011"]["fit"], "match")
+                self.assertEqual(by_asin["B000000011"]["status"], "missing")
+                self.assertEqual(by_asin["B000000012"]["fit"], "match")
+                self.assertEqual(by_asin["B000000012"]["status"], "existing")
+                self.assertEqual(by_asin["B000000012"]["shopify"], existing_product)
+                self.assertEqual(snapshot["run"]["matched"], 1)
+                client.post(uri, json={"action": "select", "asins": ["B000000011"]}).raise_for_status()
+                selected_by_asin = {r["asin"]: r for r in client.get("/api/v1/asin-discovery/jeminise", params={"runId": "run-legacy"}).json()["rows"]}
+                self.assertEqual(selected_by_asin["B000000011"]["decision"], "selected")

@@ -3,7 +3,7 @@ import uuid
 from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from .asin_discovery import Candidate, locked
 from .discovery_models import DiscoveryProfile
 
@@ -26,7 +26,10 @@ class DiscoveryRequest(BaseModel):
 
 
 class ReviewAction(BaseModel):
-    action: Literal["stop", "resume", "retry", "select", "clear", "exported", "dismissed", "remove_results", "delete_run"]
+    action: Literal[
+        "stop", "resume", "retry", "select", "clear", "exported", "dismissed",
+        "approve_review", "remove_results", "delete_run",
+    ]
     asins: list[str] = Field(default_factory=list)
     agent: str | None = Field(default=None, min_length=1, max_length=64)
     runner: Literal["codex", "agy"] | None = None
@@ -60,6 +63,23 @@ def install_discovery(app, discovery, send_to_client, require_actor):
 
     @router.post("/api/v1/asin-discovery/{store}/{run_id}")
     def update(store: str, run_id: str, body: ReviewAction, background: BackgroundTasks):
+        verified_matches, verified_activity = {}, {}
+        if body.action == "approve_review":
+            approve_asins = list(dict.fromkeys(body.asins))
+            with discovery.sessions() as session:
+                unknown_asins = list(session.scalars(select(Candidate.asin).where(
+                    Candidate.run_id == run_id,
+                    Candidate.store == store,
+                    Candidate.decision != "removed",
+                    Candidate.asin.in_(approve_asins),
+                    Candidate.details["fit"].as_string() == "review",
+                    Candidate.details["status"].as_string() == "unknown",
+                ))) if approve_asins else []
+            if unknown_asins:
+                try:
+                    verified_matches, verified_activity = discovery.resolve_unknown_statuses(store, unknown_asins)
+                except Exception as error:
+                    raise HTTPException(502, "Chưa đối chiếu được Shopify cho ASIN này. Thử lại sau.") from error
         with discovery.fleet.lock, discovery.sessions.begin() as session:
             run = locked(session, run_id)
             if run.store != store:
@@ -91,8 +111,9 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                 run.status, run.lease = "checking", uuid.uuid4().hex
                 background.add_task(discovery.verify, run.id, True, run.lease)
                 background.add_task(send_to_client, run.agent, {"type": "work_available"})
-            elif body.action in ("clear", "select", "dismissed", "exported", "remove_results"):
+            elif body.action in ("clear", "select", "dismissed", "exported", "approve_review", "remove_results"):
                 asins = list(dict.fromkeys(body.asins))
+                promoted = False
                 for offset in range(0, len(asins), 500):
                     rows = session.scalars(select(Candidate).where(Candidate.run_id == run_id,
                         Candidate.asin.in_(asins[offset:offset + 500])).with_for_update())
@@ -102,12 +123,35 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                             continue
                         if row.decision == "removed":
                             continue
+                        if body.action == "approve_review":
+                            if row.details.get("fit") == "review":
+                                details = {**row.details, "fit": "match"}
+                                if details.get("status") == "unknown" and row.asin in verified_activity:
+                                    match = verified_matches.get(row.asin)
+                                    details.update({
+                                        "status": "existing" if match else "missing",
+                                        "shopify": match,
+                                        "activity": verified_activity[row.asin],
+                                    })
+                                row.details = details
+                                promoted = True
+                            continue
                         if row.details["status"] != "missing" or (run.state.get("screening") and row.details.get("fit") != "match"):
                             continue
                         if body.action in ("exported", "dismissed"):
                             history = sorted(set(row.details.get("reviewHistory", [])) | {body.action})
                             row.details = {**row.details, "reviewHistory": history}
                         row.decision = {"select": "selected", "clear": ""}.get(body.action, body.action)
+                if promoted or body.action == "remove_results":
+                    session.flush()
+                    matched_query = select(func.count()).select_from(Candidate).where(
+                        Candidate.run_id == run_id,
+                        Candidate.decision != "removed",
+                        Candidate.details["status"].as_string() == "missing",
+                    )
+                    if run.state.get("screening"):
+                        matched_query = matched_query.where(Candidate.details["fit"].as_string() == "match")
+                    run.state = {**run.state, "matched": session.scalar(matched_query) or 0}
         if run.agent in discovery.fleet.machines and body.action in ("stop", "delete_run", "resume", "retry"):
             background.add_task(report_progress, run.agent, run_id)
         return {"id": run_id}

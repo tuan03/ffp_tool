@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { DiscoveryClient, DiscoveryRow, DiscoverySnapshot, ReviewAction } from "../../discovery-client";
 
@@ -24,17 +24,27 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     try { return localStorage.getItem(preferenceKey) ?? ""; } catch { return ""; }
   });
   const [group, setGroup] = useState<keyof typeof groups>("missing");
-  const [limit, setLimit] = useState(50);
+  const [limit, setLimit] = useState(84);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState("");
+  const mutationVersionRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
   useEffect(() => {
     const control = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function load(): Promise<void> {
+      const versionBeforeRead = mutationVersionRef.current;
       try {
         const next = await client.read(store, runId, control.signal);
-        if (!control.signal.aborted) {setSnapshot(next); setLoadError("");}
+        if (
+          !control.signal.aborted
+          && inFlightMutationsRef.current === 0
+          && mutationVersionRef.current === versionBeforeRead
+        ) {
+          setSnapshot(next);
+          setLoadError("");
+        }
       } catch (error) {
         if (!control.signal.aborted) setLoadError(error instanceof Error ? error.message : "Lỗi kết nối.");
       } finally {
@@ -83,14 +93,74 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     if (!canUseMachine || !machine || !keyword.trim()) return;
     void act(async () => {
       const id = await client.start(store, {agent: machine.id, keyword: keyword.trim(), target: target ? Number(target) : null});
-      setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(50);
+      setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(84);
     });
   }
   async function update(action: ReviewAction, asins: readonly string[] = [], agent?: string): Promise<void> {
     if (!run) return;
+    mutationVersionRef.current += 1;
     await client.update(store, run.id, action, asins, agent);
     const next = await client.read(store, run.id, new AbortController().signal);
     setSnapshot(next);
+  }
+  function handleToggleSelection(asins: readonly string[], shouldSelect: boolean): void {
+    if (!run || asins.length === 0) return;
+    const targetAsins = new Set(asins);
+    const nextDecision = shouldSelect ? "selected" : "";
+    mutationVersionRef.current += 1;
+    inFlightMutationsRef.current += 1;
+    setSnapshot(current => current
+      ? {
+          ...current,
+          rows: current.rows.map(row =>
+            targetAsins.has(row.asin) ? { ...row, decision: nextDecision } : row,
+          ),
+        }
+      : current);
+    void client.update(store, run.id, shouldSelect ? "select" : "clear", asins)
+      .catch((error: unknown) => {
+        setMessage(error instanceof Error ? error.message : "Thao tác chưa thành công.");
+        refresh(n => n + 1);
+      })
+      .finally(() => {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      });
+  }
+  function handleApproveReview(asin: string): void {
+    if (!run) return;
+    const wasUnknown = rows.some(row => row.asin === asin && row.fit === "review" && row.status === "unknown");
+    const version = mutationVersionRef.current + 1;
+    mutationVersionRef.current = version;
+    inFlightMutationsRef.current += 1;
+    setSnapshot(current => current
+      ? {
+          ...current,
+          rows: current.rows.map(row =>
+            row.asin === asin && row.fit === "review"
+              ? { ...row, fit: "match", status: row.status === "unknown" ? "missing" : row.status }
+              : row,
+          ),
+        }
+      : current);
+    void client.update(store, run.id, "approve_review", [asin])
+      .then(async () => {
+        if (!wasUnknown) return;
+        const next = await client.read(store, run.id, new AbortController().signal);
+        if (mutationVersionRef.current === version) {
+          setSnapshot(next);
+          const resolved = next.rows.find(row => row.asin === asin);
+          if (resolved?.status === "existing") {
+            setMessage(asin + " đã có trên Shopify nên đã chuyển sang Đã có trên Shopify.");
+          }
+        }
+      })
+      .catch((error: unknown) => {
+        setMessage(error instanceof Error ? error.message : "Thao tác chưa thành công.");
+        refresh(n => n + 1);
+      })
+      .finally(() => {
+        inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1);
+      });
   }
   async function handleExport(file: boolean): Promise<void> {
     const text = selected.join("\n");
@@ -116,7 +186,7 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     if (!window.confirm(verb + " lượt tìm “" + (run.request || run.niche) + "” cùng toàn bộ " + rows.length + " kết quả?")) return;
     void act(async () => {
       await client.update(store, run.id, "delete_run", []);
-      setSnapshot(null); setRunId(""); setGroup("missing"); setLimit(50);
+      setSnapshot(null); setRunId(""); setGroup("missing"); setLimit(84);
       setMessage("Đã xóa lượt tìm.");
     });
   }
@@ -141,7 +211,7 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
     {(loadError || message) && <p role="status" className={panel}>{loadError || message}</p>}
     {snapshot && snapshot.runs.length > 0 && <section className={panel}>
       <div className="flex flex-wrap items-end gap-2"><label className="min-w-48 flex-1">Lượt tìm<select className={field} disabled={busy} value={run?.id ?? ""} onChange={e => {
-        setSnapshot(null); setRunId(e.target.value); setLimit(50);
+        setSnapshot(null); setRunId(e.target.value); setLimit(84);
       }}>
         {snapshot.runs.map(r => <option key={r.id} value={r.id}>{new Date(r.created * 1000).toLocaleString("vi-VN")} · {r.request || "Theo niche của store"}</option>)}</select></label>
         <button type="button" disabled={busy || !run} className={button + " text-red-700 dark:text-red-300"} onClick={handleDeleteRun}>Xóa lượt tìm</button>
@@ -160,32 +230,97 @@ export function DiscoveryPanel({store, client}: Props): React.JSX.Element {
         </div>
         {!run.screening && <small>Lượt cũ chưa được lọc theo độ phù hợp.</small>}
         <div className="flex flex-wrap gap-2">{(Object.keys(groups) as (keyof typeof groups)[]).map(g =>
-          <button type="button" key={g} aria-pressed={group === g} className={button + (group === g ? " bg-blue-100 text-blue-800" : "")} onClick={() => {setGroup(g); setLimit(50);}}>
+          <button type="button" key={g} aria-pressed={group === g} className={button + (group === g ? " bg-blue-100 text-blue-800" : "")} onClick={() => {setGroup(g); setLimit(84);}}>
             {g === "missing" && run.screening ? "Phù hợp · Chưa có trên Shopify" : groups[g]} ({rows.filter(r => resultGroup(r) === g).length})</button>)}</div>
         {group === "missing" && <div className="flex flex-wrap gap-2">
-          <button type="button" className={button} disabled={busy || !visible.length} onClick={() => void act(() => update("select", visible.map(r => r.asin)))}>Chọn tất cả</button>
-          <button type="button" className={button} disabled={busy || !selected.length} onClick={() => void act(() => update("clear", selected))}>Bỏ chọn</button>
+          <button type="button" className={button} disabled={busy || !visible.length} onClick={() => handleToggleSelection(visible.map(r => r.asin), true)}>Chọn tất cả</button>
+          <button type="button" className={button} disabled={busy || !selected.length} onClick={() => handleToggleSelection(selected, false)}>Bỏ chọn</button>
           <button type="button" className={button} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(false))}>Sao chép ({selected.length})</button>
           <button type="button" className={button} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(true))}>Tải TXT</button>
           <button type="button" className={button} disabled={busy || !selected.length} onClick={() => void act(() => update("dismissed", selected))}>Đánh dấu bỏ qua</button>
           {selected.length > 0 && <button type="button" className={button + " text-red-700 dark:text-red-300"} disabled={busy} onClick={() => handleRemoveResults(selected)}>Xóa đã chọn ({selected.length})</button>}
         </div>}
         {visible.length === 0 && <p className="text-sm text-slate-500">Chưa có sản phẩm trong nhóm này.</p>}
-        <ul className="divide-y divide-slate-200">{visible.slice(0, limit).map(row => <li key={row.asin} className="flex items-center gap-3 py-3">
-          {group === "missing" && <input type="checkbox" disabled={busy} aria-label={"Chọn " + row.asin} checked={row.decision === "selected"} onChange={e => {const action = e.target.checked ? "select" : "clear"; void act(() => update(action, [row.asin]));}} />}
-          {row.image.startsWith("https://") && <img src={row.image} alt="" loading="lazy" referrerPolicy="no-referrer" className="h-16 w-16 rounded object-contain" />}
-          <div className="min-w-0 space-y-1 text-sm"><strong>{row.title}</strong>
-            <p><a href={"https://www.amazon.com/dp/" + row.asin} target="_blank" rel="noreferrer" className="text-blue-600 underline">{row.asin} ↗</a> · {row.keywords.join(", ")}</p>
-            {row.reason && <p>{row.reason}</p>}
-            <p>{row.collection ? (run.collections.some(c => c.toLowerCase() === row.collection.toLowerCase()) ? "Collection hiện có" : "Đề xuất mới") + " · " + row.collection : "Chưa xác định collection"}</p>
-            {row.shopify && <a href={row.shopify.adminUrl} target="_blank" rel="noreferrer" className="text-blue-600 underline">{row.shopify.title} · {row.shopify.status} ↗</a>}
-            <small>{[row.activity === "processing" ? "Đang trong Queue/Review" : "", row.activity === "crawling" ? "Đang cào" : "",
-              [row.decision, ...row.history].includes("exported") ? "Đã từng xuất" : "",
-              [row.decision, ...row.history].includes("dismissed") ? "Đã từng bỏ qua" : ""].filter(Boolean).join(" · ")}</small>
-          </div>
-          <button type="button" className="ml-auto shrink-0 rounded px-2 py-1 text-sm text-red-700 hover:underline dark:text-red-300" disabled={busy} aria-label={"Xóa ASIN " + row.asin} onClick={() => handleRemoveResults([row.asin])}>Xóa</button>
-        </li>)}</ul>
-        {visible.length > limit && <button type="button" className={button} onClick={() => setLimit(n => n + 50)}>Xem thêm</button>}
+        <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">{visible.slice(0, limit).map(row => {
+          const tooltip = [row.title, row.reason].filter(Boolean).join(" — ");
+          const amazonUrl = "https://www.amazon.com/dp/" + row.asin;
+          const isSelected = group === "missing" && row.decision === "selected";
+          const imageContent = row.image.startsWith("https://")
+            ? <img src={row.image} alt={row.asin} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-contain" />
+            : <span className="text-xs text-slate-400">Không có ảnh</span>;
+          return <li
+            key={row.asin}
+            title={tooltip}
+            className={
+              "group relative flex flex-col gap-1.5 rounded-lg border p-2 transition "
+              + (isSelected
+                ? "border-blue-500 bg-blue-50/70 ring-2 ring-blue-500/20 dark:border-blue-400 dark:bg-blue-950/30"
+                : "border-slate-200 bg-slate-50/60 hover:border-blue-300 dark:border-slate-700 dark:bg-slate-800/40")
+            }
+          >
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={"Xóa ASIN " + row.asin}
+              title="Xóa ASIN"
+              className="absolute right-1.5 top-1.5 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-white/90 text-xs font-bold text-slate-500 shadow-sm hover:bg-red-50 hover:text-red-600 disabled:opacity-50 dark:bg-slate-900/90 dark:text-slate-300 dark:hover:text-red-400"
+              onClick={() => handleRemoveResults([row.asin])}
+            >
+              ×
+            </button>
+            {group === "missing" ? (
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={isSelected}
+                aria-label={(isSelected ? "Bỏ chọn ảnh " : "Chọn ảnh ") + row.asin}
+                className="flex aspect-square w-full cursor-pointer items-center justify-center overflow-hidden rounded bg-white p-1.5 dark:bg-slate-900"
+                onClick={() => handleToggleSelection([row.asin], !isSelected)}
+              >
+                {imageContent}
+              </button>
+            ) : (
+              <a
+                href={amazonUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="flex aspect-square w-full items-center justify-center overflow-hidden rounded bg-white p-1.5 dark:bg-slate-900"
+              >
+                {imageContent}
+              </a>
+            )}
+            <div className="flex items-center justify-between gap-1 pt-0.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {group === "missing" && <input
+                  type="checkbox"
+                  disabled={busy}
+                  aria-label={"Chọn " + row.asin}
+                  checked={isSelected}
+                  onChange={e => handleToggleSelection([row.asin], e.target.checked)}
+                />}
+                <a
+                  href={amazonUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="truncate font-mono text-xs font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  {row.asin} ↗
+                </a>
+              </div>
+              {group === "review" && <button
+                type="button"
+                disabled={busy}
+                aria-label={"Chuyển " + row.asin + " sang Phù hợp"}
+                title="Chuyển sang Phù hợp · Chưa có trên Shopify"
+                className="shrink-0 rounded bg-emerald-600 px-1.5 py-0.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                onClick={() => handleApproveReview(row.asin)}
+              >
+                Phù hợp
+              </button>}
+            </div>
+          </li>;
+        })}</ul>
+        {visible.length > limit && <button type="button" className={button} onClick={() => setLimit(n => n + 84)}>Xem thêm</button>}
       </>}
     </section>}
   </div>;

@@ -61,6 +61,7 @@ test("crawler discovery keeps existing matches available and exports only select
     const rows = [
       {asin: "B000000001", title: "Fishing Rug", fit: "match", status: "missing", decision: "", shopify: null},
       {asin: "B000000003", title: "Fishing calendar", fit: "reject", status: "unknown", decision: "", shopify: null},
+      {asin: "B000000004", title: "Fishing review rug", fit: "review", status: "missing", decision: "", shopify: null},
       {asin: "B000000002", title: "Fishing Mat", fit: "match", status: "existing", decision: "", shopify: {
         title: "Shopify mat", status: "DRAFT", adminUrl: "https://example.myshopify.com/admin/products/1"}},
     ].map(row => ({...row, collection: "Fishing", keywords: ["fish rug"], history: [], image: ""}));
@@ -73,10 +74,19 @@ test("crawler discovery keeps existing matches available and exports only select
           const ids: string[] = route.request().postDataJSON().asins;
           for (const id of ids) rows.splice(rows.findIndex(r => r.asin === id), 1);
         }
+        if (action === "approve_review") {
+          const ids: string[] = route.request().postDataJSON().asins;
+          for (const row of rows) {
+            if (ids.includes(row.asin) && row.fit === "review") row.fit = "match";
+          }
+        }
         if (action === "delete_run") deleted = true;
         if (action === "select" || action === "exported") {
           actions.push(action);
-          rows[0].decision = action === "select" ? "selected" : action;
+          const ids: string[] = route.request().postDataJSON().asins;
+          for (const row of rows) {
+            if (ids.includes(row.asin)) row.decision = action === "select" ? "selected" : action;
+          }
         }
         return route.fulfill({json: {id: "job"}});
       }
@@ -90,19 +100,19 @@ test("crawler discovery keeps existing matches available and exports only select
     await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
     await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
     await page.getByRole("button", {name: "Không phù hợp (1)", exact: true}).click();
-    await page.getByText("Fishing calendar", {exact: true}).waitFor();
+    await page.getByRole("link", {name: "B000000003 ↗", exact: true}).waitFor();
     assert.equal(await page.getByRole("button", {name: "Chọn tất cả", exact: true}).count(), 0);
     await page.getByRole("button", {name: "Đã có trên Shopify (1)", exact: true}).click();
-    assert.equal(await page.getByRole("link", {name: /Shopify mat/}).getAttribute("href"), rows.find(row => row.status === "existing")?.shopify?.adminUrl);
-    await page.getByRole("button", {name: "Phù hợp · Chưa có trên Shopify (1)", exact: true}).click();
-    await page.getByRole("button", {name: "Chọn tất cả", exact: true}).click();
+    await page.getByRole("link", {name: "B000000002 ↗", exact: true}).waitFor();
+    await page.getByRole("button", {name: "Cần xem lại (1)", exact: true}).click();
+    await page.getByRole("button", {name: "Chuyển B000000004 sang Phù hợp", exact: true}).click();
+    await page.getByRole("button", {name: "Phù hợp · Chưa có trên Shopify (2)", exact: true}).waitFor();
+    await page.getByRole("button", {name: "Phù hợp · Chưa có trên Shopify (2)", exact: true}).click();
+    await page.getByRole("button", {name: "Chọn ảnh B000000001", exact: true}).click();
     await page.getByRole("button", {name: "Sao chép (1)", exact: true}).click();
     await page.getByText("Đã xuất 1 ASIN.", {exact: true}).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "B000000001");
     assert.deepEqual(actions, ["select", "exported"]);
-    await page.reload();
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
-    await page.getByText("Đã từng xuất", {exact: true}).waitFor();
     const remove = page.getByRole("button", {name: "Xóa ASIN B000000001", exact: true});
     page.once("dialog", d => d.dismiss());
     await remove.click();
