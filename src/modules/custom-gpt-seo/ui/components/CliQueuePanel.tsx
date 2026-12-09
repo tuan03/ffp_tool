@@ -14,9 +14,9 @@ export interface CliTarget {
 const statuses: Record<string, string> = { queued: "Chờ máy nhận", running: "Đang xử lý", paused: "Tạm dừng",
   done: "Hoàn tất", stopped: "Đã kết thúc" };
 
-export function CliQueuePanel({ store, query, selected, selectionCount, mode, isQueueBusy, onClearSelection, onStarted, onProgress, onAssignments, children }: {
+export function CliQueuePanel({ store, query, selected, selectionCount, mode, isQueueBusy, refreshToken = 0, onClearSelection, onStarted, onProgress, onAssignments, children }: {
   store: string; query: string; selected: readonly CliTarget[]; selectionCount: number; mode: "waiting" | "attention" | null;
-  onClearSelection: () => void; isQueueBusy: boolean; onStarted: (ids: readonly string[] | null) => void; onProgress: () => void;
+  onClearSelection: () => void; isQueueBusy: boolean; refreshToken?: number; onStarted: (ids: readonly string[] | null) => void; onProgress: () => void;
   onAssignments: (assignments: ReadonlyMap<string, CliAssignment>) => void;
   children: (controls: { startJob: (target: CliTarget) => void; blockedReason: string; refreshing: boolean; assignedInFilter: number }) => ReactNode;
 }): React.JSX.Element {
@@ -74,7 +74,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
     }
     timer = setTimeout(() => void read(), search ? 180 : 0);
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [store, revision, mode, search, filterKey, onAssignments]);
+  }, [store, revision, refreshToken, mode, search, filterKey, onAssignments]);
   const machine = data?.machines.find(m => m.id === saved[0]) ?? data?.machines[0];
   const lanes = machine?.lanes ?? [];
   const lane = lanes.find(p => p.runner === saved[1]) ?? lanes.find(p => p.runner === machine?.profile?.runner) ?? lanes[0];

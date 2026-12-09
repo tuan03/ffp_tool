@@ -184,6 +184,13 @@ export interface GptSeoBatch {
   readonly expiresAt: number;
   readonly jobs: readonly { readonly id: string; readonly title: string; readonly status: GptJobStatus }[];
 }
+export interface ClearQueueOptions {
+  readonly jobIds?: readonly string[];
+  readonly excludeJobIds?: readonly string[];
+  readonly statuses?: readonly GptJobStatus[];
+  readonly provider?: SeoProvider;
+  readonly cancelReadyReviews?: boolean;
+}
 export interface ClearQueueResult {
   readonly cleared: number;
   readonly archived: number;

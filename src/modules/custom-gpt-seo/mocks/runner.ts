@@ -90,6 +90,33 @@ export function createMockCustomGptClient(): CustomGptClient {
     beginSync: async () => ({ token: "mock-sync" }), finishSync: async () => ({}),
     archiveReview: async () => ({ archived: true }),
     transfer: async () => ({}),
-    retry: async () => ({}), requeue: async (_storeId, jobIds) => ({ requeued: jobIds.length }), cancelReview: async () => ({ cancelled: true }), clearQueue: async () => ({ cleared: mockJobs.length, archived: 0, preservedActive: 0, preservedFailed: 0 }), release: async () => ({}), reviewState: async () => ({}), saveReviewState: async () => ({}), saveReviewStates: async (_storeId, reviews) => ({ saved: reviews.length }),
+    retry: async () => ({}), requeue: async (_storeId, jobIds) => ({ requeued: jobIds.length }), cancelReview: async () => ({ cancelled: true }),
+    clearQueue: async (storeId, options = {}) => {
+      const requestedIds = options.jobIds ? new Set(options.jobIds) : null;
+      const excludedIds = new Set(options.excludeJobIds ?? []);
+      let cleared = 0;
+      let archived = 0;
+      let preservedActive = 0;
+      const preservedFailed = 0;
+      jobs = jobs.map(job => {
+        if (job.storeId !== storeId || job.status === "CANCELLED" || job.queueArchivedAt) return job;
+        if (requestedIds && !requestedIds.has(job.id)) return job;
+        if (excludedIds.has(job.id)) return job;
+        if (options.provider && job.settings.provider !== options.provider) return job;
+        if (options.statuses?.length && !options.statuses.includes(job.status)) return job;
+        if (job.status === "IN_PROGRESS" || job.status === "VALIDATING") {
+          preservedActive += 1;
+          return job;
+        }
+        if (job.shopifySyncStatus === "SYNCED" || (!options.cancelReadyReviews && job.status === "REVIEW_READY")) {
+          archived += 1;
+          return { ...job, queueArchivedAt: Date.now(), queueArchiveReason: "OPERATOR_QUEUE_CLEAR" };
+        }
+        cleared += 1;
+        return { ...job, status: "CANCELLED", cancellationReason: "OPERATOR_QUEUE_CLEAR", error: "Removed from Queue by operator" };
+      });
+      return { cleared, archived, preservedActive, preservedFailed };
+    },
+    release: async () => ({}), reviewState: async () => ({}), saveReviewState: async () => ({}), saveReviewStates: async (_storeId, reviews) => ({ saved: reviews.length }),
   };
 }

@@ -4,7 +4,7 @@ import type { SeoQueuePostgresOptions } from "./postgres-database";
 import type { SeoQueue } from "./queue-contract";
 import type { QueueListFilters } from "./queue";
 
-import type { ClearQueueResult, ExternalSeoProvider, GptCheckpointMutation, GptJobStatus, GptSeoBatch, GptSeoEnqueue, GptSeoJob, GptSeoSettings, SeoProvider } from "../../src/modules/custom-gpt-seo";
+import type { ClearQueueOptions, ClearQueueResult, ExternalSeoProvider, GptCheckpointMutation, GptJobStatus, GptSeoBatch, GptSeoEnqueue, GptSeoJob, GptSeoSettings, SeoProvider } from "../../src/modules/custom-gpt-seo";
 import { canonicalizeJson } from "../canonical-json";
 import { getWorkerProductKey, SeoWorkerError } from "../seo-worker/protocol";
 import type { WorkerDatabase } from "../seo-worker/database";
@@ -575,15 +575,36 @@ export class PostgresCustomGptQueue implements SeoQueue {
       (await this.audit(storeId, jobId, "REVIEW_CANCELLED"));
     }));
   }
-  async clearQueue(storeId: string): Promise<ClearQueueResult> {
+  async clearQueue(storeId: string, options: ClearQueueOptions = {}): Promise<ClearQueueResult> {
     return await this.transaction(async () => {
-      const rows = await this.db.prepare("SELECT id,payload,batch_id FROM gpt_jobs WHERE store_id=? AND status!='CANCELLED' AND COALESCE(json_extract(payload,'$.queueArchivedAt'),'')='' ORDER BY created_at,id").all(storeId);
+      const requestedIds = options.jobIds ? [...new Set(options.jobIds)] : undefined;
+      if (requestedIds && requestedIds.length === 0) {
+        return { cleared: 0, archived: 0, preservedActive: 0, preservedFailed: 0 };
+      }
+      const excludedIds = new Set(options.excludeJobIds ?? []);
+      const statuses = options.statuses ? [...new Set(options.statuses)] : [];
+      const conditions = ["j.store_id=?", "j.status!='CANCELLED'", "COALESCE(json_extract(j.payload,'$.queueArchivedAt'),'')=''"];
+      const parameters: Array<string | number> = [storeId];
+      if (requestedIds) {
+        conditions.push(`j.id IN (${requestedIds.map(() => "?").join(",")})`);
+        parameters.push(...requestedIds);
+      }
+      if (options.provider) {
+        conditions.push("j.provider=?");
+        parameters.push(options.provider);
+      }
+      if (statuses.length > 0) {
+        conditions.push(`${EFFECTIVE_STATUS_SQL} IN (${statuses.map(() => "?").join(",")})`);
+        parameters.push(...statuses);
+      }
+      const rows = await this.db.prepare(`SELECT j.id,j.payload,j.batch_id FROM gpt_jobs j LEFT JOIN seo_worker_jobs w ON w.job_id=j.id WHERE ${conditions.join(" AND ")} ORDER BY j.created_at,j.id`).all(...parameters);
       let cleared = 0;
       let archived = 0;
       let preservedActive = 0;
       let preservedFailed = 0;
       for (const row of rows) {
         const jobId = String(row.id);
+        if (excludedIds.has(jobId)) continue;
         const job = json(row.payload) as GptSeoJob;
         const publishState = String((await this.db.prepare("SELECT state FROM seo_publish_operations WHERE job_id=?").get(jobId))?.state ?? "");
         const syncStatus = String((await this.db.prepare("SELECT status FROM gpt_sync WHERE job_id=?").get(jobId))?.status ?? "");
@@ -598,7 +619,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
           preservedActive += 1;
           continue;
         }
-        if (syncStatus === "SYNCED" || publishState === "SUCCEEDED" || job.status === "REVIEW_READY") {
+        if (syncStatus === "SYNCED" || publishState === "SUCCEEDED" || (!options.cancelReadyReviews && job.status === "REVIEW_READY")) {
           await this.write({
             ...job,
             queueArchivedAt: this.now(),

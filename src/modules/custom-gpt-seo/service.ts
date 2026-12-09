@@ -1,4 +1,4 @@
-import type { WorkerMetrics, WorkerReviewHistory, AgentAccessPage, AgentRunPage, ClearQueueResult, GptSeoEnqueue, GptSeoJob, GptSeoSettings, GptSeoBatch, SeoProvider, SeoPublishReceipt, SeoProductLifecycleDto, SeoRollbackDraftRequestDto, SeoVersionDiffDto, SeoVersionPageDto } from "./types";
+import type { WorkerMetrics, WorkerReviewHistory, AgentAccessPage, AgentRunPage, ClearQueueOptions, ClearQueueResult, GptSeoEnqueue, GptSeoJob, GptSeoSettings, GptSeoBatch, SeoProvider, SeoPublishReceipt, SeoProductLifecycleDto, SeoRollbackDraftRequestDto, SeoVersionDiffDto, SeoVersionPageDto } from "./types";
 import { readSeoReviewListPage } from "../../shared/seo-review-list";
 import type { SeoReviewListQuery } from "../../shared/seo-review-list";
 import type { QueueRetryOutcome } from "./types";
@@ -170,7 +170,7 @@ export function createCustomGptClient(fetcher: typeof fetch = fetch) {
       request<{ readonly requeued: number }>("requeue", storeId, { jobIds, ...options }),
     cancelReview: (storeId: string, jobId: string) => request<{ readonly cancelled: boolean }>("cancel", storeId, { jobId }),
     archiveReview: (storeId: string, jobId: string) => request<{ readonly archived: boolean }>("archive", storeId, { jobId }),
-    clearQueue: (storeId: string) => request<ClearQueueResult>("clear", storeId, {}),
+    clearQueue: (storeId: string, options?: ClearQueueOptions) => request<ClearQueueResult>("clear", storeId, options ?? {}),
     transfer: (storeId: string, jobId: string, provider: SeoProvider) => request<unknown>("transfer", storeId, { jobId, provider }),
     beginSync: (storeId: string, jobId: string) => request<{ token: string }>("begin-sync", storeId, { jobId }),
     finishSync: (storeId: string, jobId: string, token: string, status: "SYNCED" | "UNKNOWN") => request<unknown>("finish-sync", storeId, { jobId, token, status }),

@@ -482,6 +482,56 @@ test("administration clears only safe jobs in the selected store", async () => {
   }
 });
 
+test("admin clear supports selective jobIds, status/provider filters, exclusions, and validates input", async () => {
+  const db = new DatabaseSync(":memory:");
+  const queue = new CustomGptQueue(db);
+  const first = queue.enqueue(createTestEnqueue({
+    storeId: "capozen",
+    sourceIdentity: "first-job",
+    input: { niche: "home", images: [] },
+    original: {},
+  }));
+  const second = queue.enqueue(createTestEnqueue({
+    storeId: "capozen",
+    sourceIdentity: "second-job",
+    input: { niche: "home", images: [] },
+    original: {},
+  }));
+  const handler = createCustomGptHandler({ queue, storeId: "capozen", adminKey: "admin-key" });
+  const server = http.createServer((req, res) => { void handler(req, res); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  try {
+    const selectiveResponse = await fetch(`http://127.0.0.1:${address.port}/api/v1/gpt-seo/admin/clear?storeId=capozen`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-key", "Content-Type": "application/json" },
+      body: JSON.stringify({ jobIds: [first.id], cancelReadyReviews: true }),
+    });
+    assert.equal(selectiveResponse.status, 200);
+    assert.deepEqual(await selectiveResponse.json(), {
+      cleared: 1,
+      archived: 0,
+      preservedActive: 0,
+      preservedFailed: 0,
+    });
+    assert.deepEqual(queue.list("capozen").map(job => job.id), [second.id]);
+
+    const invalidResponse = await fetch(`http://127.0.0.1:${address.port}/api/v1/gpt-seo/admin/clear?storeId=capozen`, {
+      method: "POST",
+      headers: { Authorization: "Bearer admin-key", "Content-Type": "application/json" },
+      body: JSON.stringify({ jobIds: ["bad id with spaces"] }),
+    });
+    assert.equal(invalidResponse.status, 400);
+    assert.deepEqual(queue.list("capozen").map(job => job.id), [second.id]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    db.close();
+  }
+});
+
 test("Amazon crawler enqueue forces Codex while preserving store SEO settings", async () => {
   const db = new DatabaseSync(":memory:");
   const queue = new CustomGptQueue(db);

@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { researchExternalSeo, checkExternalSeoKeywords, bindExternalSeoProduct } from "../../src/modules/seo-content";
-import type { GptJobStatus, GptSeoEnqueue, GptSeoInput, SeoProvider } from "../../src/modules/custom-gpt-seo";
+import type { ClearQueueOptions, GptJobStatus, GptSeoEnqueue, GptSeoInput, SeoProvider } from "../../src/modules/custom-gpt-seo";
 import type { SeoQueue } from "./queue-contract";
 import { verifyImageSignature, downloadProductImage } from "./images";
 import { createExternalSeoWorkflow } from "./workflow";
@@ -48,6 +48,41 @@ function parseJobFilters(url: URL): { readonly statuses?: readonly GptJobStatus[
   return {
     ...(statuses && statuses.length > 0 ? { statuses } : {}),
     ...(rawProvider ? { provider: rawProvider as SeoProvider } : {}),
+  };
+}
+function parseJobIdList(value: unknown, name: string, maxItems: number): readonly string[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > maxItems || value.some(id => typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(id))) {
+    throw new Error(`Invalid ${name}`);
+  }
+  return [...new Set(value as string[])];
+}
+function parseClearQueueOptions(body: Record<string, unknown>): ClearQueueOptions {
+  const jobIds = parseJobIdList(body.jobIds, "jobIds", 500);
+  const excludeJobIds = parseJobIdList(body.excludeJobIds, "excludeJobIds", 2000);
+  let statuses: readonly GptJobStatus[] | undefined;
+  if (body.statuses !== undefined) {
+    if (!Array.isArray(body.statuses) || body.statuses.some(status => typeof status !== "string" || !JOB_STATUSES.includes(status as GptJobStatus))) {
+      throw new Error("Invalid queue status filter");
+    }
+    statuses = [...new Set(body.statuses as GptJobStatus[])];
+  }
+  let provider: SeoProvider | undefined;
+  if (body.provider !== undefined) {
+    if (typeof body.provider !== "string" || !SEO_PROVIDERS.includes(body.provider as SeoProvider)) {
+      throw new Error("Invalid queue provider filter");
+    }
+    provider = body.provider as SeoProvider;
+  }
+  if (body.cancelReadyReviews !== undefined && typeof body.cancelReadyReviews !== "boolean") {
+    throw new Error("Invalid cancelReadyReviews");
+  }
+  return {
+    ...(jobIds !== undefined ? { jobIds } : {}),
+    ...(excludeJobIds !== undefined ? { excludeJobIds } : {}),
+    ...(statuses && statuses.length > 0 ? { statuses } : {}),
+    ...(provider ? { provider } : {}),
+    ...(body.cancelReadyReviews === true ? { cancelReadyReviews: true } : {}),
   };
 }
 export function parseGptInput(raw: unknown): GptSeoInput {
@@ -306,7 +341,8 @@ export function createCustomGptHandler(options: CustomGptHandlerOptions) {
         }
         case "admin/clear": {
           if (req.method !== "POST") throw new Error("Queue clear requires POST");
-          result = await queue.clearQueue(storeId);
+          const clearOptions = parseClearQueueOptions(body);
+          result = await queue.clearQueue(storeId, clearOptions);
           break;
         }
         case "admin/bind-product": {

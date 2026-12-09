@@ -181,6 +181,10 @@ export function canProcessCliJob(job: GptSeoJob): boolean {
   return job.settings.provider === "codex_mcp" && (job.status === "PENDING" || canRetryJob(job));
 }
 
+export function canDeleteQueueJob(job: GptSeoJob): boolean {
+  return job.status !== "IN_PROGRESS" && job.status !== "VALIDATING" && job.status !== "CANCELLED";
+}
+
 function readSourceString(job: GptSeoJob, keys: readonly string[]): string | undefined {
   if (!job.original || typeof job.original !== "object" || Array.isArray(job.original)) return undefined;
   const source = job.original as Readonly<Record<string, unknown>>;

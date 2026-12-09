@@ -16,6 +16,7 @@ import type { CliTarget } from "./components/CliQueuePanel";
 import { AgentAccessPanel } from "./AgentAccessPanel";
 import {
   buildQueueSummaries,
+  canDeleteQueueJob,
   canProcessCliJob,
   canRetryJob,
   filterQueueJobs,
@@ -28,13 +29,45 @@ import type { QueueProviderFilter, QueueStatusGroup } from "./seo-queue-view-mod
 import { QUEUE_FIELD_CLASS_NAME as FIELD_CLASS_NAME, QUEUE_PRIMARY_BUTTON_CLASS_NAME as PRIMARY_BUTTON_CLASS_NAME, QUEUE_SECONDARY_BUTTON_CLASS_NAME as SECONDARY_BUTTON_CLASS_NAME } from "./queue-styles";
 import { QueueJobDetail } from "./components/QueueJobDetail";
 import { QueueJobsTable } from "./components/QueueJobsTable";
-import { applyConfirmedQueueRetry } from "./queue-retry";
+import { applyConfirmedQueueRemoval, applyConfirmedQueueRetry } from "./queue-retry";
 import { useQueueBulkRetry } from "./useQueueBulkRetry";
 import { QueueBulkRetryControls } from "./components/QueueBulkRetryControls";
 
 interface Notice {
   readonly kind: "success" | "error";
   readonly text: string;
+}
+
+interface SelectedQueueRow {
+  readonly cliTarget: CliTarget | null;
+  readonly canRetry: boolean;
+}
+
+const STATUS_GROUP_LABELS: Record<Exclude<QueueStatusGroup, "all">, string> = {
+  waiting: "Chờ xử lý",
+  processing: "Đang xử lý",
+  attention: "Cần xử lý",
+  ready: "Sẵn sàng duyệt",
+  cancelled: "Đã hủy",
+};
+
+function buildSelectedQueueRow(job: GptSeoJob): SelectedQueueRow {
+  return {
+    cliTarget: canProcessCliJob(job) ? { id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" } : null,
+    canRetry: canRetryJob(job),
+  };
+}
+
+function formatClearSummary(result: { readonly cleared: number; readonly archived: number; readonly preservedActive: number; readonly preservedFailed: number }, excludedAssignedCount: number): string {
+  const parts: string[] = [];
+  if (result.cleared > 0) parts.push(`Đã xóa hẳn ${result.cleared} sản phẩm`);
+  if (result.archived > 0) parts.push(`lưu trữ ${result.archived} sản phẩm đã đồng bộ Shopify`);
+  if (parts.length === 0) parts.push("Không có sản phẩm nào được xóa");
+  const kept: string[] = [];
+  if (result.preservedActive > 0) kept.push(`${result.preservedActive} đang xử lý/đồng bộ`);
+  if (result.preservedFailed > 0) kept.push(`${result.preservedFailed} lỗi đồng bộ Shopify`);
+  if (excludedAssignedCount > 0) kept.push(`${excludedAssignedCount} đang giao cho lô CLI`);
+  return kept.length > 0 ? `${parts.join(", ")}. Giữ lại ${kept.join(", ")}.` : `${parts.join(", ")}.`;
 }
 
 const TRANSFERABLE_STATUSES = ["PENDING", "WAITING_INPUT", "NEEDS_CHANGES", "FAILED"] as const;
@@ -53,8 +86,9 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const [offset, setOffset] = useState(0);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [selectedRows, setSelectedRows] = useState<ReadonlyMap<string, CliTarget | null>>(new Map());
+  const [selectedRows, setSelectedRows] = useState<ReadonlyMap<string, SelectedQueueRow>>(new Map());
   const [assignments, setAssignments] = useState<ReadonlyMap<string, CliAssignment>>(new Map());
+  const [cliRefreshToken, setCliRefreshToken] = useState(0);
   const handleAssignments = useCallback((next: ReadonlyMap<string, CliAssignment>) => {
     setAssignments(next);
     setSelectedRows(previous => {
@@ -64,6 +98,8 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   }, []);
   const [retryingKeys, setRetryingKeys] = useState<ReadonlySet<string>>(new Set());
   const pendingRetries = useRef(new Set<string>());
+  const [deletingKeys, setDeletingKeys] = useState<ReadonlySet<string>>(new Set());
+  const pendingDeletes = useRef(new Set<string>());
   const storeGeneration = useRef(0);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<GptSeoJob | null>(null);
@@ -122,12 +158,26 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       setQueue(nextQueue);
       setSelectedRows(previous => {
         const next = new Map(previous);
+        let changed = false;
         for (const job of nextQueue.jobs) {
           if (!next.has(job.id)) continue;
-          const selected = next.get(job.id);
-          if (selected ? !canProcessCliJob(job) || (selected.mode === "attention") !== canRetryJob(job) : !canRetryJob(job)) next.delete(job.id);
+          if (!canDeleteQueueJob(job)) {
+            next.delete(job.id);
+            changed = true;
+            continue;
+          }
+          const updated = buildSelectedQueueRow(job);
+          const current = next.get(job.id);
+          if (
+            current?.canRetry !== updated.canRetry ||
+            current?.cliTarget?.id !== updated.cliTarget?.id ||
+            current?.cliTarget?.mode !== updated.cliTarget?.mode
+          ) {
+            next.set(job.id, updated);
+            changed = true;
+          }
         }
-        return next.size === previous.size ? previous : next;
+        return changed ? next : previous;
       });
       setHasQueueLoadError(false);
       setLastRefreshedAt(new Date().toLocaleTimeString("vi-VN"));
@@ -287,24 +337,136 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     document.getElementById("queue-list-title")?.scrollIntoView({ block: "start" });
   }
 
-  async function handleClearQueue(): Promise<void> {
-    const confirmed = window.confirm(`Dọn Queue của store ${storeId}?\n\nSản phẩm đang được xử lý và lịch sử đã/đang Sync Shopify sẽ được giữ lại.`);
+  async function handleDeleteJob(job: GptSeoJob): Promise<void> {
+    if (bulkRetry.isRunning || assignments.has(job.id) || !canDeleteQueueJob(job)) return;
+    const key = `${storeId}:${job.id}`;
+    if (pendingDeletes.current.has(key) || pendingRetries.current.has(key)) return;
+    const generation = storeGeneration.current;
+    pendingDeletes.current.add(key);
+    setDeletingKeys(new Set(pendingDeletes.current));
+    setNotice(null);
+    try {
+      const result = await client.clearQueue(storeId, { jobIds: [job.id], cancelReadyReviews: true });
+      if (storeGeneration.current !== generation) return;
+      if (result.cleared > 0 || result.archived > 0) {
+        refreshGeneration.current += 1;
+        refreshController.current?.abort();
+        setQueue(previous => previous ? applyConfirmedQueueRemoval(previous, [job.id]) : previous);
+        setSelectedRows(previous => {
+          if (!previous.has(job.id)) return previous;
+          const next = new Map(previous);
+          next.delete(job.id);
+          return next;
+        });
+        if (selectedJobId === job.id) {
+          setSelectedJobId(null);
+          setSelectedJob(null);
+        }
+        setCliRefreshToken(token => token + 1);
+        setNotice({
+          kind: "success",
+          text: result.cleared > 0
+            ? `Đã xóa “${getJobSourceTitle(job)}” khỏi SEO Queue.`
+            : `Đã gỡ “${getJobSourceTitle(job)}” khỏi SEO Queue (sản phẩm đã đồng bộ Shopify nên vẫn giữ lịch sử).`,
+        });
+        const backgroundRefresh = latestRefresh.current(true);
+        const readGeneration = refreshGeneration.current;
+        void backgroundRefresh.catch(error => {
+          if (storeGeneration.current === generation && refreshGeneration.current === readGeneration && !(error instanceof Error && error.name === "AbortError")) {
+            setNotice({ kind: "success", text: "Đã xóa sản phẩm khỏi hàng đợi. Bấm Làm mới để đối chiếu trang hiện tại." });
+          }
+        });
+      } else if (result.preservedActive > 0) {
+        setNotice({ kind: "error", text: "Sản phẩm đang được xử lý hoặc đồng bộ Shopify nên chưa thể xóa." });
+      } else if (result.preservedFailed > 0) {
+        setNotice({ kind: "error", text: "Sản phẩm đang có lỗi đồng bộ Shopify cần kiểm tra nên chưa thể xóa." });
+      } else {
+        setNotice({ kind: "success", text: "Sản phẩm đã không còn trong hàng đợi." });
+        void latestRefresh.current(true).catch(() => undefined);
+      }
+    } catch (error) {
+      if (storeGeneration.current === generation) setNotice({ kind: "error", text: error instanceof Error ? error.message : "Không xóa được sản phẩm khỏi Queue." });
+    } finally {
+      pendingDeletes.current.delete(key);
+      setDeletingKeys(new Set(pendingDeletes.current));
+    }
+  }
+
+  async function handleDeleteSelected(): Promise<void> {
+    const jobIds = [...selectedRows.keys()].filter(id => !assignments.has(id));
+    if (jobIds.length === 0) return;
+    const confirmed = window.confirm(
+      `Xóa hẳn ${jobIds.length} sản phẩm đã chọn khỏi SEO Queue?\n\nCác sản phẩm Chờ xử lý, Cần xử lý và Sẵn sàng duyệt (chưa đồng bộ Shopify) sẽ bị hủy hẳn khỏi cả SEO Queue và SEO Review. Sản phẩm đang xử lý hoặc đã/đang Sync Shopify sẽ được giữ lại an toàn.`,
+    );
     if (!confirmed) return;
     setIsBusy(true);
     setNotice(null);
     try {
-      const result = await client.clearQueue(storeId);
+      const excludedIds = [...assignments.keys()];
+      const result = await client.clearQueue(storeId, {
+        jobIds,
+        ...(excludedIds.length > 0 ? { excludeJobIds: excludedIds } : {}),
+        cancelReadyReviews: true,
+      });
       if (viewingStore.current !== storeId) return;
+      const deletedSet = new Set(jobIds);
+      setSelectedRows(new Map());
+      if (selectedJobId && deletedSet.has(selectedJobId)) {
+        setSelectedJobId(null);
+        setSelectedJob(null);
+      }
+      setCliRefreshToken(token => token + 1);
+      await refresh();
+      setNotice({
+        kind: "success",
+        text: formatClearSummary(result, 0),
+      });
+    } catch (error) {
+      if (viewingStore.current === storeId) setNotice({ kind: "error", text: error instanceof Error ? error.message : "Không xóa được các sản phẩm đã chọn." });
+    } finally {
+      if (viewingStore.current === storeId) setIsBusy(false);
+    }
+  }
+
+  async function handleClearQueue(): Promise<void> {
+    const isFiltered = statusGroup !== "all" || providerFilter !== "all";
+    const filterParts: string[] = [];
+    if (statusGroup !== "all") filterParts.push(`trạng thái "${STATUS_GROUP_LABELS[statusGroup]}"`);
+    if (providerFilter !== "all") filterParts.push(`AI "${getProviderPresentation(providerFilter).label}"`);
+    const scopeDescription = isFiltered
+      ? `tất cả sản phẩm thuộc ${filterParts.join(" · ")} của store ${storeId}`
+      : `tất cả sản phẩm trong SEO Queue của store ${storeId}`;
+    const searchNote = query.trim()
+      ? "\n\nLưu ý: ô tìm kiếm chỉ lọc trên trang đang xem; thao tác này áp dụng cho toàn bộ sản phẩm khớp bộ lọc trạng thái/AI trên store (nếu chỉ muốn xóa theo từ khóa, hãy tick Chọn tất cả trang này rồi bấm Xóa đã chọn)."
+      : "";
+    const confirmed = window.confirm(
+      `Xóa hẳn ${scopeDescription}?\n\nCác sản phẩm Sẵn sàng duyệt (chưa đồng bộ Shopify) cũng sẽ bị hủy hẳn khỏi cả SEO Review. Sản phẩm đang xử lý, đang giao cho lô CLI và lịch sử đã/đang Sync Shopify sẽ được giữ lại an toàn.${searchNote}`,
+    );
+    if (!confirmed) return;
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const statuses = getStatusesForGroup(statusGroup);
+      const excludedIds = [...assignments.keys()];
+      const result = await client.clearQueue(storeId, {
+        ...(statuses ? { statuses } : {}),
+        ...(providerFilter === "all" ? {} : { provider: providerFilter }),
+        ...(excludedIds.length > 0 ? { excludeJobIds: excludedIds } : {}),
+        cancelReadyReviews: true,
+      });
+      if (viewingStore.current !== storeId) return;
+      setSelectedRows(new Map());
       setSelectedJobId(null);
       setSelectedJob(null);
+      setCliRefreshToken(token => token + 1);
       setOffset(0);
       if (offset === 0) await refresh();
       setNotice({
         kind: "success",
-        text: `Đã dọn ${result.cleared} sản phẩm và lưu trữ ${result.archived} sản phẩm đã bàn giao/đồng bộ. Giữ lại ${result.preservedActive} đang xử lý và ${result.preservedFailed} cần xử lý lỗi.`,
+        text: formatClearSummary(result, statusGroup === "ready" ? 0 : excludedIds.length),
       });
     } catch (error) {
-      if (viewingStore.current === storeId) setNotice({ kind: "error", text: error instanceof Error ? error.message : "Không dọn được Queue." });
+      if (viewingStore.current === storeId) setNotice({ kind: "error", text: error instanceof Error ? error.message : "Không xóa được Queue." });
     } finally {
       if (viewingStore.current === storeId) setIsBusy(false);
     }
@@ -317,11 +479,25 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     [providerFilter, query, queue, statusGroup],
   );
   const totalCount = summaries.reduce((total, summary) => total + summary.count, 0);
+  const processingCount = (queue?.counts?.IN_PROGRESS ?? 0) + (queue?.counts?.VALIDATING ?? 0);
+  const canClearCurrentView = statusGroup !== "processing" && statusGroup !== "cancelled";
+  const deletableCountInScope = !queue || !canClearCurrentView
+    ? 0
+    : statusGroup === "all" && providerFilter === "all"
+      ? Math.max(0, totalCount - processingCount)
+      : (queue.filteredCount ?? filteredJobs.length);
+  const clearAllLabel = statusGroup === "all" && providerFilter === "all"
+    ? "Xóa tất cả"
+    : statusGroup !== "all" && providerFilter === "all"
+      ? `Xóa tất cả "${STATUS_GROUP_LABELS[statusGroup]}"`
+      : "Xóa tất cả đang lọc";
   const canTransferSelectedJob = selectedJob ? TRANSFERABLE_STATUSES.some(status => status === selectedJob.status) : false;
   const retryingJobIds = new Set([...retryingKeys].filter(key => key.startsWith(`${storeId}:`)).map(key => key.slice(storeId.length + 1)));
-  const canSelectJob = (job: GptSeoJob): boolean => !assignments.has(job.id) && !retryingJobIds.has(job.id) &&
-    (canProcessCliJob(job) || (statusGroup === "attention" && canRetryJob(job)));
-  const selectedCliJobs = [...selectedRows.values()].filter((target): target is CliTarget => target !== null);
+  const deletingJobIds = new Set([...deletingKeys].filter(key => key.startsWith(`${storeId}:`)).map(key => key.slice(storeId.length + 1)));
+  const canSelectJob = (job: GptSeoJob): boolean =>
+    !assignments.has(job.id) && !retryingJobIds.has(job.id) && !deletingJobIds.has(job.id) && canDeleteQueueJob(job);
+  const selectedCliJobs = [...selectedRows.values()].map(row => row.cliTarget).filter((target): target is CliTarget => target !== null);
+  const selectedRetryJobIds = [...selectedRows.entries()].filter(([, row]) => row.canRetry).map(([id]) => id);
 
   function toggleRows(jobs: readonly GptSeoJob[]): void {
     setSelectedRows(previous => {
@@ -329,7 +505,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       const remove = jobs.every(job => previous.has(job.id));
       for (const job of jobs) {
         if (remove) next.delete(job.id);
-        else next.set(job.id, canProcessCliJob(job) ? { id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" } : null);
+        else next.set(job.id, buildSelectedQueueRow(job));
       }
       return next;
     });
@@ -390,9 +566,21 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
 
       <section className="overflow-hidden rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" aria-labelledby="queue-list-title">
         <div className="space-y-4 border-b border-slate-200 p-5 dark:border-slate-700">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div><div className="flex items-center gap-2"><h2 id="queue-list-title" className="scroll-mt-24 font-semibold text-slate-900 dark:text-slate-100">Sản phẩm trong hàng đợi</h2><span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs tabular-nums text-slate-600 dark:bg-slate-800 dark:text-slate-300">{queue ? totalCount : "—"}</span></div><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Tổng quan tính trên toàn store · Bộ lọc trạng thái và AI áp dụng trước phân trang.</p></div>
-            <button type="button" aria-pressed={statusGroup === "all"} disabled={isInteractionBusy} onClick={() => { setOffset(0); setStatusGroup("all"); }} className={SECONDARY_BUTTON_CLASS_NAME}>Tất cả trạng thái</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" aria-pressed={statusGroup === "all"} disabled={isInteractionBusy} onClick={() => { setOffset(0); setStatusGroup("all"); }} className={SECONDARY_BUTTON_CLASS_NAME}>Tất cả trạng thái</button>
+              <button
+                type="button"
+                disabled={isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
+                title={!canClearCurrentView ? "Không thể xóa nhóm trạng thái đang xử lý hoặc đã hủy" : undefined}
+                onClick={() => void handleClearQueue()}
+                className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+              >
+                <AppIcon name="trash" />
+                {clearAllLabel}
+              </button>
+            </div>
           </div>
           <div className="grid grid-cols-[minmax(220px,1fr)_180px_180px] gap-3">
             <label className="relative"><span className="sr-only">Tìm sản phẩm trong trang này</span><span aria-hidden="true" className="pointer-events-none absolute left-3 top-3 text-slate-400"><AppIcon name="search" /></span><input className={`${FIELD_CLASS_NAME} w-full pl-9`} value={query} disabled={bulkRetry.isRunning} onChange={event => setQuery(event.target.value)} placeholder="Tìm trong trang: tên, ASIN, handle, job ID…" /></label>
@@ -400,31 +588,49 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
             <label><span className="sr-only">Lọc AI xử lý</span><select className={`${FIELD_CLASS_NAME} w-full`} value={providerFilter} disabled={isInteractionBusy} onChange={event => { setOffset(0); setProviderFilter(event.target.value as QueueProviderFilter); }}><option value="all">Mọi AI xử lý</option><option value="gemini">Gemini</option><option value="custom_gpt">GPT Custom</option><option value="codex_mcp">Codex MCP</option></select></label>
           </div>
           {(query || statusGroup !== "all" || providerFilter !== "all") && <div className="flex items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400"><span>{queue ? `${filteredJobs.length}/${queue.jobs.length} sản phẩm trên trang khớp bộ lọc` : "Đang tải bộ lọc…"}</span><button type="button" disabled={isInteractionBusy} onClick={() => { setOffset(0); setQuery(""); setStatusGroup("all"); setProviderFilter("all"); }} className="font-medium text-blue-700 dark:text-blue-300">Xóa bộ lọc</button></div>}
+          {selectedRows.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50/70 px-4 py-2.5 text-sm dark:border-rose-900 dark:bg-rose-950/30">
+              <span className="font-medium text-slate-900 dark:text-slate-100">Đã chọn {selectedRows.size} sản phẩm</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" disabled={isInteractionBusy} onClick={() => setSelectedRows(new Map())} className={SECONDARY_BUTTON_CLASS_NAME}>Bỏ chọn</button>
+                <button
+                  type="button"
+                  disabled={isInteractionBusy || deletingJobIds.size > 0}
+                  onClick={() => void handleDeleteSelected()}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-rose-600 bg-rose-600 px-3 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-700 dark:hover:bg-rose-600"
+                >
+                  <AppIcon name="trash" />
+                  Xóa đã chọn ({selectedRows.size})
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError}
+        <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError} refreshToken={cliRefreshToken}
           onStarted={handleCliStarted} onAssignments={handleAssignments} onClearSelection={() => setSelectedRows(new Map())}
           onProgress={() => { void refresh(true).catch(() => undefined); }}
           mode={(providerFilter === "all" || providerFilter === "codex_mcp") && (statusGroup === "waiting" || statusGroup === "all") ? "waiting" :
             (providerFilter === "all" || providerFilter === "codex_mcp") && statusGroup === "attention" ? "attention" : null}>
           {({ startJob, blockedReason, refreshing, assignedInFilter }) => <>
-        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRows.size} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
-          isDisabled={isBusy || retryingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
+        {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRetryJobIds.length} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
+          isDisabled={isBusy || retryingJobIds.size > 0 || deletingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
           isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
-          onSelected={() => void bulkRetry.start([...selectedRows.keys()])} onAll={() => void bulkRetry.start()}
+          onSelected={() => void bulkRetry.start(selectedRetryJobIds)} onAll={() => void bulkRetry.start()}
           onResume={() => void bulkRetry.resume()} onStop={bulkRetry.stop} />}
         {hasQueueLoadError ? (
           <div className="px-6 py-12 text-center"><AppIcon name="warning" className="mx-auto h-6 w-6 text-amber-600" /><h3 className="mt-3 font-medium text-slate-900 dark:text-slate-100">Chưa tải được hàng đợi</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">Trạng thái có thể đã thay đổi. Làm mới để kiểm tra trước khi thao tác.</p><button type="button" disabled={isInteractionBusy} className={`${SECONDARY_BUTTON_CLASS_NAME} mt-4`} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")}>Tải lại hàng đợi</button></div>
         ) : queue === null ? (
           <div className="space-y-3 p-5" role="status" aria-label="Đang tải hàng đợi">{[1, 2, 3].map(row => <div key={row} className="h-20 animate-pulse rounded-lg bg-slate-100 dark:bg-slate-800" />)}</div>
         ) : filteredJobs.length > 0 ? (
-          <QueueJobsTable jobs={filteredJobs} isBusy={isInteractionBusy} retryingJobIds={retryingJobIds}
+          <QueueJobsTable jobs={filteredJobs} isBusy={isInteractionBusy} retryingJobIds={retryingJobIds} deletingJobIds={deletingJobIds}
             offset={offset} canSelectJob={job => canSelectJob(job) && (!refreshing || job.settings.provider !== "codex_mcp")} selectedJobIds={new Set(selectedRows.keys())}
             onToggleSelection={jobId => toggleRows(filteredJobs.filter(job => job.id === jobId && canSelectJob(job)))}
             onTogglePage={toggleRows}
             cliBlockedReason={blockedReason} assignments={assignments}
             onProcessJob={job => startJob({ id: job.id, mode: canRetryJob(job) ? "attention" : "waiting" })}
-            onOpenJob={handleOpenJob} onRetryJob={job => void handleRetryJob(job)} />
+            onOpenJob={handleOpenJob} onRetryJob={job => void handleRetryJob(job)}
+            onDeleteJob={job => void handleDeleteJob(job)} />
         ) : (
           <div className="px-6 py-14 text-center"><AppIcon name="queue" className="mx-auto h-7 w-7 text-slate-400" /><h3 className="mt-4 font-medium text-slate-900 dark:text-slate-100">{totalCount === 0 ? "Chưa có sản phẩm trong hàng đợi" : "Không có sản phẩm khớp bộ lọc trên trang này"}</h3><p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{totalCount === 0 ? "Sản phẩm được gửi sang SEO sẽ xuất hiện tại đây." : "Thử đổi trạng thái, xóa từ khóa hoặc chuyển trang. Tìm kiếm chỉ áp dụng trên trang đang xem."}</p></div>
         )}
@@ -446,10 +652,6 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
             <div className="lg:col-span-2"><button type="submit" disabled={isInteractionBusy} className={PRIMARY_BUTTON_CLASS_NAME}>Lưu cấu hình</button></div>
           </form>
         )}
-        <div className="flex items-center justify-between gap-6 border-t border-slate-200 px-5 py-4 dark:border-slate-700">
-          <div><h3 className="text-sm font-medium text-slate-800 dark:text-slate-200">Dọn hàng đợi của store {storeId}</h3><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Thao tác trên toàn store, không chỉ những dòng đang lọc. Bạn sẽ được yêu cầu xác nhận.</p></div>
-          <button type="button" disabled={isInteractionBusy || totalCount === 0 || hasQueueLoadError} onClick={() => void handleClearQueue()} className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg border border-rose-200 px-3 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"><AppIcon name="trash" />Dọn Queue</button>
-        </div>
       </details>
 
       </div>

@@ -121,6 +121,15 @@ test("Custom GPT client clears only the selected store queue", async () => {
   assert.equal(requestedUrl, "/api/v1/gpt-seo/admin/clear?storeId=store%20one");
   assert.equal(requestedInit?.method, "POST");
   assert.deepEqual(JSON.parse(String(requestedInit?.body)), {});
+
+  await client.clearQueue("store one", { jobIds: ["job-1"], statuses: ["PENDING"], provider: "codex_mcp", excludeJobIds: ["job-2"], cancelReadyReviews: true });
+  assert.deepEqual(JSON.parse(String(requestedInit?.body)), {
+    jobIds: ["job-1"],
+    statuses: ["PENDING"],
+    provider: "codex_mcp",
+    excludeJobIds: ["job-2"],
+    cancelReadyReviews: true,
+  });
 });
 
 test("Custom GPT client lists configured Shopify stores for the queue selector", async () => {

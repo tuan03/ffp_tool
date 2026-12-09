@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
-import type { ClearQueueResult, ExternalSeoProvider, GptCheckpointMutation, GptJobStatus, GptSeoBatch, GptSeoEnqueue, GptSeoJob, GptSeoSettings, SeoProvider } from "../../src/modules/custom-gpt-seo";
+import type { ClearQueueOptions, ClearQueueResult, ExternalSeoProvider, GptCheckpointMutation, GptJobStatus, GptSeoBatch, GptSeoEnqueue, GptSeoJob, GptSeoSettings, SeoProvider } from "../../src/modules/custom-gpt-seo";
 import { canonicalizeJson } from "../canonical-json";
 import { normalizeSeoEnqueue } from "./input-contract";
 import type { QueueRetryOutcome } from "../../src/modules/custom-gpt-seo";
@@ -365,15 +365,36 @@ export class CustomGptQueue {
       this.audit(storeId, jobId, "REVIEW_CANCELLED");
     });
   }
-  clearQueue(storeId: string): ClearQueueResult {
+  clearQueue(storeId: string, options: ClearQueueOptions = {}): ClearQueueResult {
     return this.transaction(() => {
-      const rows = this.db.prepare("SELECT id,payload,batch_id FROM gpt_jobs WHERE store_id=? AND status!='CANCELLED' AND COALESCE(json_extract(payload,'$.queueArchivedAt'),'')='' ORDER BY created_at,id").all(storeId);
+      const requestedIds = options.jobIds ? [...new Set(options.jobIds)] : undefined;
+      if (requestedIds && requestedIds.length === 0) {
+        return { cleared: 0, archived: 0, preservedActive: 0, preservedFailed: 0 };
+      }
+      const excludedIds = new Set(options.excludeJobIds ?? []);
+      const statuses = options.statuses ? [...new Set(options.statuses)] : [];
+      const conditions = ["store_id=?", "status!='CANCELLED'", "COALESCE(json_extract(payload,'$.queueArchivedAt'),'')=''"];
+      const parameters: Array<string | number> = [storeId];
+      if (requestedIds) {
+        conditions.push(`id IN (${requestedIds.map(() => "?").join(",")})`);
+        parameters.push(...requestedIds);
+      }
+      if (options.provider) {
+        conditions.push("provider=?");
+        parameters.push(options.provider);
+      }
+      if (statuses.length > 0) {
+        conditions.push(`status IN (${statuses.map(() => "?").join(",")})`);
+        parameters.push(...statuses);
+      }
+      const rows = this.db.prepare(`SELECT id,payload,batch_id FROM gpt_jobs WHERE ${conditions.join(" AND ")} ORDER BY created_at,id`).all(...parameters);
       let cleared = 0;
       let archived = 0;
       let preservedActive = 0;
       let preservedFailed = 0;
       for (const row of rows) {
         const jobId = String(row.id);
+        if (excludedIds.has(jobId)) continue;
         const job = json(row.payload) as GptSeoJob;
         const syncStatus = String(this.db.prepare("SELECT status FROM gpt_sync WHERE job_id=?").get(jobId)?.status ?? "");
         const canBatchStillMutateJob = ["IN_PROGRESS", "NEEDS_CHANGES", "WAITING_INPUT", "VALIDATING"].includes(job.status);
@@ -383,7 +404,7 @@ export class CustomGptQueue {
           preservedActive += 1;
           continue;
         }
-        if (syncStatus === "SYNCED" || job.status === "REVIEW_READY") {
+        if (syncStatus === "SYNCED" || (!options.cancelReadyReviews && job.status === "REVIEW_READY")) {
           this.write({
             ...job,
             queueArchivedAt: this.now(),

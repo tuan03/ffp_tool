@@ -15,3 +15,23 @@ export function applyConfirmedQueueRetry(queue: GptQueuePage, jobId: string): Gp
     },
   };
 }
+
+/** Only call after a delete/clear mutation is acknowledged; background reads reconcile pagination. */
+export function applyConfirmedQueueRemoval(queue: GptQueuePage, jobIds: readonly string[]): GptQueuePage {
+  if (jobIds.length === 0) return queue;
+  const removedIds = new Set(jobIds);
+  const removedJobs = queue.jobs.filter(candidate => removedIds.has(candidate.id));
+  if (removedJobs.length === 0) return queue;
+  const nextCounts: Record<string, number> = { ...queue.counts };
+  for (const job of removedJobs) {
+    if (nextCounts[job.status] !== undefined) {
+      nextCounts[job.status] = Math.max(0, nextCounts[job.status] - 1);
+    }
+  }
+  return {
+    ...queue,
+    jobs: queue.jobs.filter(candidate => !removedIds.has(candidate.id)),
+    counts: nextCounts,
+    ...(queue.filteredCount === undefined ? {} : { filteredCount: Math.max(0, queue.filteredCount - removedJobs.length) }),
+  };
+}

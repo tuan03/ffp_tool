@@ -5,7 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { mockJobs } from "../mocks/data";
 import { QueueJobsTable } from "../ui/components/QueueJobsTable";
-import { canProcessCliJob } from "../ui/seo-queue-view-model";
+import { applyConfirmedQueueRemoval } from "../ui/queue-retry";
+import { canDeleteQueueJob, canProcessCliJob } from "../ui/seo-queue-view-model";
 
 test("the next runner can select only the free rows when six of thirteen products are assigned", () => {
   const jobs = Array.from({length: 13}, (_, i) => ({
@@ -72,4 +73,45 @@ test("retry only disables the selected product and shows its pending action", ()
   assert.equal((html.match(/disabled=""/g) ?? []).length, 1);
   assert.match(html, /Đang thử lại/);
   assert.equal((html.match(/>Thử lại<\/button>/g) ?? []).length, 1);
+});
+
+test("queue table shows per-row delete only for free deletable rows and marks in-flight deletes", () => {
+  const seed = mockJobs[0];
+  assert.ok(seed);
+  const jobs = [
+    { ...seed, id: "pending", status: "PENDING" as const },
+    { ...seed, id: "assigned", status: "PENDING" as const },
+    { ...seed, id: "ready", status: "REVIEW_READY" as const },
+    { ...seed, id: "active", status: "IN_PROGRESS" as const },
+  ];
+  const assignments = new Map([["assigned", { owner: "AGY · Test", phase: "running" as const }]]);
+  const html = renderToStaticMarkup(createElement(QueueJobsTable, {
+    jobs, assignments, isBusy: false, canSelectJob: canDeleteQueueJob, deletingJobIds: new Set(["ready"]),
+    onToggleSelection: () => undefined, onTogglePage: () => undefined,
+    onOpenJob: () => undefined, onRetryJob: () => undefined, onDeleteJob: () => undefined,
+  }));
+  assert.equal((html.match(/>Xóa<\/button>/g) ?? []).length, 1);
+  assert.equal((html.match(/>Đang xóa…<\/button>/g) ?? []).length, 1);
+  // Header checkbox + 4 row checkboxes; assigned and active rows are disabled
+  assert.equal((html.match(/<input[^>]+type="checkbox"[^>]*disabled/g) ?? []).length, 2);
+});
+
+test("applyConfirmedQueueRemoval drops removed jobs and updates counts and filteredCount", () => {
+  const seed = mockJobs[0];
+  assert.ok(seed);
+  const page = {
+    jobs: [
+      { ...seed, id: "j1", status: "PENDING" as const },
+      { ...seed, id: "j2", status: "REVIEW_READY" as const },
+    ],
+    filteredCount: 2,
+    counts: { PENDING: 3, REVIEW_READY: 1 },
+    activeBatch: null,
+    activeBatches: [],
+    nextOffset: null,
+  };
+  const next = applyConfirmedQueueRemoval(page, ["j2"]);
+  assert.deepEqual(next.jobs.map(job => job.id), ["j1"]);
+  assert.equal(next.filteredCount, 1);
+  assert.deepEqual(next.counts, { PENDING: 3, REVIEW_READY: 0 });
 });

@@ -324,6 +324,68 @@ test("clearing archives a ready review from SEO Queue without removing it from S
   }
 });
 
+test("selective clearQueue with cancelReadyReviews cancels unsynced ready reviews from both Queue and Review while respecting filters and exclusions", () => {
+  const { queue, db } = setup();
+  try {
+    const codexSettings = queue.configure("capozen", { provider: "codex_mcp", batchSize: 1 });
+    const pendingDelete = queue.enqueue({ storeId: "capozen", source: "auto_seo", sourceIdentity: "pending-delete", input: source, original: {}, settings: codexSettings });
+    const pendingAssigned = queue.enqueue({ storeId: "capozen", source: "auto_seo", sourceIdentity: "pending-assigned", input: { ...source, title: "Assigned" }, original: {}, settings: codexSettings });
+    const readyUnsynced = queue.enqueue({ storeId: "capozen", source: "auto_seo", sourceIdentity: "ready-unsynced", input: { ...source, title: "Ready Unsynced" }, original: {}, settings: { ...codexSettings, provider: "custom_gpt" } });
+    const batch1 = queue.claim("capozen", "claim-ready-1", "custom_gpt", "custom_gpt");
+    queue.checkpoint("capozen", readyUnsynced.id, { batchId: batch1.id, leaseToken: batch1.leaseToken, requestId: "sub-1", stage: "submission", payload: { title: "Draft 1" } });
+    queue.finish("capozen", readyUnsynced.id, { title: "Draft 1" });
+    queue.release("capozen", batch1.id, batch1.leaseToken);
+    const readySynced = queue.enqueue({ storeId: "capozen", source: "auto_seo", sourceIdentity: "ready-synced", input: { ...source, title: "Ready Synced" }, original: {}, settings: { ...codexSettings, provider: "custom_gpt" } });
+    const batch2 = queue.claim("capozen", "claim-ready-2", "custom_gpt", "custom_gpt");
+    queue.checkpoint("capozen", readySynced.id, { batchId: batch2.id, leaseToken: batch2.leaseToken, requestId: "sub-2", stage: "submission", payload: { title: "Draft 2" } });
+    queue.finish("capozen", readySynced.id, { title: "Draft 2" });
+    queue.release("capozen", batch2.id, batch2.leaseToken);
+    db.prepare("INSERT INTO gpt_sync(job_id,token,status) VALUES (?,?,?)").run(readySynced.id, "tok-synced", "SYNCED");
+
+    // Selective delete of unsynced ready review cancels it completely (removed from both Queue and SEO Review)
+    assert.deepEqual(queue.clearQueue("capozen", { jobIds: [readyUnsynced.id], cancelReadyReviews: true }), {
+      cleared: 1,
+      archived: 0,
+      preservedActive: 0,
+      preservedFailed: 0,
+    });
+    assert.equal(queue.get("capozen", readyUnsynced.id).status, "CANCELLED");
+    assert.deepEqual(queue.list("capozen", "REVIEW_READY").map(job => job.id), [readySynced.id]);
+
+    // Selective delete of already-synced ready review archives it instead of cancelling Shopify history
+    assert.deepEqual(queue.clearQueue("capozen", { jobIds: [readySynced.id], cancelReadyReviews: true }), {
+      cleared: 0,
+      archived: 1,
+      preservedActive: 0,
+      preservedFailed: 0,
+    });
+    assert.equal(queue.get("capozen", readySynced.id).status, "REVIEW_READY");
+    assert.equal(typeof queue.get("capozen", readySynced.id).queueArchivedAt, "number");
+
+    // Filtered delete by status + provider + excludeJobIds leaves assigned CLI job untouched
+    assert.deepEqual(queue.clearQueue("capozen", {
+      statuses: ["PENDING"],
+      provider: "codex_mcp",
+      excludeJobIds: [pendingAssigned.id],
+      cancelReadyReviews: true,
+    }), {
+      cleared: 1,
+      archived: 0,
+      preservedActive: 0,
+      preservedFailed: 0,
+    });
+    assert.equal(queue.get("capozen", pendingDelete.id).status, "CANCELLED");
+    assert.equal(queue.get("capozen", pendingAssigned.id).status, "PENDING");
+
+    // Cancelled ready review can be re-enqueued cleanly because dedup was released
+    const reenqueued = queue.enqueue({ storeId: "capozen", source: "auto_seo", sourceIdentity: "ready-unsynced", input: { ...source, title: "Ready Unsynced" }, original: {}, settings: { ...codexSettings, provider: "custom_gpt" } });
+    assert.notEqual(reenqueued.id, readyUnsynced.id);
+    assert.equal(reenqueued.status, "PENDING");
+  } finally {
+    db.close();
+  }
+});
+
 test("AEO backfill resets only unsynced ready reviews and retains reusable checkpoints", () => {
   const { queue, db } = setup();
   try {
