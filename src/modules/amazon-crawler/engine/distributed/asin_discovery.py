@@ -354,15 +354,19 @@ class Discovery:
                             prior.setdefault(asin, set()).update(history)
                     prior = {asin: sorted(labels) for asin, labels in prior.items()}
                 rows = [{**r.details, "decision": r.decision, "history": prior.get(r.asin, [])} for r in records]
+            agents_snapshot = self.agents.copy()
+            agent_names_snapshot = self.agent_names.copy()
+            efforts_snapshot = self.efforts.copy()
             machines = self.fleet.discovery_machines(session, self.supports)
-            for agent in self.agents.copy():
-                if agent not in self.fleet.machines:
-                    machines.append({"id": agent, "name": self.agent_names.get(agent, agent),
+            machine_ids = {machine["id"] for machine in machines}
+            for agent in agents_snapshot:
+                if agent not in machine_ids:
+                    machines.append({"id": agent, "name": agent_names_snapshot.get(agent, agent),
                                      "runner": None, "model": "", "effort": None,
                                      "reason": "Cập nhật Windows Agent để bắt đầu lượt tìm mới trên máy này."})
             return {"niche": profile.niche if profile else "", "machines": machines,
-                    "agents": self.agents.copy(), "agentNames": self.agent_names.copy(),
-                    "efforts": self.efforts.copy(), "runs": [dict(r) for r in runs],
+                    "agents": agents_snapshot, "agentNames": agent_names_snapshot,
+                    "efforts": efforts_snapshot, "runs": [dict(r) for r in runs],
                     "run": ({"id": run.id, "agent": run.agent, "status": run.status, **run.state,
                              "canResumeWithSavedCli": self.can_resume_with_saved_cli(run)} if run else None),
                     "rows": rows}

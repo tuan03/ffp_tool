@@ -356,11 +356,12 @@ def _migrate_coordinator_connection(engine, connection) -> None:
         connection.execute(MIGRATIONS.insert().values(version=20))
         versions.add(20)
     if 21 not in versions:
-        connection.execute(
-            text(
-                "CREATE INDEX IF NOT EXISTS ix_crawler_operator_audit_created_at "
-                "ON crawler_operator_audit (created_at)"
+        if inspect(connection).has_table("crawler_operator_audit"):
+            connection.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_crawler_operator_audit_created_at "
+                    "ON crawler_operator_audit (created_at)"
+                )
             )
-        )
         connection.execute(MIGRATIONS.insert().values(version=21))
         versions.add(21)

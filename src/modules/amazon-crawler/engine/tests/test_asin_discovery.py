@@ -175,7 +175,7 @@ class DiscoveryTests(unittest.TestCase):
                     sockets[name] = (ws, heartbeat)
                 for _ in range(120):
                     snapshot = client.get(api).json()
-                    if len(snapshot["agents"]) == 2:
+                    if len(snapshot["agents"]) == 2 and len(snapshot["machines"]) == 2:
                         break
                     time.sleep(.025)
                 machines = {machine["id"]: machine for machine in snapshot["machines"]}
