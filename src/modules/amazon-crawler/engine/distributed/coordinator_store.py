@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import hashlib
 import json
 import re
+import sys
 import time
 import uuid
 from collections import Counter
@@ -64,6 +67,25 @@ from .seo_pipeline_identity import (
 )
 from .fleet_circuit_breaker import acquire_capacity as acquire_fleet_capacity, record_failure as record_fleet_failure, record_success as record_fleet_success, snapshot as fleet_breaker_snapshot
 from ..observability import ERROR_LOG_FIELDS, redact, safe_fields
+
+
+def _decode_json_value(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _trim_process_memory() -> None:
+    """Release unreferenced Python objects and return freed Linux glibc heap arenas to the OS."""
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
 
 
 TERMINAL_TASK_STATUSES = {"completed", "failed", "dead_letter", "dead_letter_deleted", "cancelled"}
@@ -1307,41 +1329,124 @@ class CoordinatorStore(CoordinatorObservability):
         """Rebuild the durable alias ledger from retained pipeline data and Shopify links."""
         products = 0
         links = 0
-        with self.sessions.begin() as session:
-            for item, job in session.execute(
-                select(CrawlProductItem, CrawlJob).join(CrawlJob, CrawlProductItem.job_id == CrawlJob.id)
-            ).all():
-                if (item.shopify_result or {}).get("recrawlReleased"):
-                    continue
-                store_id = str((job.settings or {}).get("storeId") or "").strip()
-                product = item.normalized_payload if isinstance(item.normalized_payload, dict) else item.raw_payload
-                if not store_id or not isinstance(product, dict) or self._product_family_identity(product) is None:
-                    continue
-                shopify_result = item.shopify_result if isinstance(item.shopify_result, dict) else {}
-                shopify_product_id = str(shopify_result.get("productId") or "").strip() or None
-                self._upsert_asin_registry(
-                    session,
-                    store_id=store_id,
-                    job_id=item.job_id,
-                    product=product,
-                    status="synced" if item.status == "completed" else "crawled",
-                    shopify_product_id=shopify_product_id,
+        batch_size = 100
+
+        def _payload_field(key: str, *, as_string: bool = False):
+            norm = CrawlProductItem.normalized_payload[key]
+            raw = CrawlProductItem.raw_payload[key]
+            if as_string:
+                norm = norm.as_string()
+                raw = raw.as_string()
+            return case((CrawlProductItem.normalized_payload.is_not(None), norm), else_=raw)
+
+        last_item_id: str | None = None
+        while True:
+            with self.sessions.begin() as session:
+                stmt = (
+                    select(
+                        CrawlProductItem.id,
+                        CrawlProductItem.job_id,
+                        CrawlProductItem.status,
+                        CrawlProductItem.source_key,
+                        CrawlProductItem.shopify_result["recrawlReleased"],
+                        CrawlProductItem.shopify_result["productId"].as_string(),
+                        CrawlJob.settings["storeId"].as_string(),
+                        _payload_field("sourceKey", as_string=True),
+                        _payload_field("sourcePlatform", as_string=True),
+                        _payload_field("parentAsin", as_string=True),
+                        _payload_field("asin", as_string=True),
+                        _payload_field("sourceVariants", as_string=False),
+                    )
+                    .join(CrawlJob, CrawlProductItem.job_id == CrawlJob.id)
+                    .order_by(CrawlProductItem.id)
+                    .limit(batch_size)
                 )
-                products += 1
-            for link in session.scalars(select(ShopifyProductLink)).all():
-                parts = link.source_key.split(":", 3)
-                parent_asin = parts[1].strip().upper() if len(parts) >= 2 else ""
-                if re.fullmatch(r"[A-Z0-9]{10}", parent_asin) is None:
-                    continue
-                self._upsert_asin_registry(
-                    session,
-                    store_id=link.store_id,
-                    job_id=None,
-                    product={"parentAsin": parent_asin, "sourceKey": link.source_key},
-                    status="synced",
-                    shopify_product_id=link.shopify_product_id,
+                if last_item_id is not None:
+                    stmt = stmt.where(CrawlProductItem.id > last_item_id)
+                rows = session.execute(stmt).all()
+                if not rows:
+                    break
+                for (
+                    item_id,
+                    job_id,
+                    status,
+                    column_source_key,
+                    recrawl_released,
+                    shopify_product_id_raw,
+                    store_id_raw,
+                    payload_source_key,
+                    source_platform,
+                    parent_asin,
+                    asin,
+                    source_variants_raw,
+                ) in rows:
+                    last_item_id = str(item_id)
+                    if bool(_decode_json_value(recrawl_released)):
+                        continue
+                    store_id = str(store_id_raw or "").strip()
+                    if not store_id:
+                        continue
+                    source_variants = _decode_json_value(source_variants_raw)
+                    product: dict[str, Any] = {
+                        "sourceKey": str(payload_source_key or column_source_key or ""),
+                        "sourcePlatform": source_platform,
+                        "parentAsin": parent_asin,
+                        "asin": asin,
+                        "sourceVariants": source_variants if isinstance(source_variants, list) else [],
+                    }
+                    if self._product_family_identity(product) is None:
+                        continue
+                    shopify_product_id = str(shopify_product_id_raw or "").strip() or None
+                    self._upsert_asin_registry(
+                        session,
+                        store_id=store_id,
+                        job_id=job_id,
+                        product=product,
+                        status="synced" if status == "completed" else "crawled",
+                        shopify_product_id=shopify_product_id,
+                    )
+                    products += 1
+                if len(rows) < batch_size:
+                    break
+
+        last_link_id: str | None = None
+        link_batch_size = 200
+        while True:
+            with self.sessions.begin() as session:
+                link_stmt = (
+                    select(
+                        ShopifyProductLink.id,
+                        ShopifyProductLink.store_id,
+                        ShopifyProductLink.source_key,
+                        ShopifyProductLink.shopify_product_id,
+                    )
+                    .order_by(ShopifyProductLink.id)
+                    .limit(link_batch_size)
                 )
-                links += 1
+                if last_link_id is not None:
+                    link_stmt = link_stmt.where(ShopifyProductLink.id > last_link_id)
+                link_rows = session.execute(link_stmt).all()
+                if not link_rows:
+                    break
+                for link_id, link_store_id, link_source_key, link_shopify_product_id in link_rows:
+                    last_link_id = str(link_id)
+                    parts = str(link_source_key or "").split(":", 3)
+                    parent_asin = parts[1].strip().upper() if len(parts) >= 2 else ""
+                    if re.fullmatch(r"[A-Z0-9]{10}", parent_asin) is None:
+                        continue
+                    self._upsert_asin_registry(
+                        session,
+                        store_id=link_store_id,
+                        job_id=None,
+                        product={"parentAsin": parent_asin, "sourceKey": link_source_key},
+                        status="synced",
+                        shopify_product_id=link_shopify_product_id,
+                    )
+                    links += 1
+                if len(link_rows) < link_batch_size:
+                    break
+
+        _trim_process_memory()
         return {"products": products, "links": links}
 
     @staticmethod
@@ -4083,26 +4188,45 @@ class CoordinatorStore(CoordinatorObservability):
 
     def review_image_tokens(self) -> set[str]:
         """Return processed image tokens that still belong to unsynced reviews."""
-        with self.sessions() as session:
-            items = session.scalars(
-                select(CrawlProductItem).where(CrawlProductItem.status.in_([
-                    "waiting_review", "sync_queued", "syncing", "shopify_writing", "failed", "rejected",
-                    "reconciliation_required",
-                ]))
-            ).all()
-            tokens: set[str] = set()
-            for item in items:
-                review = dict((item.shopify_result or {}).get("review") or {})
-                if not review or str(review.get("syncStatus") or "idle") == "synced":
-                    continue
-                product = dict(item.normalized_payload or {})
-                for media in product.get("media") or []:
-                    if not isinstance(media, dict):
+        tokens: set[str] = set()
+        batch_size = 200
+        last_item_id: str | None = None
+        active_statuses = [
+            "waiting_review", "sync_queued", "syncing", "shopify_writing", "failed", "rejected",
+            "reconciliation_required",
+        ]
+        while True:
+            with self.sessions() as session:
+                stmt = (
+                    select(
+                        CrawlProductItem.id,
+                        CrawlProductItem.shopify_result["review"],
+                        CrawlProductItem.normalized_payload["media"],
+                    )
+                    .where(CrawlProductItem.status.in_(active_statuses))
+                    .order_by(CrawlProductItem.id)
+                    .limit(batch_size)
+                )
+                if last_item_id is not None:
+                    stmt = stmt.where(CrawlProductItem.id > last_item_id)
+                rows = session.execute(stmt).all()
+                if not rows:
+                    break
+                for item_id, review_raw, media_raw in rows:
+                    last_item_id = str(item_id)
+                    review = _decode_json_value(review_raw)
+                    if not isinstance(review, dict) or not review or str(review.get("syncStatus") or "idle") == "synced":
                         continue
-                    token = str(media.get("processedFileToken") or "")
-                    if token:
-                        tokens.add(token)
-            return tokens
+                    media_list = _decode_json_value(media_raw)
+                    for media in media_list if isinstance(media_list, list) else []:
+                        if not isinstance(media, dict):
+                            continue
+                        token = str(media.get("processedFileToken") or "")
+                        if token:
+                            tokens.add(token)
+                if len(rows) < batch_size:
+                    break
+        return tokens
 
     def update_product_review(
         self,
@@ -4896,10 +5020,12 @@ class CoordinatorStore(CoordinatorObservability):
             )
             if expired_audit_ids:
                 session.execute(delete(OperatorAudit).where(OperatorAudit.id.in_(expired_audit_ids)))
-            return {
+            result = {
                 "attempts": int(live_attempts.rowcount or 0),
                 "archivedAttempts": int(archived_attempts.rowcount or 0),
             }
+        _trim_process_memory()
+        return result
 
     def fail_product_item(
         self,
