@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { SeoGatewayRequestError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff.ts";
+import { SeoGatewayRequestError, isRetryableSeoGatewayError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff.ts";
 
 test("enqueue collision is skipped only after the server verifies exact ASINs", async () => {
   const error = new SeoGatewayRequestError("ALREADY_IN_SEO_PIPELINE", 409, "ALREADY_IN_SEO_PIPELINE");
@@ -37,4 +37,12 @@ test("uncertain recovery is bounded and never swallows business errors", async (
   assert.equal(await recoverUncertainSeoEnqueue({ error: new SeoGatewayRequestError("INVALID_INPUT", 400, "bad"),
     recover: async () => { throw new Error("must not run"); }, delay: async () => {},
   }), false);
+});
+
+test("413 payload errors and identity conflicts are non-retryable while transient errors remain retryable", () => {
+  assert.equal(isRetryableSeoGatewayError(new SeoGatewayRequestError("PAYLOAD_TOO_LARGE", 413, "Use pagination or a smaller source snapshot")), false);
+  assert.equal(isRetryableSeoGatewayError(new SeoGatewayRequestError("GPT_SEO_REQUEST_FAILED", 413, "Payload too large")), false);
+  assert.equal(isRetryableSeoGatewayError(new SeoGatewayRequestError("SEO_PIPELINE_IDENTITY_CONFLICT", 409, "conflict")), false);
+  assert.equal(isRetryableSeoGatewayError(new SeoGatewayRequestError("SEO_QUEUE_UNAVAILABLE", 503, "offline")), true);
+  assert.equal(isRetryableSeoGatewayError(new TypeError("fetch failed")), true);
 });

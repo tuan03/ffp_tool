@@ -49,10 +49,14 @@ class CoordinatorMigrationTests(unittest.TestCase):
             self.assertIn("amazon_asin_registry", inspect(engine).get_table_names())
             indexes = {
                 index["name"]
-                for table in ("task_attempts", "archived_task_attempts")
+                for table in ("task_attempts", "archived_task_attempts", "crawler_operator_audit")
                 for index in inspect(engine).get_indexes(table)
             }
-            self.assertTrue({"ix_task_attempts_finished_at", "ix_archived_task_attempts_archived_at"}.issubset(indexes))
+            self.assertTrue({
+                "ix_task_attempts_finished_at",
+                "ix_archived_task_attempts_archived_at",
+                "ix_crawler_operator_audit_created_at",
+            }.issubset(indexes))
             with engine.connect() as connection:
                 state = connection.execute(
                     select(GlobalAdmissionGate.state).where(GlobalAdmissionGate.id == GLOBAL_ADMISSION_GATE_ID)

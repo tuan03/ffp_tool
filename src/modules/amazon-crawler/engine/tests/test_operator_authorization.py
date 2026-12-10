@@ -186,3 +186,22 @@ class OperatorAuthorizationTests(unittest.TestCase):
     def test_empty_credentials_are_rejected(self):
         with self.assertRaises(ValueError):
             OperatorCredentials("operator", "")
+
+    def test_high_frequency_polling_gets_enforce_auth_without_audit_bloat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("engine.distributed.coordinator_server.find_project_root", return_value=root):
+                app = create_coordinator_app(
+                    database_url=f"sqlite:///{(root / 'polling-audit.db').as_posix()}",
+                    operator_credentials=OperatorCredentials("operator", "fixture-secret"),
+                )
+            with TestClient(app) as client:
+                self.assertEqual(client.get("/api/v1/crawl-jobs").status_code, 401)
+                self.assertEqual(client.get("/api/v1/crawl-jobs", auth=("operator", "fixture-secret")).status_code, 200)
+                self.assertEqual(client.get("/api/v1/crawl-jobs", auth=("operator", "fixture-secret")).status_code, 200)
+                with app.state.store.sessions() as session:
+                    audits = list(session.scalars(select(OperatorAudit).order_by(OperatorAudit.created_at)))
+                    # Only the denied 401 is persisted; authorized high-frequency GET polls skip audit writes.
+                    self.assertEqual(len(audits), 1)
+                    self.assertEqual(audits[0].outcome, "denied")
+                    self.assertEqual(audits[0].status_code, 401)

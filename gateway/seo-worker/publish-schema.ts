@@ -15,6 +15,7 @@ export function getSeoPublishSchemaSql(schema: string): string {
   ALTER TABLE ${p}seo_publish_operations ADD COLUMN IF NOT EXISTS superseded_by TEXT REFERENCES ${p}gpt_jobs(id);
   DROP INDEX IF EXISTS ${p}seo_publish_active_product;
   CREATE UNIQUE INDEX IF NOT EXISTS seo_publish_active_product_v2 ON ${p}seo_publish_operations(store_id,product_id) WHERE state!='SUCCEEDED' AND superseded_by IS NULL;
+  CREATE INDEX IF NOT EXISTS seo_publish_claim_idx ON ${p}seo_publish_operations(state,retry_at,lease_until,created_at,id) WHERE state IN ('QUEUED','CHECKING','WRITING','UNCERTAIN');
   ALTER TABLE ${p}seo_publish_operations ADD COLUMN IF NOT EXISTS has_write_intent BOOLEAN NOT NULL DEFAULT false;
   ALTER TABLE ${p}seo_publish_operations ADD COLUMN IF NOT EXISTS target_version BIGINT;
   ALTER TABLE ${p}seo_publish_operations ADD COLUMN IF NOT EXISTS target_content_hash TEXT;

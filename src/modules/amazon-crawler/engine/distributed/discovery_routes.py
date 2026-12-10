@@ -103,9 +103,10 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                     run.agent = body.agent
                     run.state = {**run.state, "runner": body.runner, "model": body.model, "effort": effort}
                 elif managed or body.agent:
-                    if body.agent != run.agent or not discovery.can_resume_with_saved_cli(run):
+                    if body.agent != run.agent or body.runner or not discovery.can_resume_with_saved_cli(run):
                         pinned = body.agent or (run.agent if run.state.get("agentPinned") else None)
-                        run.agent, execution = discovery.choose_machine(session, agent=pinned, runner=run.state["runner"])
+                        preferred_runner = body.runner or (None if body.agent and body.agent != run.agent else run.state["runner"])
+                        run.agent, execution = discovery.choose_machine(session, agent=pinned, runner=preferred_runner)
                         run.state = {**run.state, **execution}
                 run.state = {**run.state, "reason": ""}
                 run.status, run.lease = "checking", uuid.uuid4().hex

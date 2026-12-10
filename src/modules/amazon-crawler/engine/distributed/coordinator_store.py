@@ -4887,9 +4887,15 @@ class CoordinatorStore(CoordinatorObservability):
             archived_attempts = session.execute(delete(ArchivedTaskAttempt).where(
                 ArchivedTaskAttempt.archived_at < cutoff,
             ))
-            session.execute(delete(OperatorAudit).where(
-                OperatorAudit.created_at < cutoff,
-            ))
+            expired_audit_ids = list(
+                session.scalars(
+                    select(OperatorAudit.id)
+                    .where(OperatorAudit.created_at < cutoff)
+                    .limit(10_000)
+                )
+            )
+            if expired_audit_ids:
+                session.execute(delete(OperatorAudit).where(OperatorAudit.id.in_(expired_audit_ids)))
             return {
                 "attempts": int(live_attempts.rowcount or 0),
                 "archivedAttempts": int(archived_attempts.rowcount or 0),
@@ -4944,6 +4950,10 @@ class CoordinatorStore(CoordinatorObservability):
                 })
                 pipeline_result["review"] = review
                 item.shopify_result = pipeline_result
+            if pipeline_result.get("externalSeo"):
+                # claim_product_item skips incrementing attempt_count during normal externalSeo polling;
+                # an actual failure must still advance attempt_count so retry_wait cannot loop forever.
+                item.attempt_count += 1
             if reconciliation_required:
                 next_status = "reconciliation_required"
             elif retryable and item.attempt_count < 3:

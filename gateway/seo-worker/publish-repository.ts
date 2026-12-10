@@ -104,8 +104,12 @@ export class SeoPublishRepository {
   constructor(private readonly database: WorkerDatabase, private readonly now: () => number = Date.now,
     private readonly versioning?: SeoPublishVersioningBridge) {}
 
+  private read<T>(operation: (sql: WorkerSql) => Promise<T>): Promise<T> {
+    return this.database.read ? this.database.read(operation) : this.database.transaction(operation);
+  }
+
   async status(storeId: string, jobId: string): Promise<{ managed: boolean; operation: PublishOperation | null }> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       if (!(await sql.query("SELECT id FROM gpt_jobs WHERE id=$1 AND store_id=$2", [jobId, storeId])).rows.length) throw new SeoWorkerError("PUBLISH_NOT_FOUND");
       const managed = (await sql.query("SELECT store_id FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows.length > 0;
       const row = (await sql.query("SELECT * FROM seo_publish_operations WHERE job_id=$1 AND store_id=$2", [jobId, storeId])).rows[0];
@@ -201,7 +205,7 @@ export class SeoPublishRepository {
   }
 
   async get(storeId: string, id: string): Promise<PublishOperation> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const row = (await sql.query("SELECT * FROM seo_publish_operations WHERE store_id=$1 AND id=$2", [storeId, id])).rows[0];
       if (!row) throw new SeoWorkerError("PUBLISH_NOT_FOUND");
       return operation(row);
@@ -209,6 +213,15 @@ export class SeoPublishRepository {
   }
 
   async claim(): Promise<PublishOperation | null> {
+    const now = this.now();
+    const hasWork = (await this.read(sql => sql.query(
+      `SELECT 1 FROM seo_publish_operations
+        WHERE (state IN ('WRITING','CHECKING') AND lease_until<=$1)
+           OR (state IN ('QUEUED','UNCERTAIN') AND retry_at<=$1 AND (lease_until IS NULL OR lease_until<=$1))
+        LIMIT 1`,
+      [now],
+    ))).rows.length > 0;
+    if (!hasWork) return null;
     return this.database.transaction(async sql => {
       // A writer that disappeared may still have committed remotely. Never send it again.
       await sql.query("UPDATE seo_publish_operations SET state='UNCERTAIN',lease_id=NULL,lease_until=NULL WHERE state='WRITING' AND lease_until<=$1", [this.now()]);

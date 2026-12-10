@@ -10,6 +10,16 @@ export class SeoGatewayRequestError extends Error {
   }
 }
 
+/** Deterministic payload/identity rejections must fail fast instead of looping in retry_wait. */
+export function isRetryableSeoGatewayError(error: unknown): boolean {
+  if (error instanceof SeoGatewayRequestError) {
+    if (error.status === 413 || error.code === "PAYLOAD_TOO_LARGE" || error.code === "SEO_PIPELINE_IDENTITY_CONFLICT") {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** A concurrent enqueue is a skip only after the Coordinator verifies exact identities. */
 export async function settleSeoEnqueueConflict(input: {
   readonly error: unknown;

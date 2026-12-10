@@ -38,9 +38,13 @@ export class SeoWorkerRepository {
   constructor(private readonly database: WorkerDatabase, private readonly now: () => number = Date.now,
     private readonly jitter: () => number = Math.random) { this.metrics = new SeoWorkerMetrics(database, now); }
 
+  private read<T>(operation: (sql: WorkerSql) => Promise<T>): Promise<T> {
+    return this.database.read ? this.database.read(operation) : this.database.transaction(operation);
+  }
+
   async listAccess(storeId: string, offset: number): Promise<AgentAccessPage> {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new SeoWorkerError("INVALID_OFFSET");
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const total = Number((await sql.query("SELECT count(*) AS total FROM seo_worker_tokens WHERE deleted_at IS NULL AND (all_stores OR store_id=$1 OR store_ids @> jsonb_build_array($1::text))", [storeId])).rows[0].total);
       const rows = (await sql.query(`SELECT t.id,t.store_id,t.store_ids,t.worker_id,t.created_by,t.expires_at,t.is_permanent,t.all_stores,t.revoked_at,t.last_used_at,
         (SELECT w.job_id FROM seo_worker_jobs w WHERE w.token_id=t.id AND w.lease_id IS NOT NULL LIMIT 1) AS job_id
@@ -57,7 +61,7 @@ export class SeoWorkerRepository {
 
   async listRuns(storeId: string, offset: number): Promise<AgentRunPage> {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new SeoWorkerError("INVALID_OFFSET");
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const total = Number((await sql.query("SELECT count(*) AS total FROM seo_worker_runs WHERE store_id=$1", [storeId])).rows[0].total);
       const rows = (await sql.query("SELECT * FROM seo_worker_runs WHERE store_id=$1 ORDER BY created_at DESC,id LIMIT 50 OFFSET $2", [storeId, offset])).rows;
       return { total, nextOffset: offset + rows.length < total ? offset + rows.length : null,
@@ -329,7 +333,7 @@ export class SeoWorkerRepository {
     activeBatches: string[]; unfinishedJobs: string[]; duplicateProducts: { productKey: string; jobIds: string[] }[];
   }> {
     requireLabel(storeId);
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const batches = (await sql.query("SELECT id FROM gpt_batches WHERE store_id=$1 AND provider='codex_mcp' AND active=1 AND expires_at>$2", [storeId, this.now()])).rows;
       const jobs = (await sql.query(`SELECT j.payload FROM gpt_jobs j LEFT JOIN gpt_sync s ON s.job_id=j.id
         LEFT JOIN gpt_review_state r ON r.job_id=j.id WHERE j.store_id=$1 AND j.status!='CANCELLED'
@@ -416,7 +420,7 @@ export class SeoWorkerRepository {
   }
 
   async cliJobState(storeId: string, jobId: string): Promise<{ state: string; runId: string | null }> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const row = (await sql.query(`SELECT w.state,w.run_id FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
         WHERE w.store_id=$1 AND w.job_id=$2 AND j.provider='codex_mcp' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''`,
       [storeId, jobId])).rows[0];
@@ -425,7 +429,7 @@ export class SeoWorkerRepository {
   }
 
   async cliReservationOwners(storeId: string, jobId?: string): Promise<ReadonlyMap<string, string>> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       if (!await hasCliReservations(sql)) return new Map();
       const { rows } = await sql.query("SELECT job_id,batch_id FROM seo_cli_reservations WHERE store=$1 AND ($2::text IS NULL OR job_id=$2)", [storeId, jobId ?? null]);
       return new Map(rows.map(row => [String(row.job_id), String(row.batch_id)]));
@@ -433,7 +437,7 @@ export class SeoWorkerRepository {
   }
 
   async cliAvailability(storeId: string, mode: "waiting" | "attention", query: string): Promise<{total: number; assigned: number; available: number}> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows[0];
       if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
       const assigned = await hasCliReservations(sql)
@@ -448,7 +452,7 @@ export class SeoWorkerRepository {
   }
 
   async cliCandidates(storeId: string, mode: "waiting" | "attention", query: string, jobId: string, quantity?: number): Promise<string[]> {
-    return this.database.transaction(async sql => {
+    return this.read(async sql => {
       const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [storeId])).rows[0];
       if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
       const limitFree = quantity !== undefined && await hasCliReservations(sql);

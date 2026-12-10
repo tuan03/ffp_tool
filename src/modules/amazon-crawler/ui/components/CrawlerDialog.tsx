@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef } from "react";
 import type { ReactNode } from "react";
 
+import { CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
+
 interface CrawlerDialogProps {
   title: string;
   isOpen: boolean;
@@ -29,7 +31,7 @@ export function CrawlerDialog({ title, isOpen, onClose, children }: CrawlerDialo
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-5 py-3">
         <h2 id={headingId} className="min-w-0 truncate font-semibold">{title}</h2>
-        <button type="button" onClick={onClose} className="shrink-0 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700">Đóng</button>
+        <button type="button" onClick={onClose} className={`shrink-0 ${CRAWLER_BTN_SECONDARY}`}>Đóng</button>
       </div>
       <div className="p-4 sm:p-5">{children}</div>
     </dialog>

@@ -2507,23 +2507,28 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                             reported_command_sequence, reported_applied_state):
                         return
                 can_discover = client_id in discovery.agents or client_id in discovery.fleet.machines
-                dual = discovery.fleet.machines.get(client_id, {}).get("dual") and maximum_slots >= 2
-                occupied = {entry["runner"] for entry in seo_assignments.values()}
-                if discovery_lease:
-                    occupied.add(discovery_runner)
-                if occupied and not dual:
+                machine_info = discovery.fleet.machines.get(client_id, {})
+                dual = bool(machine_info.get("dual")) and maximum_slots >= 2
+                parallel_discovery = bool(machine_info.get("parallelDiscovery")) and maximum_slots >= 2
+                allow_multi_cli = dual or parallel_discovery
+                seo_occupied = {entry["runner"] for entry in seo_assignments.values()}
+                occupied_count = len(seo_assignments) + (1 if discovery_lease else 0)
+                if occupied_count and not allow_multi_cli:
                     return
-                slots = min(slots, maximum_slots - len(occupied))
+                slots = min(slots, maximum_slots - occupied_count)
                 if slots > 0 and (client_id in seo_cli.online or can_discover):
                     gate = await asyncio.to_thread(store.get_global_admission_gate)
                     while slots > 0 and gate['state'] == 'OPEN':
-                        if client_id in seo_cli.online:
-                            seo_work, changed_batch = await asyncio.to_thread(seo_cli.claim_and_report, client_id, occupied)
+                        if client_id in seo_cli.online and (dual or not seo_assignments):
+                            seo_blocked = set(seo_occupied)
+                            if discovery_lease and not parallel_discovery:
+                                seo_blocked.add(discovery_runner)
+                            seo_work, changed_batch = await asyncio.to_thread(seo_cli.claim_and_report, client_id, seo_blocked)
                             if seo_work:
                                 seo_assignments[seo_work["id"]] = {"runner": seo_work["runner"], "ticket": seo_work["ticket"]}
-                                occupied.add(seo_work["runner"])
+                                seo_occupied.add(seo_work["runner"])
                                 await websocket.send_json(seo_work)
-                                if not dual:
+                                if not allow_multi_cli:
                                     return
                                 slots -= 1
                                 continue
@@ -2531,13 +2536,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                                 await notify_cli_activity(client_id, seo_cli.activity, changed_batch)
                                 await manager.send_to_client(client_id, {"type": "work_available"})
                                 return
-                        work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id, occupied)
+                        discovery_blocked = set() if parallel_discovery else set(seo_occupied)
+                        work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id, discovery_blocked)
                                              if can_discover and not discovery_lease else (None, None))
                         if work:
                             discovery_lease, discovery_runner = work['lease'], work["runner"]
-                            occupied.add(discovery_runner)
                             await websocket.send_json(work)
-                            if not dual:
+                            if not allow_multi_cli:
                                 return
                             slots -= 1
                             continue

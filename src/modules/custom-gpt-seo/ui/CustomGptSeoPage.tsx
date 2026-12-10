@@ -26,7 +26,14 @@ import {
   getStatusesForGroup,
 } from "./seo-queue-view-model";
 import type { QueueProviderFilter, QueueStatusGroup } from "./seo-queue-view-model";
-import { QUEUE_FIELD_CLASS_NAME as FIELD_CLASS_NAME, QUEUE_PRIMARY_BUTTON_CLASS_NAME as PRIMARY_BUTTON_CLASS_NAME, QUEUE_SECONDARY_BUTTON_CLASS_NAME as SECONDARY_BUTTON_CLASS_NAME } from "./queue-styles";
+import {
+  QUEUE_ACTIVE_BUTTON_CLASS_NAME as ACTIVE_BUTTON_CLASS_NAME,
+  QUEUE_DANGER_BUTTON_CLASS_NAME as DANGER_BUTTON_CLASS_NAME,
+  QUEUE_FIELD_CLASS_NAME as FIELD_CLASS_NAME,
+  QUEUE_GHOST_BUTTON_CLASS_NAME as GHOST_BUTTON_CLASS_NAME,
+  QUEUE_PRIMARY_BUTTON_CLASS_NAME as PRIMARY_BUTTON_CLASS_NAME,
+  QUEUE_SECONDARY_BUTTON_CLASS_NAME as SECONDARY_BUTTON_CLASS_NAME,
+} from "./queue-styles";
 import { QueueJobDetail } from "./components/QueueJobDetail";
 import { QueueJobsTable } from "./components/QueueJobsTable";
 import { applyConfirmedQueueRemoval, applyConfirmedQueueRetry } from "./queue-retry";
@@ -523,15 +530,15 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   return (
     <section className="space-y-3" aria-labelledby="seo-queue-title">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3 dark:border-slate-700">
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <h1 id="seo-queue-title" className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">SEO Queue</h1>
-          <nav aria-label="Khu vực SEO Queue" className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800">
+          <nav aria-label="Khu vực SEO Queue" className="inline-flex items-center gap-1.5">
             <button
               type="button"
               aria-pressed={!isAgentPanelOpen}
               aria-controls="seo-queue-workspace"
               onClick={() => setIsAgentPanelOpen(false)}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${!isAgentPanelOpen ? "bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300" : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}
+              className={!isAgentPanelOpen ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
             >
               <AppIcon name="queue" />Hàng đợi
             </button>
@@ -540,7 +547,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
               aria-pressed={isAgentPanelOpen}
               aria-controls="seo-worker-workspace"
               onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }}
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${isAgentPanelOpen ? "bg-white text-blue-700 shadow-xs dark:bg-slate-900 dark:text-blue-300" : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"}`}
+              className={isAgentPanelOpen ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
             >
               <AppIcon name="code" />Máy & phiên chạy
             </button>
@@ -555,7 +562,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <button type="button" disabled={isInteractionBusy} onClick={() => void perform(async () => undefined, "Đã cập nhật hàng đợi.")} className={SECONDARY_BUTTON_CLASS_NAME}>
             <AppIcon name="refresh" className={`h-4 w-4 ${isBusy ? "animate-spin" : ""}`} />{isBusy ? "Đang tải…" : "Làm mới"}
           </button>
-          <Link className={PRIMARY_BUTTON_CLASS_NAME} to={`/seo-review?storeId=${encodeURIComponent(storeId)}`}>Mở SEO Review<AppIcon name="arrow" /></Link>
+          <Link className={SECONDARY_BUTTON_CLASS_NAME} to={`/seo-review?storeId=${encodeURIComponent(storeId)}`}>Mở SEO Review<AppIcon name="arrow" /></Link>
         </div>
       </header>
 
@@ -572,14 +579,10 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           disabled={isInteractionBusy}
           aria-pressed={statusGroup === "all"}
           onClick={() => { setOffset(0); setStatusGroup("all"); }}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-wait ${
-            statusGroup === "all"
-              ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500/40 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300"
-              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-500"
-          }`}
+          className={statusGroup === "all" ? ACTIVE_BUTTON_CLASS_NAME : SECONDARY_BUTTON_CLASS_NAME}
         >
           <span>Tất cả</span>
-          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold tabular-nums text-slate-800 dark:bg-slate-800 dark:text-slate-200">
+          <span className="font-semibold tabular-nums text-slate-900 dark:text-slate-100">
             {queue ? totalCount : "—"}
           </span>
         </button>
@@ -592,14 +595,10 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
             aria-pressed={statusGroup === summary.key}
             title={summary.description}
             onClick={() => { setOffset(0); setStatusGroup(current => current === summary.key ? "all" : summary.key); }}
-            className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition disabled:cursor-wait ${
-              statusGroup === summary.key
-                ? "border-blue-500 bg-blue-50 text-blue-700 ring-1 ring-blue-500/40 dark:border-blue-400 dark:bg-blue-950/50 dark:text-blue-300"
-                : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-slate-500"
-            }`}
+            className={statusGroup === summary.key ? ACTIVE_BUTTON_CLASS_NAME : SECONDARY_BUTTON_CLASS_NAME}
           >
             <span>{summary.label}</span>
-            <span className={`text-sm font-semibold tabular-nums ${summary.accentClassName}`}>
+            <span className={`font-semibold tabular-nums ${summary.accentClassName}`}>
               {queue ? summary.count : "—"}
             </span>
           </button>
@@ -609,7 +608,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <button
             type="button"
             onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-800 dark:bg-blue-950/50 dark:text-blue-200"
+            className={`ml-auto ${SECONDARY_BUTTON_CLASS_NAME}`}
           >
             <AppIcon name="clock" />{queue.activeBatches.length} batch đang chạy
           </button>
@@ -677,7 +676,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                       type="button"
                       disabled={isInteractionBusy}
                       onClick={() => { setOffset(0); setQuery(""); setProviderFilter("all"); }}
-                      className="text-xs font-medium text-blue-700 hover:underline dark:text-blue-300"
+                      className={GHOST_BUTTON_CLASS_NAME}
                     >
                       Xóa lọc
                     </button>
@@ -691,7 +690,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                         type="button"
                         disabled={isInteractionBusy}
                         onClick={() => setSelectedRows(new Map())}
-                        className="inline-flex h-9 items-center rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                        className={SECONDARY_BUTTON_CLASS_NAME}
                       >
                         Bỏ chọn ({selectedRows.size})
                       </button>
@@ -699,7 +698,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                         type="button"
                         disabled={isInteractionBusy || deletingJobIds.size > 0}
                         onClick={() => void handleDeleteSelected()}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-rose-600 bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50 dark:border-rose-700 dark:bg-rose-700 dark:hover:bg-rose-600"
+                        className={DANGER_BUTTON_CLASS_NAME}
                       >
                         <AppIcon name="trash" />
                         Xóa đã chọn ({selectedRows.size})
@@ -711,7 +710,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                     disabled={isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
                     title={!canClearCurrentView ? "Không thể xóa nhóm trạng thái đang xử lý hoặc đã hủy" : undefined}
                     onClick={() => void handleClearQueue()}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-rose-200 px-3 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950/50"
+                    className={`shrink-0 ${DANGER_BUTTON_CLASS_NAME}`}
                   >
                     <AppIcon name="trash" />
                     {clearAllLabel}

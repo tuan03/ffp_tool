@@ -69,7 +69,7 @@ function createRuntime() {
       });
     } finally { isRunning = false; }
   }
-  const timer = setInterval(() => { void tick().catch(() => { console.error("[GPT SEO] Background storage operation failed; inspect database health before retrying."); }); }, 1000);
+  const timer = setInterval(() => { void tick().catch(() => { console.error("[GPT SEO] Background storage operation failed; inspect database health before retrying."); }); }, 3000);
   timer.unref();
   return { queue, handler, mcpHandler, tick, configurePublisher: (transport: SeoPublishTransport) => { publishTransport = transport; }, initialize: () => queue.initialize(), close: async () => { clearInterval(timer); await queue.close(); } };
 }

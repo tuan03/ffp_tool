@@ -1,6 +1,7 @@
 """Coordinator operator boundary and durable, payload-free audit."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import hmac
@@ -42,7 +43,7 @@ class OperatorCredentials:
 class OperatorAudit(Base):
     __tablename__ = "crawler_operator_audit"
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, index=True)
     actor: Mapped[str] = mapped_column(String(200))
     method: Mapped[str] = mapped_column(String(16))
     route: Mapped[str] = mapped_column(String(300))
@@ -50,6 +51,23 @@ class OperatorAudit(Base):
     outcome: Mapped[str] = mapped_column(String(24))
     reason: Mapped[str] = mapped_column(String(64))
     status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+# High-frequency read-only polling routes still enforce full authentication,
+# but skip per-poll audit writes so crawler_operator_audit does not bloat on GETs.
+HIGH_FREQUENCY_READ_ONLY_AUDIT_SKIP_ROUTES = frozenset({
+    "/api/v1/clients/{client_id}/commands",
+    "/api/v1/crawl-jobs",
+    "/api/v1/crawl-jobs/monitor",
+    "/api/v1/crawl-jobs/{job_id}/summary",
+    "/api/v1/crawl-jobs/{job_id}/results",
+    "/api/v1/crawl-jobs/{job_id}/products/{item_id}/variants",
+    "/api/v1/operator/seo-cli/{store}",
+    "/api/v1/asin-discovery/{store}",
+    "/api/v1/product-reviews/catalog",
+    "/api/v1/product-reviews/catalog/events",
+    "/api/v1/product-reviews/events",
+})
 
 
 def install_operator_authorization(app, sessions, credentials: OperatorCredentials | None, *,
@@ -90,17 +108,24 @@ def install_operator_authorization(app, sessions, credentials: OperatorCredentia
                         target = str(value)
                         break
                 break
+        if allowed and not unsafe_method and route_name in HIGH_FREQUENCY_READ_ONLY_AUDIT_SKIP_ROUTES:
+            request.state.operator_audit_id = None
+            return await call_next(request)
         audit_id = uuid.uuid4().hex
-        try:
+        actor = ("review-image-bridge" if bridge_authenticated else
+            credentials.username if operator_authenticated and credentials is not None else
+            "public" if allow_anonymous and allowed else "unauthenticated")
+
+        def record_audit_start() -> None:
             with sessions.begin() as session:
-                actor = ("review-image-bridge" if bridge_authenticated else
-                    credentials.username if operator_authenticated and credentials is not None else
-                    "public" if allow_anonymous and allowed else "unauthenticated")
                 session.add(OperatorAudit(id=audit_id, actor=actor,
                     method=request.method, route=route_name, target_id=target,
                     outcome="authorized" if allowed else "denied", status_code=None if allowed else denial_status,
                     reason=("PUBLIC_OPERATOR_ACCESS" if allow_anonymous and not authenticated and allowed else
                         "OPERATOR_AUTH_ACCEPTED" if allowed else denial_reason)))
+
+        try:
+            await asyncio.to_thread(record_audit_start)
         except Exception:
             # No management side effect when mandatory audit cannot be persisted.
             return JSONResponse({"error": {"code": "OPERATOR_AUDIT_UNAVAILABLE"}}, status_code=503)
@@ -113,13 +138,17 @@ def install_operator_authorization(app, sessions, credentials: OperatorCredentia
         except Exception:
             # Keep the durable authorization attempt as an unknown outcome.
             return JSONResponse({"error": {"code": "OPERATOR_OPERATION_FAILED", "requestId": audit_id}}, status_code=500)
-        try:
+
+        def record_audit_outcome() -> None:
             with sessions.begin() as session:
                 audit = session.get(OperatorAudit, audit_id)
                 audit.outcome = "completed" if response.status_code < 400 else "rejected"
                 audit.status_code = response.status_code
                 if audit.reason == "OPERATOR_AUTH_ACCEPTED":
                     audit.reason = "HTTP_RESPONSE_RECORDED"
+
+        try:
+            await asyncio.to_thread(record_audit_outcome)
         except Exception:
             # Action may already have committed: never report it was rolled back.
             return JSONResponse({"error": {"code": "OPERATOR_OUTCOME_UNKNOWN", "requestId": audit_id}}, status_code=503)

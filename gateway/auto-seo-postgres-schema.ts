@@ -31,5 +31,8 @@ export function getAutoSeoPostgresSchemaSql(schema: string): string {
       ADD COLUMN IF NOT EXISTS seo_input_sha256 TEXT;
     CREATE INDEX IF NOT EXISTS idx_auto_seo_store_product_input
       ON ${schema}.auto_seo_product_backups(store_id, product_id, seo_input_sha256, downstream_status);
+    CREATE INDEX IF NOT EXISTS idx_auto_seo_pending_handoff
+      ON ${schema}.auto_seo_product_backups(created_at, id)
+      WHERE downstream_status='NOT_SENT' AND gpt_settings_json IS NOT NULL;
   `;
 }

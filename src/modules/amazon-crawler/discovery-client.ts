@@ -44,6 +44,13 @@ export interface ModelEfforts {
   default: string | null;
 }
 
+export interface DiscoveryLane {
+  readonly runner: "codex" | "agy";
+  readonly model: string;
+  readonly effort: string | null;
+  readonly reason: string;
+}
+
 interface DiscoveryMachine {
   readonly id: string;
   readonly name: string;
@@ -51,6 +58,7 @@ interface DiscoveryMachine {
   readonly model: string;
   readonly effort: string | null;
   readonly reason: string;
+  readonly lanes?: readonly DiscoveryLane[];
 }
 
 export interface DiscoverySnapshot {
@@ -64,12 +72,12 @@ export interface DiscoverySnapshot {
   rows: DiscoveryRow[];
 }
 
-export type DiscoveryStart = { keyword: string; target: number | null } & ({ agent: string } | { runner: string });
+export type DiscoveryStart = { keyword: string; target: number | null } & ({ agent: string; runner?: "codex" | "agy" } | { runner: string });
 
 export interface DiscoveryClient {
   read(store: string, id: string, signal: AbortSignal): Promise<DiscoverySnapshot>;
   start(store: string, input: DiscoveryStart): Promise<string>;
-  update(store: string, id: string, action: ReviewAction, asins: readonly string[], agent?: string): Promise<void>;
+  update(store: string, id: string, action: ReviewAction, asins: readonly string[], agent?: string, runner?: "codex" | "agy"): Promise<void>;
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -87,7 +95,10 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
   if (v.machines !== undefined && (!Array.isArray(v.machines) || !v.machines.every(m => record(m)
     && typeof m.id === "string" && m.id.length > 0 && typeof m.name === "string"
     && (m.runner === "codex" || m.runner === "agy" || m.runner === null) && typeof m.model === "string"
-    && (typeof m.effort === "string" || m.effort === null) && typeof m.reason === "string"))) return false;
+    && (typeof m.effort === "string" || m.effort === null) && typeof m.reason === "string"
+    && (m.lanes === undefined || (Array.isArray(m.lanes) && m.lanes.every(lane => record(lane)
+      && (lane.runner === "codex" || lane.runner === "agy") && typeof lane.model === "string"
+      && (typeof lane.effort === "string" || lane.effort === null) && typeof lane.reason === "string")))))) return false;
   if (v.efforts !== undefined && (!record(v.efforts) || !Object.values(v.efforts).every(machine =>
     record(machine) && Object.values(machine).every(cli => record(cli) && Object.values(cli).every(spec =>
       record(spec) && strings(spec.levels) && (spec.default === null || typeof spec.default === "string" && spec.levels.includes(spec.default))))))) return false;
@@ -128,8 +139,13 @@ export function createDiscoveryClient(engineUrl: string, transport: typeof fetch
       if (!record(value) || typeof value.id !== "string") throw new Error("Chưa nhận được mã lượt tìm.");
       return value.id;
     },
-    async update(store, id, action, asins, agent) {
-      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), { action, asins, ...(agent ? {agent} : {}) });
+    async update(store, id, action, asins, agent, runner) {
+      await request(encodeURIComponent(store) + "/" + encodeURIComponent(id), {
+        action,
+        asins,
+        ...(agent ? { agent } : {}),
+        ...(runner ? { runner } : {}),
+      });
     },
   };
 }

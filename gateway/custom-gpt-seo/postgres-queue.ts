@@ -64,7 +64,10 @@ export class PostgresCustomGptQueue implements SeoQueue {
   readonly publishVersioning: SeoPublishVersioningIntegration;
   constructor(options: SeoQueuePostgresOptions, private readonly now: () => number = Date.now) {
     this.db = new PostgresQueueDatabase(options);
-    const workerDatabase: WorkerDatabase = { transaction: (operation, claimRunId) => this.db.withClientTransaction(operation, claimRunId) };
+    const workerDatabase: WorkerDatabase = {
+      transaction: (operation, claimRunId) => this.db.withClientTransaction(operation, claimRunId),
+      read: operation => this.db.withClientRead(operation),
+    };
     this.versioning = new SeoVersionRepository(workerDatabase, this.db.schema);
     this.publishVersioning = new SeoPublishVersioningIntegration(this.versioning);
     this.workers = new SeoWorkerRepository(workerDatabase, now);
@@ -644,6 +647,10 @@ export class PostgresCustomGptQueue implements SeoQueue {
     });
   }
   async pendingFinalization(): Promise<readonly GptSeoJob[]> {
+    const hasCandidate = await this.db.prepare(
+      "SELECT 1 FROM gpt_jobs WHERE status='VALIDATING' AND COALESCE(json_extract(payload,'$.nextAttemptAt'),0)<=? AND COALESCE(json_extract(payload,'$.finalizerUntil'),0)<=? LIMIT 1",
+    ).get(this.now(), this.now());
+    if (!hasCandidate) return [];
     return (await this.transaction(async () => {
       const rows = (await this.db.prepare("SELECT payload FROM gpt_jobs WHERE status='VALIDATING' AND COALESCE(json_extract(payload,'$.nextAttemptAt'),0)<=? AND COALESCE(json_extract(payload,'$.finalizerUntil'),0)<=? ORDER BY created_at LIMIT 1").all(this.now(), this.now()));
       return Promise.all(rows.map(async row => {

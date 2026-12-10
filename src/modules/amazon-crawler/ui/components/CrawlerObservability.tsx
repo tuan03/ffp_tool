@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import type { AmazonCrawlerJobController, AmazonCrawlerMetrics, AmazonCrawlerTracePage } from "../../types";
+import { CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
 
 function percentage(value: number | null): string {
   return value === null ? "Chưa có số liệu" : `${(value * 100).toFixed(1)}%`;
@@ -104,8 +105,8 @@ export function CrawlerObservability({ controller, jobId, requestId, isActive = 
       <summary className="cursor-pointer text-sm font-semibold text-blue-700 dark:text-blue-300">Trace family đang chọn</summary>
       <p className="mt-2 break-all font-mono text-xs text-slate-600 dark:text-slate-400">requestId: {requestId}</p>
       <div className="mt-2 flex gap-2">
-        <button type="button" disabled={isLoadingTrace} onClick={() => void loadTrace()} className="rounded border border-slate-300 dark:border-slate-700 px-3 py-1 text-sm disabled:opacity-50">{isLoadingTrace ? "Đang tải..." : "Tải từ đầu"}</button>
-        {tracePage?.nextCursor ? <button type="button" disabled={isLoadingTrace} onClick={() => void loadTrace(tracePage.nextCursor ?? undefined)} className="rounded border border-slate-300 dark:border-slate-700 px-3 py-1 text-sm disabled:opacity-50">Trang tiếp</button> : null}
+        <button type="button" disabled={isLoadingTrace} onClick={() => void loadTrace()} className={CRAWLER_BTN_SECONDARY}>{isLoadingTrace ? "Đang tải..." : "Tải từ đầu"}</button>
+        {tracePage?.nextCursor ? <button type="button" disabled={isLoadingTrace} onClick={() => void loadTrace(tracePage.nextCursor ?? undefined)} className={CRAWLER_BTN_SECONDARY}>Trang tiếp</button> : null}
       </div>
       {traceError ? <p className="mt-2 text-sm text-rose-700 dark:text-rose-300" role="status">{traceError}</p> : null}
       {tracePage ? <div className="mt-3 overflow-x-auto">

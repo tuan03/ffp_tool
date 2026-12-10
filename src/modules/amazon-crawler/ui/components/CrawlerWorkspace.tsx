@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from "react";
 
+import { CRAWLER_BTN_ACTIVE, CRAWLER_BTN_GHOST, CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
+
 export type CrawlerWorkspaceSection = "crawl" | "results" | "agents" | "diagnostics" | "discovery";
 
 interface CrawlerWorkspaceProps {
@@ -22,25 +24,25 @@ const WORKSPACE_SECTIONS = [
   },
   {
     id: "discovery",
-    step: "",
+    step: "2.",
     label: "Tìm ASIN tự động",
     icon: "M21 21l-5-5m2-6a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   },
   {
     id: "results",
-    step: "2.",
+    step: "3.",
     label: "Phiên & kết quả",
     icon: "M8.25 6.75h12M8.25 12h12m-12 5.25h12M3.75 6.75h.007v.008H3.75V6.75Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0ZM3.75 12h.007v.008H3.75V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Zm-.375 5.25h.007v.008H3.75v-.008Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z",
   },
   {
     id: "agents",
-    step: "3.",
+    step: "4.",
     label: "Agent",
     icon: "M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 0 0 2.25-2.25V6.75a2.25 2.25 0 0 0-2.25-2.25H6.75A2.25 2.25 0 0 0 4.5 6.75v10.5a2.25 2.25 0 0 0 2.25 2.25Zm.75-12h9v9h-9v-9Z",
   },
   {
     id: "diagnostics",
-    step: "4.",
+    step: "5.",
     label: "Chẩn đoán & bảo trì",
     icon: "M11.42 15.17 17.25 21A2.652 2.652 0 0 0 21 17.25l-5.877-5.877M11.42 15.17l2.496-3.03c.317-.384.74-.626 1.208-.766M11.42 15.17l-4.655 5.653a2.548 2.548 0 1 1-3.586-3.586l6.837-5.63m5.108-.233c.55-.164 1.163-.188 1.743-.14a4.5 4.5 0 0 0 4.486-6.336l-3.276 3.277a3.004 3.004 0 0 1-2.25-2.25l3.276-3.276a4.5 4.5 0 0 0-6.336 4.486c.091 1.076-.071 2.264-.904 2.95l-.102.085m-1.745 1.437L5.909 7.5H4.5L2.25 3.75l1.5-1.5L7.5 4.5v1.409l4.26 4.26m-1.745 1.437 1.745-1.437m6.615 8.206L15.75 15.75M4.867 19.125h.008v.008h-.008v-.008Z",
   },
@@ -53,25 +55,50 @@ export function CrawlerWorkspace({
 
   return (
     <div className="space-y-3">
-      <header className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-blue-100 bg-white text-blue-600 shadow-xs dark:border-slate-700 dark:bg-slate-800 dark:text-blue-400">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
-                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-                <line x1="12" y1="22.08" x2="12" y2="12" />
-              </svg>
-            </div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Distributed Crawler</h1>
+      <header className="space-y-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-blue-200 bg-white text-blue-700 shadow-xs dark:border-slate-700 dark:bg-slate-800 dark:text-blue-300">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5">
+              <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+              <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+              <line x1="12" y1="22.08" x2="12" y2="12" />
+            </svg>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Distributed Crawler</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">Thu thập sản phẩm Amazon/Etsy, theo dõi Agent và tự động bàn giao sang SEO Queue.</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5 dark:border-slate-700">
+          <nav aria-label="Khu vực crawler" className="flex flex-wrap items-center gap-1.5">
+            {WORKSPACE_SECTIONS.map((workspaceSection) => {
+              const isActive = section === workspaceSection.id;
+              return (
+                <button
+                  key={workspaceSection.id}
+                  type="button"
+                  aria-label={workspaceSection.label}
+                  aria-controls={`crawler-panel-${workspaceSection.id}`}
+                  aria-pressed={isActive}
+                  onClick={() => onSectionChange(workspaceSection.id)}
+                  className={isActive ? CRAWLER_BTN_ACTIVE : CRAWLER_BTN_GHOST}
+                >
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5 shrink-0">
+                    <path d={workspaceSection.icon} />
+                  </svg>
+                  {workspaceSection.step ? <span aria-hidden="true" className={isActive ? "text-slate-900 dark:text-slate-100" : "text-slate-500 dark:text-slate-400"}>{workspaceSection.step}</span> : null}
+                  <span>{workspaceSection.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+          <div aria-label="Tiện ích nhanh" className="flex flex-wrap items-center gap-2">
             {summary}
             <button
               type="button"
               aria-expanded={isGuideOpen}
               onClick={() => setIsGuideOpen((open) => !open)}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              className={CRAWLER_BTN_SECONDARY}
             >
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5">
                 <circle cx="12" cy="12" r="10" />
@@ -84,28 +111,9 @@ export function CrawlerWorkspace({
         </div>
         {isGuideOpen ? (
           <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-xs leading-5 text-slate-700 dark:border-blue-800 dark:bg-blue-950/50 dark:text-slate-300">
-            <strong className="font-semibold text-slate-900 dark:text-slate-100">Quy trình chuẩn:</strong> (1) Dán danh sách ASIN/URL → (2) Kiểm tra Store nhận sản phẩm &amp; máy nhận việc cào → (3) Điều chỉnh phân loại &amp; quy tắc giá (nếu cần) → (4) Bấm <strong>Bắt đầu cào</strong>. Khi cần lọc ASIN chưa có trên Shopify trước, bấm nút <strong>Lọc ASIN Shopify</strong> ở góc trên.
+            <strong className="font-semibold text-slate-900 dark:text-slate-100">Quy trình chuẩn:</strong> (1) Dán danh sách ASIN/URL → (2) Kiểm tra Store nhận sản phẩm &amp; máy nhận việc cào → (3) Điều chỉnh phân loại &amp; quy tắc giá (nếu cần) → (4) Bấm <strong>Bắt đầu cào</strong>. Khi cần lọc ASIN chưa có trên Shopify trước, bấm nút <strong>Lọc ASIN Shopify</strong> trên thanh công cụ.
           </div>
         ) : null}
-        <nav aria-label="Khu vực crawler" className="flex flex-wrap items-center gap-1.5 border-b border-slate-200 pb-2 dark:border-slate-700">
-          {WORKSPACE_SECTIONS.map((workspaceSection) => (
-            <button
-              key={workspaceSection.id}
-              type="button"
-              aria-label={workspaceSection.label}
-              aria-controls={`crawler-panel-${workspaceSection.id}`}
-              aria-pressed={section === workspaceSection.id}
-              onClick={() => onSectionChange(workspaceSection.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-300 sm:text-sm dark:focus-visible:outline-blue-400 ${section === workspaceSection.id ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"}`}
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5 shrink-0">
-                <path d={workspaceSection.icon} />
-              </svg>
-              {workspaceSection.step ? <span aria-hidden="true" className={section === workspaceSection.id ? "text-blue-100" : "text-slate-400 dark:text-slate-500"}>{workspaceSection.step}</span> : null}
-              <span>{workspaceSection.label}</span>
-            </button>
-          ))}
-        </nav>
       </header>
       {/* Keep panels mounted: navigation must not discard configuration or audit drafts. */}
       <section id="crawler-panel-crawl" aria-label="Cào sản phẩm" hidden={section !== "crawl"} className="space-y-3">{crawl}</section>

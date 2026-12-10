@@ -63,7 +63,7 @@ export function configurePerformanceRuntime(dispatcher: GatewayDispatcher, queue
       catch { if (Date.now() - lastFailureLog > 60000) { lastFailureLog = Date.now(); console.error("[SEO Performance] Background task unavailable; core SEO remains online."); } }
       finally { running = false; }
     })();
-  }, 2000);
+  }, 5000);
   timer.unref();
   runtime = { service, close: async () => { clearInterval(timer); await repository.pool.end(); runtime = undefined; } };
 }

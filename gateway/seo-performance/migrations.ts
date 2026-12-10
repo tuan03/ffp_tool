@@ -229,6 +229,15 @@ const PERFORMANCE_MIGRATIONS: readonly PerformanceMigration[] = [
         WHERE product_id IS NOT NULL AND version_id IS NOT NULL AND reason_code IS NOT NULL AND rules_version IS NOT NULL`,
     ],
   },
+  {
+    version: 4,
+    name: "add partial index for pending performance jobs",
+    statements: [
+      `CREATE INDEX IF NOT EXISTS sp_jobs_pending_idx
+        ON sp_jobs(next_at,id)
+        WHERE status IN ('pending','running')`,
+    ],
+  },
 ];
 
 export const SEO_PERFORMANCE_SCHEMA_VERSION =

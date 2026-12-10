@@ -13,7 +13,7 @@ import { createPipelineHealth, shutdownPipeline, waitForCoordinator } from "./pi
 import { acquireCustomGptSync, finishFailedCustomGptSync } from "./custom-gpt-sync-guard";
 import { resolvePipelineStoreProfile } from "./pipeline-store-profile";
 import { resolvePipelineVendor } from "./pipeline-vendor";
-import { SeoGatewayRequestError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff";
+import { SeoGatewayRequestError, isRetryableSeoGatewayError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff";
 import { findExistingAmazonProducts, verifyAmazonAsinSearchable } from "./pipeline-amazon-duplicates";
 import { findExistingEtsyProducts, verifyEtsyListingSearchable } from "./pipeline-etsy-duplicates";
 import type { GptSeoJob } from "../src/modules/custom-gpt-seo";
@@ -658,7 +658,7 @@ async function processClaim(
         externalSizeOptions = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.sizeOptions;
         externalCustomizerAudit = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.customizerAudit;
       } catch (error) {
-        await failClaim(claim, workerId, error, { retryable: true, phase: "seo", timings });
+        await failClaim(claim, workerId, error, { retryable: isRetryableSeoGatewayError(error), phase: "seo", timings });
         return;
       }
     } else if (!claim.isRecovery && claim.sourceKey.startsWith("amazon:")) {
@@ -851,13 +851,13 @@ async function processClaim(
           if (await settleSeoEnqueueConflict({ error, verifyAndSkip: skipExistingSeoProduct })) return;
         } catch (conflict: unknown) {
           await failClaim(claim, workerId, conflict, {
-            retryable: !(conflict instanceof SeoGatewayRequestError && conflict.code === "SEO_PIPELINE_IDENTITY_CONFLICT"),
+            retryable: isRetryableSeoGatewayError(conflict),
             phase: "seo", timings,
           });
           return;
         }
         await failClaim(claim, workerId, error, {
-          retryable: !(error instanceof SeoGatewayRequestError && error.code === "SEO_PIPELINE_IDENTITY_CONFLICT"),
+          retryable: isRetryableSeoGatewayError(error),
           phase: "seo", timings,
         });
         return;

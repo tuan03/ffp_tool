@@ -6,6 +6,7 @@ import type { ShopifyAsinFilter, ShopifyAsinFilterProgress } from "../../types";
 import { parseAsinFilterInput } from "../asin-filter-input";
 import { markAsinFilterRow, readAsinFilterWorkspace, retainAsinFilterProgress, writeAsinFilterWorkspace } from "../asin-filter-workspace";
 import type { AsinFilterWorkspace } from "../asin-filter-workspace";
+import { CRAWLER_BTN_PRIMARY, CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
 
 interface ShopifyAsinFilterPanelProps {
   readonly storeId: string;
@@ -180,7 +181,7 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
       <div className="min-w-0 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+            <span aria-hidden="true" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
                 <circle cx="12" cy="12" r="3" />
                 <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
@@ -188,13 +189,15 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
             </span>
             <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">Cấu hình Shopify</h2>
           </div>
-          <button type="button" disabled={!inputText && !snapshot && !isChecking} onClick={handleClear} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 transition hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50">Xóa danh sách</button>
+          <button type="button" disabled={!inputText && !snapshot && !isChecking} onClick={handleClear} className={CRAWLER_BTN_SECONDARY}>Xóa danh sách</button>
         </div>
         {hasStorageError ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">Không thể lưu trên trình duyệt. Danh sách chỉ giữ trong phiên này; hãy sao chép hoặc tải TXT trước khi rời trang.</p> : null}
-        <p className="text-xs text-slate-600 dark:text-slate-400">Store: <strong className="break-words font-semibold text-blue-600 dark:text-blue-400">{storeId}</strong></p>
+        <p className="text-xs text-slate-700 dark:text-slate-300">Store: <strong className="break-words font-semibold text-blue-700 dark:text-blue-300">{storeId}</strong></p>
         <div className="flex items-center gap-1.5">
           <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Lọc ASIN trên Shopify</span>
-          <span aria-hidden="true" title="Kiểm tra danh sách ASIN với sản phẩm trên Shopify của store đang chọn" className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300">i</span>
+          <span aria-hidden="true" title="Kiểm tra danh sách ASIN với sản phẩm trên Shopify của store đang chọn" className="inline-flex h-4 w-4 items-center justify-center text-slate-500 dark:text-slate-400">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></svg>
+          </span>
         </div>
         <label className="grid gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">Danh sách ASIN cần lọc
           <textarea aria-label="Danh sách ASIN cần lọc" value={inputText} onChange={(event) => handleInputChange(event.target.value)} rows={3} maxLength={500000} placeholder="Dán ASIN hoặc link Amazon, mỗi dòng một mục" className="w-full min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50/50 dark:bg-slate-900 p-2 font-mono text-sm text-slate-900 dark:text-slate-100 focus-visible:ring-2 focus-visible:ring-blue-600/30 focus:border-blue-300 dark:focus:border-blue-800" />
@@ -206,8 +209,8 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
         </div> : null}
         {hasTooManyAsins ? <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">Danh sách vượt {SHOPIFY_ASIN_FILTER_LIMIT} ASIN. Chia thành các lần kiểm tra nhỏ hơn.</p> : null}
         <div className="flex flex-wrap gap-2">
-          <button type="button" aria-label={isChecking ? "Đang kiểm tra…" : "Kiểm tra Shopify"} disabled={!storeId || parsed.asins.length === 0 || parsed.invalidEntries.length > 0 || hasTooManyAsins || isChecking} onClick={() => void handleCheck()} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-blue-700 disabled:opacity-50">{isChecking ? "Đang kiểm tra…" : "Kiểm tra trên Shopify"}</button>
-          {isChecking ? <button type="button" onClick={handleStopCheck} className="rounded-lg border border-amber-200 dark:border-amber-800 px-4 py-2 text-sm text-amber-700 dark:text-amber-300">Dừng kiểm tra</button> : null}
+          <button type="button" aria-label={isChecking ? "Đang kiểm tra…" : "Kiểm tra Shopify"} disabled={!storeId || parsed.asins.length === 0 || parsed.invalidEntries.length > 0 || hasTooManyAsins || isChecking} onClick={() => void handleCheck()} className={CRAWLER_BTN_PRIMARY}>{isChecking ? "Đang kiểm tra…" : "Kiểm tra trên Shopify"}</button>
+          {isChecking ? <button type="button" onClick={handleStopCheck} className={CRAWLER_BTN_SECONDARY}>Dừng kiểm tra</button> : null}
         </div>
         {filterState.status === "checking" ? <p role="status" className="text-sm text-blue-700 dark:text-blue-300">Đã đọc {filterState.progress.scannedProducts} sản phẩm Shopify · {filterState.progress.pagesRead} trang. Chờ kiểm tra đủ trước khi phân loại ASIN.</p> : null}
         {filterState.status === "unverified" ? <section aria-label="ASIN chưa xác minh" className="space-y-2 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 p-3">
@@ -216,20 +219,20 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
           <textarea aria-label="Danh sách ASIN chưa xác minh" readOnly value={parsed.asins.join("\n")} rows={4} className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 font-mono text-sm" />
         </section> : null}
         {verifiedResult ? <>
-          {activityError ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{activityError}</p> : !isActivityVerified ? <p role="status" className="text-xs text-blue-600">Đang xác minh trạng thái cào/SEO trên server…</p> : null}
+          {activityError ? <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">{activityError}</p> : !isActivityVerified ? <p role="status" className="text-xs text-blue-700 dark:text-blue-300">Đang xác minh trạng thái cào/SEO trên server…</p> : null}
           {activityNotice ? <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300">{activityNotice}</p> : null}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-sm font-bold text-slate-900 dark:text-slate-100">Kết quả kiểm tra</span>
             <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400" title={snapshot ? `Kết quả lưu lúc ${new Date(snapshot.checkedAt).toLocaleString("vi-VN")}; kiểm tra lại để cập nhật.` : undefined}>{snapshot ? `↻ Cập nhật: ${new Date(snapshot.checkedAt).toLocaleTimeString("vi-VN")}` : ""}</span>
           </div>
-          <p role="status" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+          <p role="status" className="flex flex-wrap items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
             <strong className="rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 font-semibold text-emerald-700 dark:text-emerald-300">{availableAsins.length} cần cào</strong>
             <span>· {busyEntries.length} đang cào/đã nhận</span>
             <span>· {verifiedResult.matches.length} đã có</span>
           </p>
           {snapshot?.inputText !== inputText ? (
-            <p className="flex items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/60 px-2.5 py-2 text-xs text-amber-800 dark:text-amber-300">
-              <span aria-hidden="true" className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white">!</span>
+            <p className="flex items-center gap-1.5 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/60 px-2.5 py-2 text-xs text-amber-700 dark:text-amber-300">
+              <span aria-hidden="true" className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-amber-500 text-xs font-bold text-white">!</span>
               <span>Đầu vào đã đổi. Kết quả cũ vẫn giữ; kiểm tra lại để cập nhật.</span>
             </p>
           ) : null}
@@ -245,10 +248,10 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono text-sm font-medium text-slate-900 dark:text-slate-100">{asin}</span>
-                      {isLatest ? <span className="rounded bg-blue-100/80 dark:bg-blue-900/60 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-blue-700 dark:text-blue-300">Gần nhất</span> : null}
+                      {isLatest ? <span className="rounded bg-blue-100/80 dark:bg-blue-900/60 px-1.5 py-0.5 text-xs font-semibold leading-none text-blue-700 dark:text-blue-300">Gần nhất</span> : null}
                     </div>
-                    {hasAction ? <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[11px] leading-tight">
-                      {row?.copied ? <span className=" whitespace-nowrap text-emerald-700 dark:text-emerald-300">✓ Đã copy</span> : null}
+                    {hasAction ? <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-xs leading-tight">
+                      {row?.copied ? <span className="whitespace-nowrap text-emerald-700 dark:text-emerald-300">✓ Đã copy</span> : null}
                       {row?.selected ? <span className="whitespace-nowrap text-emerald-700 dark:text-emerald-300">✓ Đã chọn cào</span> : null}
                       {row?.viewed ? <span className="whitespace-nowrap text-emerald-700 dark:text-emerald-300">✓ Đã xem</span> : null}
                     </div> : null}
@@ -256,17 +259,17 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
                   <div className="flex shrink-0 items-center gap-1.5">
                     <button type="button" aria-label={`Dùng ASIN này ${asin}`} disabled={isSelectionDisabled || !canUseResults}
                       onClick={async () => { if (await onSelectAsin(asin) === false) return; handleMarkRow(asin, "selected"); setCopyMessage(`Đã đưa ${asin} vào ô nhập. Chọn collection rồi bấm Bắt đầu cào.`); }}
-                      className="min-h-7 whitespace-nowrap rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/60 px-2 py-1 text-xs font-medium text-blue-700 dark:text-blue-300 transition hover:bg-blue-100/80 disabled:opacity-50">Dùng ASIN</button>
+                      className={CRAWLER_BTN_SECONDARY}>Dùng ASIN</button>
                     <a aria-label={`View Amazon ${asin}`} href={`https://www.amazon.com/dp/${asin}`} target="_blank" rel="noopener noreferrer"
                       onClick={() => handleMarkRow(asin, "viewed")} onAuxClick={(event) => { if (event.button === 1) handleMarkRow(asin, "viewed"); }}
-                      className="inline-flex min-h-7 items-center whitespace-nowrap rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs font-medium text-blue-600 dark:text-blue-400 transition hover:bg-slate-50 dark:hover:bg-slate-800">View ↗</a>
+                      className={CRAWLER_BTN_SECONDARY}>View ↗</a>
                   </div>
                 </li>;
                 })}
               </ul>
-              {availableAsins.length === 0 ? <p className="text-xs text-slate-600 dark:text-slate-400">Không còn ASIN cần cào trong danh sách này.</p> : <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={!canUseResults} onClick={() => void handleCopy(availableAsins.join("\n"))} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shadow-2xs transition hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50">Sao chép ASIN cần cào</button>
-                <button type="button" disabled={!canUseResults} onClick={handleDownloadMissing} className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 shadow-2xs transition hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50">Tải TXT</button>
+              {availableAsins.length === 0 ? <p className="text-xs text-slate-700 dark:text-slate-300">Không còn ASIN cần cào trong danh sách này.</p> : <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={!canUseResults} onClick={() => void handleCopy(availableAsins.join("\n"))} className={CRAWLER_BTN_SECONDARY}>Sao chép ASIN cần cào</button>
+                <button type="button" disabled={!canUseResults} onClick={handleDownloadMissing} className={CRAWLER_BTN_SECONDARY}>Tải TXT</button>
               </div>}
               {copyMessage ? <p role="status" className="text-xs text-slate-700 dark:text-slate-300">{copyMessage}</p> : null}
             </section>
@@ -274,17 +277,17 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
               <summary className="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-300">Đang cào / Đã nhận ({busyEntries.length})</summary>
               <ul aria-label="ASIN đang được xử lý" className="mt-2 max-h-60 space-y-2 overflow-y-auto text-xs">
                 {busyEntries.map((entry) => <li key={entry.asin} className="flex items-center justify-between gap-2">
-                  <div><span className="font-mono">{entry.asin}</span><p className={entry.status === "attention" ? "text-amber-600" : "text-blue-600 dark:text-blue-300"}>
+                  <div><span className="font-mono">{entry.asin}</span><p className={entry.status === "attention" ? "text-amber-700 dark:text-amber-300" : "text-blue-700 dark:text-blue-300"}>
                     {entry.status === "crawling" ? `Đang cào${entry.relatedAsin && entry.relatedAsin !== entry.asin ? ` cùng ${entry.relatedAsin}` : ""}` : entry.status === "attention" ? "Cần xử lý lỗi ở phiên cào/Review" : "Đã nhận · đang xử lý SEO/Review"}
                   </p></div>
-                  <a href={`https://www.amazon.com/dp/${entry.asin}`} target="_blank" rel="noopener noreferrer" className="text-blue-600">View ↗</a>
+                  <a href={`https://www.amazon.com/dp/${entry.asin}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 dark:text-blue-300">View ↗</a>
                 </li>)}
               </ul>
             </details> : null}
             <details className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/60 px-3 py-2">
-              <summary className="cursor-pointer text-xs font-medium text-slate-600 dark:text-slate-400">Đã có trên Shopify ({verifiedResult.matches.length})</summary>
+              <summary className="cursor-pointer text-xs font-medium text-slate-700 dark:text-slate-300">Đã có trên Shopify ({verifiedResult.matches.length})</summary>
               <section aria-label="ASIN đã có trên Shopify" className="mt-2 min-w-0 space-y-2">
-              {verifiedResult.matches.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">Không có ASIN nào trùng chính xác.</p> : <ul className="max-h-80 space-y-3 overflow-auto">
+              {verifiedResult.matches.length === 0 ? <p className="text-sm text-slate-700 dark:text-slate-300">Không có ASIN nào trùng chính xác.</p> : <ul className="max-h-80 space-y-3 overflow-auto">
                 {verifiedResult.matches.map((match) => <li key={match.asin} className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-sm">
                   <p className="font-mono text-blue-700 dark:text-blue-300">{match.asin} <span className="text-xs text-slate-500 dark:text-slate-400">· {match.status}</span></p>
                   <p className="mt-1 break-words text-slate-700 dark:text-slate-300 [overflow-wrap:anywhere]">{match.title}</p>

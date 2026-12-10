@@ -4,6 +4,12 @@ import type { ReactNode } from "react";
 
 import { changeCliQueue, describeCliReason, getCliAssignments, readCliQueue, startCliQueue } from "../../cli-queue";
 import type { CliAssignment, CliQueueSnapshot } from "../../cli-queue";
+import {
+  QUEUE_FIELD_CLASS_NAME,
+  QUEUE_GHOST_BUTTON_CLASS_NAME,
+  QUEUE_PRIMARY_BUTTON_CLASS_NAME,
+  QUEUE_SECONDARY_BUTTON_CLASS_NAME,
+} from "../queue-styles";
 
 export interface CliTarget {
   id: string;
@@ -52,8 +58,10 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
   }, [store]);
   useEffect(() => {
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const isHidden = (): boolean => typeof document !== "undefined" && document.hidden;
     async function read(): Promise<void> {
+      if (controller.signal.aborted || isHidden()) return;
       try {
         const next = await readCliQueue(store, mode, search, controller.signal);
         if (controller.signal.aborted) return;
@@ -68,11 +76,30 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
       } catch (cause) {
         if (!controller.signal.aborted) setLoadError(cause instanceof Error ? cause.message : "Chưa tải được tiến trình.");
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void read(), 6000);
+        if (!controller.signal.aborted && !isHidden()) timer = setTimeout(() => void read(), 6000);
       }
     }
-    timer = setTimeout(() => void read(), search ? 180 : 0);
-    return () => { controller.abort(); clearTimeout(timer); };
+    const handleVisibilityChange = (): void => {
+      if (controller.signal.aborted) return;
+      if (isHidden()) {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = undefined;
+      } else {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => void read(), 0);
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
+    if (!isHidden()) timer = setTimeout(() => void read(), search ? 180 : 0);
+    return () => {
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
+    };
   }, [store, revision, refreshToken, mode, search, filterKey, onAssignments]);
   const machine = data?.machines.find(m => m.id === saved[0]) ?? data?.machines[0];
   const lanes = machine?.lanes ?? [];
@@ -131,9 +158,9 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
   }
   const activeBatches = visible.filter(b => !["done", "stopped"].includes(b.status));
   const finishedBatches = visible.filter(b => ["done", "stopped"].includes(b.status));
-  const compactField = "h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 transition focus:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-600/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
-  const compactSecondary = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800";
-  const compactPrimary = "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50";
+  const compactField = QUEUE_FIELD_CLASS_NAME;
+  const compactSecondary = QUEUE_SECONDARY_BUTTON_CLASS_NAME;
+  const compactPrimary = QUEUE_PRIMARY_BUTTON_CLASS_NAME;
 
   function renderBatchRow(batch: CliQueueSnapshot["batches"][number]): React.JSX.Element {
     const isRunning = batch.status === "running";
@@ -145,16 +172,16 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
     const machineLabel = batch.agentName || data?.machines.find(m => m.id === batch.agent)?.name || batch.agent;
     const statusLabel = batch.pausing ? "Sẽ dừng" : batch.autoResume ? "Tự tiếp tục" : statuses[batch.status] ?? batch.status;
     const statusClassName = isRunning
-      ? "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200"
+      ? "bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800"
       : isPaused
-        ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200"
-        : "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+        ? "bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800"
+        : "bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700";
 
     return (
-      <div key={batch.id} className="space-y-1.5 rounded-md border border-slate-200/80 bg-white px-3 py-2 text-xs dark:border-slate-700/80 dark:bg-slate-900">
+      <div key={batch.id} className="space-y-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-semibold ${statusClassName}`}>{statusLabel}</span>
+            <span className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${statusClassName}`}>{statusLabel}</span>
             <span className="font-medium text-slate-900 dark:text-slate-100">{machineLabel} · {batch.runner?.toUpperCase()}</span>
             <span className="text-slate-500 dark:text-slate-400">{batch.model}{batch.effort ? ` · ${batch.effort}` : ""}</span>
             <span className="tabular-nums text-slate-700 dark:text-slate-300">
@@ -166,7 +193,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
               <span className="text-slate-500 dark:text-slate-400">· trả {batch.total - batch.outcomes.length} về hàng đợi</span>
             )}
             {batch.current && !["stopped", "done"].includes(batch.status) && (
-              <span className="max-w-52 truncate font-mono text-[11px] text-slate-500 dark:text-slate-400" title={`Job ${batch.current}${batch.productLabel ? ` (${batch.productLabel})` : ""}`}>
+              <span className="max-w-52 truncate font-mono text-xs text-slate-500 dark:text-slate-400" title={`Job ${batch.current}${batch.productLabel ? ` (${batch.productLabel})` : ""}`}>
                 {batch.productLabel || batch.current}
               </span>
             )}
@@ -175,7 +202,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             {["queued", "running", "paused"].includes(batch.status) && (
               <button
                 type="button"
-                className="inline-flex h-7 items-center rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                className={compactSecondary}
                 disabled={busy || batch.pausing}
                 onClick={() => void action("/" + batch.id + (batch.status === "paused" && !batch.autoResume ? "/resume" : "/pause"), {})}
               >
@@ -185,7 +212,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             {batch.status === "paused" && (
               <button
                 type="button"
-                className="inline-flex h-7 items-center rounded border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                className={compactSecondary}
                 disabled={busy}
                 onClick={() => void action("/" + batch.id + "/stop", {})}
               >
@@ -194,20 +221,20 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             )}
           </div>
         </div>
-        {batch.reason && <p role="status" className="text-[11px] text-slate-600 dark:text-slate-400">{describeCliReason(batch.reason)}</p>}
+        {batch.reason && <p role="status" className="text-xs text-slate-700 dark:text-slate-300">{describeCliReason(batch.reason)}</p>}
         {batch.status === "paused" && batch.diagnostic && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+          <p className="text-xs text-amber-700 dark:text-amber-300">
             Chi tiết CLI: {batch.diagnostic}
           </p>
         )}
         {batch.status === "paused" && batch.lastToolError && (
-          <p className="text-[11px] text-amber-700 dark:text-amber-300">
+          <p className="text-xs text-amber-700 dark:text-amber-300">
             Lỗi MCP gần nhất: {batch.lastToolError.tool} · {batch.lastToolError.code}
             {batch.lastToolError.summary ? ` — ${batch.lastToolError.summary}` : ""}
           </p>
         )}
         {batch.outcomes.some(o => o.status !== "delivered") && (
-          <details className="text-[11px] text-slate-600 dark:text-slate-400">
+          <details className="text-xs text-slate-700 dark:text-slate-300">
             <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300">Chi tiết sản phẩm lỗi hoặc bỏ qua ({failed + skipped})</summary>
             <div className="mt-1 space-y-0.5 pl-3">
               {batch.outcomes.filter(o => o.status !== "delivered").map(o => (
@@ -235,7 +262,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             </select>
           )}
           {machine && profile?.model && (
-            <span className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+            <span className="inline-flex h-9 items-center rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
               {lanes.length <= 1 ? `${profile.runner.toUpperCase()} · ` : ""}{profile.model}{profile.effort ? ` · ${profile.effort}` : ""}
             </span>
           )}
@@ -271,7 +298,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             </span>
           )}
           {selectionCount > 0 && (
-            <button type="button" onClick={onClearSelection} className="font-medium text-blue-700 underline dark:text-blue-300">Bỏ chọn</button>
+            <button type="button" onClick={onClearSelection} className={QUEUE_GHOST_BUTTON_CLASS_NAME}>Bỏ chọn</button>
           )}
         </div>
       </div>

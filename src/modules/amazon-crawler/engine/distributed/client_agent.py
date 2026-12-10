@@ -1260,14 +1260,14 @@ class DistributedCrawlerAgent:
                         "appliedExecutionState": self._remote_execution_state})
             elif message_type == "seo_cli_assignment":
                 runner = payload.get("runner")
-                if self._can_run_cli(runner) and (self._agent_runtime_config.maxConcurrentInputs >= 2
+                if self._can_run_cli(runner, kind="seo") and (self._agent_runtime_config.maxConcurrentInputs >= 2
                         or runner == self._cli_report.get("seoDefault")):
                     self._seo_tasks[runner] = asyncio.create_task(self._run_seo_cli(payload))
                 else:
                     await self.outbound_queue.put({"type": "seo_cli_result", "id": payload["id"],
                                                    "ticket": payload["ticket"], "reason": "AGENT_BUSY"})
             elif message_type == "discovery_assignment":
-                if self._can_run_cli(payload.get("runner")) and not self._discovery_task:
+                if self._can_run_cli(payload.get("runner"), kind="discovery") and not self._discovery_task:
                     self._discovery_lease = payload["lease"]
                     self._discovery_runner = payload["runner"]
                     self._discovery_task = asyncio.create_task(self._discover(payload))
@@ -1620,7 +1620,7 @@ class DistributedCrawlerAgent:
                 "type": "heartbeat",
                 "discoveryRelevance": True,
                 "seoCliVersion": 1,
-                "machineCli": {**self._cli_report, "maxSeoRunners": 2},
+                "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True},
                 "cliOccupied": bool(self._cli_task_count()),
                 "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,
@@ -1710,9 +1710,12 @@ class DistributedCrawlerAgent:
     def _cli_task_count(self):
         return len(self._seo_tasks) + int(self._discovery_task is not None)
 
-    def _can_run_cli(self, runner):
-        return (runner in RUNNERS and self._available_slots() > 0 and not self._global_admission_stopped
-                and runner not in self._seo_tasks and runner != self._discovery_runner)
+    def _can_run_cli(self, runner, kind="seo"):
+        if runner not in RUNNERS or self._available_slots() <= 0 or self._global_admission_stopped:
+            return False
+        if kind == "discovery":
+            return self._discovery_task is None
+        return runner not in self._seo_tasks
 
     async def _execution_loop(self) -> None:
         backlog: deque[dict[str, Any]] = deque()

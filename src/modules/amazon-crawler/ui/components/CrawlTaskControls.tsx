@@ -1,4 +1,5 @@
 import type { CrawlTaskControl } from "../../types";
+import { CRAWLER_BTN_DANGER } from "../crawler-ui-tokens";
 
 const STATE_LABELS: Record<CrawlTaskControl["state"], string> = {
   running: "Đang cào",
@@ -23,7 +24,7 @@ export function CrawlTaskControls({ tasks, isDisabled, pendingTaskId, sourceLabe
       <span role="status">{STATE_LABELS[task.state]}</span>
       {task.state === "running" && <button type="button"
         aria-label={`Dừng cào ${sourceLabel} ${task.asin}`}
-        className="min-h-8 rounded-md border border-rose-300 px-2.5 font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300 dark:hover:bg-rose-950"
+        className={CRAWLER_BTN_DANGER}
         disabled={isDisabled || pendingTaskId !== null} onClick={() => onStop(task)}>
         {pendingTaskId === task.taskId ? "Đang gửi…" : `Dừng cào ${sourceLabel} này`}
       </button>}

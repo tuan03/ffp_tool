@@ -31,7 +31,7 @@ from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 
 from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
-MIGRATION_VERSION = 20
+MIGRATION_VERSION = 21
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -354,3 +354,13 @@ def _migrate_coordinator_connection(engine, connection) -> None:
                     connection.execute(SeoCliReservation.__table__.insert().values(
                         store=row["store"], job_id=job, batch_id=row["id"]))
         connection.execute(MIGRATIONS.insert().values(version=20))
+        versions.add(20)
+    if 21 not in versions:
+        connection.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_crawler_operator_audit_created_at "
+                "ON crawler_operator_audit (created_at)"
+            )
+        )
+        connection.execute(MIGRATIONS.insert().values(version=21))
+        versions.add(21)

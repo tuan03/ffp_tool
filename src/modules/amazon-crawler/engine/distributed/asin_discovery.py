@@ -80,8 +80,8 @@ class Discovery:
                 and self.supports(run.agent, run.state["runner"], run.state["model"], run.state.get("effort")))
 
     def choose_machine(self, db, *, agent, runner=None):
-        # A selected machine owns its CLI configuration. A runner-only client still requests automatic routing.
-        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=None if agent else runner)
+        # A selected machine uses its local CLI configuration; an optional runner selects a specific CLI lane.
+        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=runner)
         if agent:
             if not self.supports(chosen, execution["runner"], execution["model"], execution["effort"]):
                 raise HTTPException(409, "Máy đã chọn chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN.")

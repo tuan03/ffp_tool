@@ -1,6 +1,7 @@
 import type { GptSeoJob } from "../../types";
 import type { CliAssignment } from "../../cli-queue";
 import { canDeleteQueueJob, canProcessCliJob, canRetryJob, getJobIdentityLabel, getJobIssueSummary, getJobSourceTitle } from "../seo-queue-view-model";
+import { QUEUE_SECONDARY_BUTTON_CLASS_NAME } from "../queue-styles";
 import { QueueProductImage } from "./QueueProductImage";
 import { QueueStatusBadge } from "./QueueStatusBadge";
 
@@ -89,18 +90,20 @@ export function QueueJobsTable({
               </button>
 
               <div className="pointer-events-none absolute inset-x-1.5 top-1.5 flex items-start justify-between gap-1">
-                <div className="pointer-events-auto flex items-center gap-1">
+                <div className="pointer-events-auto flex items-center gap-1.5">
                   {onToggleSelection && (
-                    <input
-                      type="checkbox"
-                      aria-label={`Chọn dòng ${offset + index + 1}: ${title}`}
-                      checked={isSelected}
-                      disabled={isBusy || !isSelectable}
-                      onChange={() => onToggleSelection(job.id)}
-                      className="h-4 w-4 cursor-pointer rounded border-slate-300 bg-white/95 text-blue-600 shadow-xs focus:ring-blue-500 disabled:cursor-not-allowed disabled:opacity-40"
-                    />
+                    <span className="inline-flex h-6 w-6 items-center justify-center rounded bg-white/95 shadow-xs dark:bg-slate-900/90">
+                      <input
+                        type="checkbox"
+                        aria-label={`Chọn dòng ${offset + index + 1}: ${title}`}
+                        checked={isSelected}
+                        disabled={isBusy || !isSelectable}
+                        onChange={() => onToggleSelection(job.id)}
+                        className="m-0 h-4 w-4 cursor-pointer rounded border-slate-300 accent-blue-600 disabled:cursor-not-allowed disabled:opacity-40"
+                      />
+                    </span>
                   )}
-                  <span className="rounded bg-slate-900/65 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-white backdrop-blur-[2px]">
+                  <span className="rounded bg-slate-900/75 px-1.5 py-0.5 text-xs font-medium leading-none tabular-nums text-white backdrop-blur-[2px]">
                     #{offset + index + 1}
                   </span>
                 </div>
@@ -113,7 +116,7 @@ export function QueueJobsTable({
                     disabled={isBusy || isRetrying || isDeleting}
                     aria-busy={isDeleting || undefined}
                     onClick={() => onDeleteJob(job)}
-                    className="pointer-events-auto inline-flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-xs font-semibold text-slate-500 shadow-xs transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:bg-slate-800/95 dark:text-slate-300 dark:hover:border-rose-700 dark:hover:bg-rose-950 dark:hover:text-rose-300"
+                    className="pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white/95 text-sm font-medium text-slate-700 shadow-xs transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-600 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:border-rose-700 dark:hover:bg-rose-950 dark:hover:text-rose-300"
                   >
                     {isDeleting ? "…" : "×"}
                   </button>
@@ -123,7 +126,7 @@ export function QueueJobsTable({
               {(assignment || shouldShowStatus) && (
                 <div className="pointer-events-none absolute inset-x-1.5 bottom-1.5 flex flex-wrap gap-1">
                   {assignment ? (
-                    <span className="max-w-full truncate rounded bg-blue-600/90 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-xs">
+                    <span className="max-w-full truncate rounded bg-blue-600/90 px-2 py-0.5 text-xs font-medium text-white shadow-xs">
                       {assignment.phase === "running" ? `Đang xử lý · ${assignment.owner}` : `Đã giao · ${assignment.owner}`}
                     </span>
                   ) : (
@@ -133,23 +136,23 @@ export function QueueJobsTable({
               )}
             </div>
 
-            <div className="flex flex-1 flex-col justify-between gap-1.5 border-t border-slate-100 p-2 dark:border-slate-800">
+            <div className="flex flex-1 flex-col justify-between gap-2 border-t border-slate-100 p-2.5 dark:border-slate-800">
               <div className="min-w-0">
-                <p className="truncate text-[11px] font-medium text-slate-800 dark:text-slate-200" title={`${identity} — ${title}`}>
+                <p className="truncate text-xs font-medium text-slate-900 dark:text-slate-100" title={`${identity} — ${title}`}>
                   {identity}
                 </p>
                 {issue && (
-                  <p className="mt-0.5 truncate text-[11px] text-amber-700 dark:text-amber-300" title={issue}>
+                  <p className="mt-0.5 truncate text-xs text-amber-700 dark:text-amber-300" title={issue}>
                     {issue}
                   </p>
                 )}
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => onOpenJob(job.id)}
-                  className="flex-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-1 text-center text-[11px] font-medium text-slate-700 transition hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:border-blue-700 dark:hover:bg-blue-950/60 dark:hover:text-blue-300"
+                  className={`flex-1 ${QUEUE_SECONDARY_BUTTON_CLASS_NAME}`}
                 >
                   Xem
                 </button>
@@ -159,7 +162,7 @@ export function QueueJobsTable({
                     title={cliBlockedReason || "Xử lý bằng CLI"}
                     disabled={isBusy || Boolean(cliBlockedReason) || isRetrying || isDeleting}
                     onClick={() => onProcessJob(job)}
-                    className="flex-1 rounded bg-blue-600 px-1.5 py-1 text-center text-[11px] font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 dark:disabled:bg-slate-800 dark:disabled:text-slate-500"
+                    className={`flex-1 ${QUEUE_SECONDARY_BUTTON_CLASS_NAME}`}
                   >
                     Xử lý
                   </button>
@@ -170,7 +173,7 @@ export function QueueJobsTable({
                     disabled={isBusy || isRetrying || isDeleting}
                     aria-busy={isRetrying || undefined}
                     onClick={() => onRetryJob(job)}
-                    className="flex-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-1 text-center text-[11px] font-medium text-amber-800 transition hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                    className={`flex-1 ${QUEUE_SECONDARY_BUTTON_CLASS_NAME}`}
                   >
                     {isRetrying ? "…" : "Thử lại"}
                   </button>

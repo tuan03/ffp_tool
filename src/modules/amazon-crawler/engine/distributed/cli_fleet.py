@@ -60,13 +60,25 @@ class CliFleet:
             runners[runner] = entry
         self.machines[agent] = {"name": name, "runners": runners, "seoDefault": report.get("seoDefault") if report.get("seoDefault") in RUNNERS else None,
                                 "dual": report.get("maxSeoRunners") == 2,
+                                "parallelDiscovery": bool(report.get("parallelDiscovery")),
                                 "slots": slots if accepting else 0, "expires": time.monotonic() + ttl}
+
+    @staticmethod
+    def _ordered_runners(machine):
+        default = machine.get("seoDefault")
+        candidates = [default, *RUNNERS] if default in RUNNERS else list(RUNNERS)
+        ordered = []
+        for runner in candidates:
+            if runner in machine["runners"] and runner not in ordered:
+                ordered.append(runner)
+        return ordered
 
     @staticmethod
     def capacity_reason(db, key, machine, record, kind, runner, exclude=None):
         if record is None:
             return "Máy chưa sẵn sàng."
         dual = machine["dual"] and record.max_concurrent_inputs >= 2
+        parallel_discovery = bool(machine.get("parallelDiscovery")) and record.max_concurrent_inputs >= 2
         if kind == "seo" and not dual and runner != machine["seoDefault"]:
             return "Máy chỉ nhận lô SEO bằng CLI mặc định."
         searches = db.scalars(select(DiscoveryRun.state["runner"].as_string()).where(DiscoveryRun.agent == key,
@@ -74,10 +86,17 @@ class CliFleet:
         batches = db.execute(select(SeoCliBatch.id, SeoCliBatch.status, SeoCliBatch.state["runner"].as_string()).where(
             SeoCliBatch.agent == key, SeoCliBatch.active_agent.is_not(None))).all()
         others = [(status, state) for bid, status, state in batches if bid != exclude]
-        if any(not dual or kind == "discovery" or other == runner for other in searches):
-            return "CLI đang xử lý tác vụ tìm ASIN."
-        if any(other == runner or not dual and (not exclude or status != "paused") for status, other in others):
-            return "CLI đang có lô SEO."
+        if kind == "discovery":
+            if searches:
+                return "Máy đang xử lý tác vụ tìm ASIN."
+            running_seo = [(status, other) for status, other in others if status != "paused"]
+            if not parallel_discovery and any(other == runner or not dual for _, other in running_seo):
+                return "CLI đang có lô SEO."
+        else:
+            if not parallel_discovery and any(not dual or other == runner for other in searches):
+                return "CLI đang xử lý tác vụ tìm ASIN."
+            if any(other == runner or not dual and (not exclude or status != "paused") for status, other in others):
+                return "CLI đang có lô SEO."
         occupied = len(searches) + sum(status != "paused" for status, _ in others)
         if occupied + db.scalar(select(_crawl_slots(key))) >= record.max_concurrent_inputs:
             return "Máy đã dùng hết số tác vụ đồng thời."
@@ -97,22 +116,36 @@ class CliFleet:
                  .where(ClientRecord.id.in_(online)))}
         choices = []
         for agent, machine in online.items():
-            runner = machine["seoDefault"]
-            spec = machine["runners"].get(runner, {})
-            model, effort = spec.get("model", ""), spec.get("effort")
-            reason = REASONS.get(spec.get("discovery", "CLI_NOT_CONFIGURED"), "")
             record = loads.get(agent)
-            if gate is None or gate.state != "OPEN":
-                reason = "Hệ thống đang tạm ngừng giao việc."
-            elif not reason:
-                if not supports(agent, runner, model, effort):
-                    reason = "Máy chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN."
-                elif not _accepting(machine, record, gate):
-                    reason = "Máy bận hoặc đang tạm ngừng nhận việc."
-                else:
-                    reason = self.capacity_reason(db, agent, machine, record, "discovery", runner)
-            choices.append({"id": agent, "name": machine["name"], "runner": runner, "model": model,
-                            "effort": effort, "reason": reason})
+            lanes = []
+            for runner in self._ordered_runners(machine):
+                spec = machine["runners"].get(runner, {})
+                model, effort = spec.get("model", ""), spec.get("effort")
+                if not model and not spec.get("discovery"):
+                    continue
+                lane_reason = REASONS.get(spec.get("discovery", "CLI_NOT_CONFIGURED"), "")
+                if gate is None or gate.state != "OPEN":
+                    lane_reason = "Hệ thống đang tạm ngừng giao việc."
+                elif not lane_reason:
+                    if not supports(agent, runner, model, effort):
+                        lane_reason = "Máy chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN."
+                    elif not _accepting(machine, record, gate):
+                        lane_reason = "Máy bận hoặc đang tạm ngừng nhận việc."
+                    else:
+                        lane_reason = self.capacity_reason(db, agent, machine, record, "discovery", runner)
+                lanes.append({"runner": runner, "model": model, "effort": effort, "reason": lane_reason})
+            primary = next((lane for lane in lanes if not lane["reason"]), lanes[0] if lanes else None)
+            if primary is None:
+                fallback_runner = machine["seoDefault"]
+                spec = machine["runners"].get(fallback_runner, {})
+                fallback_reason = (
+                    "Hệ thống đang tạm ngừng giao việc."
+                    if gate is None or gate.state != "OPEN"
+                    else REASONS.get(spec.get("discovery", "CLI_NOT_CONFIGURED"), "") or "Chưa cấu hình CLI trên máy."
+                )
+                primary = {"runner": fallback_runner, "model": spec.get("model", ""), "effort": spec.get("effort"), "reason": fallback_reason}
+            choices.append({"id": agent, "name": machine["name"], "runner": primary["runner"], "model": primary["model"],
+                            "effort": primary["effort"], "reason": primary["reason"], "lanes": lanes})
         return sorted(choices, key=lambda choice: (choice["name"].casefold(), choice["id"]))
 
     def choose(self, db, kind, runner=None, agent=None, expected=None, exclude=None):
@@ -127,24 +160,33 @@ class CliFleet:
             raise HTTPException(409, "Hệ thống đang tạm ngừng giao việc.")
         errors = []
         for key, machine in sorted(candidates, key=lambda pair: (-pair[1]["slots"], pair[0])):
-            cli = runner or machine["seoDefault"]
-            spec = machine["runners"].get(cli, {})
-            reason = spec.get(kind, "CLI_NOT_CONFIGURED")
-            label = f"{machine['name']} ({cli or 'CLI'})"
-            if reason:
-                errors.append(f"{label} · {REASONS[reason]}")
-                continue
-            if expected and (spec["model"], spec["effort"]) != (expected["model"], expected.get("effort")):
-                errors.append(f"{label} · Lô cần {expected['model']} {expected.get('effort') or ''}.")
-                continue
+            runner_choices = [runner] if runner else (
+                self._ordered_runners(machine) or [machine["seoDefault"]]
+                if kind == "discovery"
+                else [machine["seoDefault"]]
+            )
             # Serialize all admission paths against the same persisted machine row.
-            record = db.scalar(select(ClientRecord).where(ClientRecord.id == key).with_for_update(skip_locked=True))
-            if not _accepting(machine, record, gate):
-                errors.append(f"{label} · Máy bận hoặc đang tạm ngừng nhận việc.")
-                continue
-            busy = self.capacity_reason(db, key, machine, record, kind, cli, exclude)
-            if busy:
-                errors.append(f"{label} · {busy}")
-                continue
-            return key, {"runner": cli, "model": spec["model"], "effort": spec["effort"], "agentName": machine["name"]}
+            record = None
+            locked_checked = False
+            for cli in runner_choices:
+                spec = machine["runners"].get(cli, {})
+                reason = spec.get(kind, "CLI_NOT_CONFIGURED")
+                label = f"{machine['name']} ({cli or 'CLI'})"
+                if reason:
+                    errors.append(f"{label} · {REASONS[reason]}")
+                    continue
+                if expected and (spec["model"], spec["effort"]) != (expected["model"], expected.get("effort")):
+                    errors.append(f"{label} · Lô cần {expected['model']} {expected.get('effort') or ''}.")
+                    continue
+                if not locked_checked:
+                    record = db.scalar(select(ClientRecord).where(ClientRecord.id == key).with_for_update(skip_locked=True))
+                    locked_checked = True
+                if not _accepting(machine, record, gate):
+                    errors.append(f"{label} · Máy bận hoặc đang tạm ngừng nhận việc.")
+                    break
+                busy = self.capacity_reason(db, key, machine, record, kind, cli, exclude)
+                if busy:
+                    errors.append(f"{label} · {busy}")
+                    continue
+                return key, {"runner": cli, "model": spec["model"], "effort": spec["effort"], "agentName": machine["name"]}
         raise HTTPException(409, " ".join(errors[:5]))

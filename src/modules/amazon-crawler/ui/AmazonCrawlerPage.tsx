@@ -96,6 +96,14 @@ import { runAfterAmazonAsinPreflight } from "./amazon-asin-preflight";
 import { prepareSequentialBatch } from "./sequential-batch-preflight";
 import { AddStoreModal } from "./components/AddStoreModal";
 import { DeleteStoreModal } from "./components/DeleteStoreModal";
+import {
+  CRAWLER_BTN_ACTIVE,
+  CRAWLER_BTN_DANGER,
+  CRAWLER_BTN_GHOST,
+  CRAWLER_BTN_PRIMARY,
+  CRAWLER_BTN_SECONDARY,
+  CRAWLER_FIELD,
+} from "./crawler-ui-tokens";
 
 export interface AmazonCrawlerPageProps {
   etsyClient?: EtsyCrawlerClient;
@@ -1851,7 +1859,7 @@ export function AmazonCrawlerPage({
               </div>
               <button type="button" disabled={!admissionGate || isChangingAdmissionGate || admissionGateReason.trim().length < 3}
                 onClick={() => void handleAdmissionGateChange()}
-                className={`rounded-lg px-3 py-2 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50 ${admissionGate?.state === "STOPPED" ? "border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300" : "border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300"}`}>
+                className={admissionGate?.state === "STOPPED" ? CRAWLER_BTN_PRIMARY : CRAWLER_BTN_DANGER}>
                 {isChangingAdmissionGate ? "Đang lưu…" : admissionGate?.state === "STOPPED" ? "Mở lại nhận task" : "Dừng nhận task mới"}
               </button>
             </div>
@@ -1885,7 +1893,7 @@ export function AmazonCrawlerPage({
             {(["PAUSE", "RESUME", "DRAIN"] as const).map((type) => <button key={type} type="button"
               disabled={isBulkCommandRunning || isClientSnapshotStale || bulkCommandReason.trim().length < 10 || filteredClients.length === 0}
               onClick={() => void handleBulkGroupCommand(type)}
-              className="rounded border border-blue-200 dark:border-blue-800 px-2 py-1 text-xs text-blue-700 dark:text-blue-300 disabled:opacity-50">
+              className={CRAWLER_BTN_SECONDARY}>
               {isBulkCommandRunning ? "Đang gửi…" : type === "PAUSE" ? "Tạm dừng group" : type === "RESUME" ? "Tiếp tục group" : "DRAIN group"}
             </button>)}
           </div>
@@ -1948,7 +1956,7 @@ export function AmazonCrawlerPage({
                         </label>)}
                         <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || !client.isConnected}
                           onClick={() => void handleAgentConfigReload(client)}
-                          className="col-span-2 rounded border border-blue-200 dark:border-blue-800 px-2 py-1 text-blue-700 dark:text-blue-300 disabled:opacity-50">
+                          className={`col-span-2 ${CRAWLER_BTN_SECONDARY}`}>
                           {commandBusyClientId === client.id ? "Đang áp dụng…" : "Lưu và áp dụng cấu hình"}
                         </button>
                         <p className="col-span-2 text-slate-500 dark:text-slate-400">Server kiểm tra ràng buộc heartbeat/offline/lease. Config không chứa proxy secret hoặc đường dẫn local.</p>
@@ -1962,7 +1970,7 @@ export function AmazonCrawlerPage({
                         : client.appliedExecutionState === "RUNNING" ? "đang hoạt động" : "đang tiếp tục nhận việc"}</span>
                     <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || client.desiredExecutionState === "DRAINING"}
                       onClick={() => void handleAgentExecutionCommand(client)}
-                      className="rounded border border-blue-200 dark:border-blue-800 px-2 py-1 text-blue-700 dark:text-blue-300 disabled:cursor-not-allowed disabled:opacity-50">
+                      className={CRAWLER_BTN_SECONDARY}>
                       {commandBusyClientId === client.id ? "Đang gửi…" : client.desiredExecutionState === "PAUSED" || client.desiredExecutionState === "DRAINED" ? "Tiếp tục nhận việc" : "Dừng nhận việc"}
                     </button>
                   </div>
@@ -1996,13 +2004,13 @@ export function AmazonCrawlerPage({
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale
                         || !client.isConnected || (purgeReasons[client.id] ?? "").trim().length < 10}
                         onClick={() => void handleAgentSelfTest(client)}
-                        className="rounded border border-blue-200 dark:border-blue-800 px-2 py-1 text-xs text-blue-700 dark:text-blue-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_SECONDARY}>
                         Chạy self-test
                       </button>
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale
                         || client.desiredExecutionState !== "RUNNING" || (purgeReasons[client.id] ?? "").trim().length < 10}
                         onClick={() => void handleAgentDrain(client)}
-                        className="rounded border border-blue-200 dark:border-blue-800 px-2 py-1 text-xs text-blue-700 dark:text-blue-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_SECONDARY}>
                         DRAIN agent
                       </button>
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale
@@ -2010,7 +2018,7 @@ export function AmazonCrawlerPage({
                         || client.appliedExecutionState !== "DRAINED" || client.activeTasks !== 0
                         || (purgeReasons[client.id] ?? "").trim().length < 10}
                         onClick={() => void handleAgentUpdate(client)}
-                        className="rounded border border-emerald-200 dark:border-emerald-800 px-2 py-1 text-xs text-emerald-700 dark:text-emerald-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_PRIMARY}>
                         Cập nhật đã DRAINED
                       </button>
                       {canRollbackLatestUpdate ?
@@ -2019,32 +2027,32 @@ export function AmazonCrawlerPage({
                           || client.appliedExecutionState !== "DRAINED" || client.activeTasks !== 0
                           || (purgeReasons[client.id] ?? "").trim().length < 10}
                           onClick={() => void handleAgentRollback(client)}
-                          className="rounded border border-rose-200 dark:border-rose-800 px-2 py-1 text-xs text-rose-700 dark:text-rose-300 disabled:opacity-50">
+                          className={CRAWLER_BTN_DANGER}>
                           Rollback bản cập nhật lỗi
                         </button> : null}
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || !client.isConnected || client.appliedExecutionState !== "PAUSED"
                         || (purgeReasons[client.id] ?? "").trim().length < 10}
                         onClick={() => void handleAgentRestart(client, "RESTART_WORKERS")}
-                        className="rounded border border-amber-200 dark:border-amber-800 px-2 py-1 text-xs text-amber-700 dark:text-amber-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_SECONDARY}>
                         Restart workers
                       </button>
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || !client.isConnected || client.appliedExecutionState !== "PAUSED"
                         || (purgeReasons[client.id] ?? "").trim().length < 10}
                         onClick={() => void handleAgentRestart(client, "RESTART_AGENT")}
-                        className="rounded border border-rose-200 dark:border-rose-800 px-2 py-1 text-xs text-rose-700 dark:text-rose-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_DANGER}>
                         Restart agent
                       </button>
                       <span className="text-xs text-slate-500 dark:text-slate-400">Cần online + PAUSED, không task chạy và lý do audit ≥10 ký tự.</span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || client.appliedExecutionState !== "PAUSED"}
                         onClick={() => void handlePendingPurgePreview(client)}
-                        className="rounded border border-amber-200 dark:border-amber-800 px-2 py-1 text-xs text-amber-700 dark:text-amber-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_SECONDARY}>
                         {commandBusyClientId === client.id ? "Đang kiểm tra…" : "Kiểm tra phạm vi"}
                       </button>
                       <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || client.appliedExecutionState !== "PAUSED"}
                         onClick={() => void handlePurgeAllLocalPreview(client)}
-                        className="rounded border border-rose-200 dark:border-rose-800 px-2 py-1 text-xs text-rose-700 dark:text-rose-300 disabled:opacity-50">
+                        className={CRAWLER_BTN_DANGER}>
                         Preview purge-all
                       </button>
                       {purgePreviews[client.id] ? <span className="text-xs text-slate-700 dark:text-slate-300">
@@ -2054,7 +2062,7 @@ export function AmazonCrawlerPage({
                       {purgePreviews[client.id]?.pendingCount && purgePreviews[client.id]?.ineligibleCount === 0 ?
                         <button type="button" disabled={commandBusyClientId !== null || isClientSnapshotStale || (purgeReasons[client.id] ?? "").trim().length < 10}
                           onClick={() => void handlePendingPurge(client)}
-                        className="rounded border border-rose-200 dark:border-rose-800 px-2 py-1 text-xs text-rose-700 dark:text-rose-300 disabled:opacity-50">
+                          className={CRAWLER_BTN_DANGER}>
                           {purgePreviews[client.id].scope === "all-local" ? "Purge all local" : "Purge pending"}
                         </button> : null}
                     </div>
@@ -2102,10 +2110,10 @@ export function AmazonCrawlerPage({
             })}
           </div>
         ) : null}
-        {filteredClients.length > CLIENTS_PER_PAGE ? <div className="mt-3 flex items-center justify-end gap-3 text-xs text-slate-600 dark:text-slate-400">
-          <button type="button" disabled={visibleClientPage === 0} onClick={() => setClientPage(visibleClientPage - 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Agent trước</button>
+        {filteredClients.length > CLIENTS_PER_PAGE ? <div className="mt-3 flex items-center justify-end gap-3 text-xs text-slate-700 dark:text-slate-300">
+          <button type="button" disabled={visibleClientPage === 0} onClick={() => setClientPage(visibleClientPage - 1)} className={CRAWLER_BTN_SECONDARY}>Agent trước</button>
           <span>{visibleClientPage * CLIENTS_PER_PAGE + 1}–{Math.min((visibleClientPage + 1) * CLIENTS_PER_PAGE, filteredClients.length)} / {filteredClients.length}</span>
-          <button type="button" disabled={visibleClientPage + 1 >= clientPageCount} onClick={() => setClientPage(visibleClientPage + 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Agent tiếp</button>
+          <button type="button" disabled={visibleClientPage + 1 >= clientPageCount} onClick={() => setClientPage(visibleClientPage + 1)} className={CRAWLER_BTN_SECONDARY}>Agent tiếp</button>
         </div> : null}
       </section>
   );
@@ -2130,7 +2138,7 @@ export function AmazonCrawlerPage({
                 <option value="current">Store đang chọn</option><option value="all">Tất cả store</option>
               </select>
             </label>
-            {historyTotal > 5 ? <button type="button" onClick={() => { setIsHistoryExpanded((expanded) => !expanded); setJobPage(0); }} className="text-sm text-blue-700 dark:text-blue-300">{isHistoryExpanded ? "Thu gọn" : `Xem tất cả (${historyTotal})`}</button> : null}
+            {historyTotal > 5 ? <button type="button" onClick={() => { setIsHistoryExpanded((expanded) => !expanded); setJobPage(0); }} className={CRAWLER_BTN_SECONDARY}>{isHistoryExpanded ? "Thu gọn" : `Xem tất cả (${historyTotal})`}</button> : null}
           </div>
           {visibleJobs.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">{!hasLoadedJobs ? "Đang tải danh sách phiên cào…" : historyError ? "Chưa tải được lịch sử. Đang thử lại." : "Chưa có phiên cào trong phạm vi đã chọn."}</p> : (
             <div className="grid gap-2">
@@ -2145,8 +2153,8 @@ export function AmazonCrawlerPage({
                 return (
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2" key={job.jobId}>
                     <div className="min-w-0">
-                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className="text-left text-sm font-medium text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300 disabled:opacity-60">{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.progress.total} link{job.settings.targetClientName ? ` · Máy: ${job.settings.targetClientName}` : ""}</button>
-                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"><span className="font-mono" title={job.jobId}>#{job.jobId.slice(0, 8)}</span><button type="button" aria-label={`Sao chép ID phiên ${job.jobId}`} onClick={() => void handleCopyJobId(job.jobId)} className="text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100">Sao chép ID</button></div>
+                      <button type="button" disabled={!loadAmazonCrawlerJob || isRunning || isHydratingJob || isJobSnapshotStale} onClick={() => void handleSelectRecentJob(job.jobId)} className={CRAWLER_BTN_GHOST}>{job.settings.storeId || "Store mặc định"} · {new Date(job.createdAt).toLocaleString("vi-VN", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · {job.progress.total} link{job.settings.targetClientName ? ` · Máy: ${job.settings.targetClientName}` : ""}</button>
+                      <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400"><span className="font-mono" title={job.jobId}>#{job.jobId.slice(0, 8)}</span><button type="button" aria-label={`Sao chép ID phiên ${job.jobId}`} onClick={() => void handleCopyJobId(job.jobId)} className={CRAWLER_BTN_GHOST}>Sao chép ID</button></div>
                       <p className={`text-sm ${presentation.tone === "success" ? "text-emerald-700 dark:text-emerald-300" : presentation.tone === "warning" ? "text-amber-700 dark:text-amber-300" : presentation.tone === "error" ? "text-rose-700 dark:text-rose-300" : presentation.tone === "active" ? "text-blue-700 dark:text-blue-300" : "text-slate-700 dark:text-slate-300"}`}>
                         {presentation.label}
                       </p>
@@ -2162,7 +2170,7 @@ export function AmazonCrawlerPage({
                           <span>{task.asin} · {task.status}</span>
                           {task.status !== "cancelling" ? (
                             <button
-                              className="rounded border border-rose-200 dark:border-rose-800 px-2 py-0.5 text-rose-700 dark:text-rose-300 disabled:opacity-50"
+                              className={CRAWLER_BTN_DANGER}
                               type="button"
                               disabled={isJobSnapshotStale || controlledTaskId !== null || controlledJobId !== null || job.status === "cancelling"}
                               onClick={() => void handleCancelTask(job.jobId, task.taskId, task.asin)}
@@ -2197,7 +2205,7 @@ export function AmazonCrawlerPage({
                       {presentation.canPause || presentation.canCancel ? (
                         <>
                           {presentation.canPause ? <button
-                            className="rounded border border-amber-300 dark:border-amber-800 px-3 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300 disabled:opacity-50"
+                            className={CRAWLER_BTN_SECONDARY}
                             disabled={isJobSnapshotStale || controlledJobId !== null}
                             type="button"
                             onClick={() => void handlePauseResumeJob(job)}
@@ -2207,12 +2215,12 @@ export function AmazonCrawlerPage({
                               : job.executionState === "pausing" ? "Tiếp tục ngay"
                                 : job.executionState === "paused" ? "Tiếp tục" : "Tạm dừng"}
                           </button> : null}
-                          {presentation.canCancel ? <button className="rounded border border-rose-200 dark:border-rose-800 px-3 py-1 text-xs text-rose-700 dark:text-rose-300 disabled:opacity-50" disabled={isJobSnapshotStale || controlledJobId !== null} type="button" onClick={() => handleRequestCancelJob(job)}>{job.status === "cancelling" ? "Buộc dừng ngay" : "Hủy phiên"}</button> : null}
+                          {presentation.canCancel ? <button className={CRAWLER_BTN_DANGER} disabled={isJobSnapshotStale || controlledJobId !== null} type="button" onClick={() => handleRequestCancelJob(job)}>{job.status === "cancelling" ? "Buộc dừng ngay" : "Hủy phiên"}</button> : null}
                         </>
                       ) : null}
                       {presentation.hasReachedSeoQueue ? (
                         <button
-                          className="rounded border border-emerald-300 dark:border-emerald-800 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300"
+                          className={CRAWLER_BTN_PRIMARY}
                           type="button"
                           onClick={() => {
                             const targetStore = (job.settings?.storeId as string | undefined) || activeStoreId;
@@ -2229,8 +2237,8 @@ export function AmazonCrawlerPage({
                       ) : null}
                       {["completed", "partial", "cancelled", "review_pending"].includes(job.status) ? (
                         <>
-                          <button className="rounded border border-slate-300 dark:border-slate-700 px-3 py-1 text-xs text-slate-700 dark:text-slate-300 disabled:opacity-50" disabled={isJobSnapshotStale || controlledJobId !== null || coordinatorActiveJob !== undefined || isCheckingAsins} type="button" onClick={() => void handleRunAgain(job)}>Cào lại</button>
-                          <button className="rounded border border-slate-300 dark:border-slate-700 px-3 py-1 text-xs font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-50" disabled={isJobSnapshotStale || controlledJobId !== null} type="button" onClick={() => void handleDeleteJob(job.jobId)}>Ẩn khỏi Crawler</button>
+                          <button className={CRAWLER_BTN_SECONDARY} disabled={isJobSnapshotStale || controlledJobId !== null || coordinatorActiveJob !== undefined || isCheckingAsins} type="button" onClick={() => void handleRunAgain(job)}>Cào lại</button>
+                          <button className={CRAWLER_BTN_SECONDARY} disabled={isJobSnapshotStale || controlledJobId !== null} type="button" onClick={() => void handleDeleteJob(job.jobId)}>Ẩn khỏi Crawler</button>
                         </>
                       ) : null}
                     </div>
@@ -2239,10 +2247,10 @@ export function AmazonCrawlerPage({
               })}
             </div>
           )}
-          {isHistoryExpanded && historyTotal > JOBS_PER_PAGE ? <div className="flex items-center justify-end gap-3 text-xs text-slate-600 dark:text-slate-400">
-            <button type="button" disabled={visibleJobPage === 0} onClick={() => setJobPage(visibleJobPage - 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Job trước</button>
+          {isHistoryExpanded && historyTotal > JOBS_PER_PAGE ? <div className="flex items-center justify-end gap-3 text-xs text-slate-700 dark:text-slate-300">
+            <button type="button" disabled={visibleJobPage === 0} onClick={() => setJobPage(visibleJobPage - 1)} className={CRAWLER_BTN_SECONDARY}>Job trước</button>
             <span>{visibleJobPage * JOBS_PER_PAGE + 1}–{Math.min((visibleJobPage + 1) * JOBS_PER_PAGE, historyTotal)} / {historyTotal}</span>
-            <button type="button" disabled={visibleJobPage + 1 >= jobPageCount} onClick={() => setJobPage(visibleJobPage + 1)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Job tiếp</button>
+            <button type="button" disabled={visibleJobPage + 1 >= jobPageCount} onClick={() => setJobPage(visibleJobPage + 1)} className={CRAWLER_BTN_SECONDARY}>Job tiếp</button>
           </div> : null}
           {shouldShowStandaloneJobControlMessage(jobControlTone, jobControlMessage) ? (
             <p className={`text-sm ${jobControlTone === "success" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"}`}>
@@ -2401,7 +2409,7 @@ export function AmazonCrawlerPage({
 
                   <div className="flex flex-wrap gap-2 border-b border-slate-300 dark:border-slate-700 pb-3">
                     {(["overview", "source", "final", "customize", "json"] as const).map((tab) => (
-                      <button key={tab} className={`rounded-lg px-3 py-2 text-sm ${activeTab === tab ? "bg-blue-600 text-white" : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300"}`} type="button" onClick={() => setCrawlerActiveTab(tab)}>
+                      <button key={tab} className={activeTab === tab ? CRAWLER_BTN_ACTIVE : CRAWLER_BTN_GHOST} type="button" onClick={() => setCrawlerActiveTab(tab)}>
                         {{ overview: "Thông tin", source: "Source variants", final: "Final variants", customize: "Customize", json: "Product JSON" }[tab]}
                       </button>
                     ))}
@@ -2510,7 +2518,7 @@ export function AmazonCrawlerPage({
     summary: statusJob?.seoQueueHandoff ?? (isCurrentResult || isRunning ? seoHandoffSummary : { totalProducts: 0, handedOver: 0, pending: 0, notHandedOver: 0 }),
     completion: inlineHandoff,
   });
-  const startCrawlButton = <button className="inline-flex min-h-10 shrink-0 items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+  const startCrawlButton = <button className={`shrink-0 ${CRAWLER_BTN_PRIMARY}`}
     aria-describedby="crawler-start-readiness" disabled={isStartDisabled} type="button" onClick={() => void handleStart()}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4"><polygon points="6 3 20 12 6 21 6 3" /></svg>{isCheckingAsins ? `Đang kiểm tra ${sourceIdLabel}...` : `Bắt đầu cào (${urls.length} link)`}</button>;
 
   async function handleImportUrlsFile(file: File | undefined): Promise<void> {
@@ -2557,21 +2565,26 @@ export function AmazonCrawlerPage({
     <>
       <CrawlerWorkspace
         section={workspaceSection}
-        discovery={<div className="space-y-3">
-          <label className="inline-flex items-center gap-3 text-sm font-medium">Store tìm ASIN
-            <select className="rounded-lg border border-slate-300 bg-white px-3 py-2 dark:bg-slate-900" value={activeStoreId} disabled={isRunning || isCheckingAsins} onChange={e => handleStoreChange(e.target.value)}>
-              {availableStores.map(s => <option key={s.storeId}>{s.storeId}</option>)}
-            </select>
-          </label>
-          <DiscoveryPanel key={activeStoreId} store={activeStoreId} client={discoveryClient} />
-        </div>}
+        discovery={<DiscoveryPanel
+          key={activeStoreId}
+          store={activeStoreId}
+          client={discoveryClient}
+          storeControl={
+            <label className="grid gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <span>Store tìm ASIN</span>
+              <select className={CRAWLER_FIELD} value={activeStoreId} disabled={isRunning || isCheckingAsins} onChange={e => handleStoreChange(e.target.value)}>
+                {availableStores.map(s => <option key={s.storeId}>{s.storeId}</option>)}
+              </select>
+            </label>
+          }
+        />}
         onSectionChange={(section) => { setWorkspaceSection(section); setHistoryClientId(null); setIsHydratingJob(false); setIsProductDetailsOpen(false); setIsImageProfileEditorOpen(false); setIsShopifyFilterOpen(false); }}
         summary={<>
-          <span className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${isClientSnapshotStale || connectedClients.length === 0 ? "border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300" : "border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"}`}>
+          <span className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${isClientSnapshotStale || connectedClients.length === 0 ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300" : "border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}>
             <span aria-hidden="true" className={`h-2 w-2 rounded-full ${isClientSnapshotStale || connectedClients.length === 0 ? "bg-amber-500" : "bg-emerald-500"}`} />
             {isLoadingClients ? "Đang kiểm tra agent…" : isClientSnapshotStale ? "Agent chưa xác minh" : `${connectedClients.length} agent`}
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-            <span className={admissionGate?.state === "STOPPED" ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-400"}>
+            <span aria-hidden="true" className="text-slate-500 dark:text-slate-400">·</span>
+            <span className={admissionGate?.state === "STOPPED" ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"}>
               {admissionGate?.state === "STOPPED" ? "Đang dừng" : "Mở nhận việc"}
             </span>
           </span>
@@ -2579,14 +2592,14 @@ export function AmazonCrawlerPage({
             type="button"
             aria-expanded={isShopifyFilterOpen}
             onClick={() => setIsShopifyFilterOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+            className={CRAWLER_BTN_SECONDARY}
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5 text-slate-500">
               <path d="M22 3H2l8 9.46V19l4 2v-8.54L22 3z" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             <span>{isEtsy ? "Kiểm tra Etsy" : "Lọc ASIN Shopify"}</span>
           </button>
-          <button type="button" onClick={() => navigate(`/gpt-seo?storeId=${encodeURIComponent(activeStoreId)}`)} className="inline-flex h-8 items-center gap-1 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-900/50">Mở SEO Queue →</button>
+          <button type="button" onClick={() => navigate(`/gpt-seo?storeId=${encodeURIComponent(activeStoreId)}`)} className={CRAWLER_BTN_SECONDARY}>Mở SEO Queue →</button>
         </>}
         crawl={<>
           {admissionGate?.state === "STOPPED" ? <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Hệ thống đang dừng nhận task mới. Task đang chạy có thể hoàn tất; mở lại tại khu vực Agent.</p> : null}
@@ -2595,12 +2608,12 @@ export function AmazonCrawlerPage({
           {admissionGateError ? <p role="alert" className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">Chưa xác minh được trạng thái nhận việc toàn hệ thống. Mở Agent để kiểm tra kết nối.</p> : null}
           <div className="min-w-0 space-y-3">
           <section className="grid min-w-0 items-stretch gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]" aria-label="Tạo phiên cào">
-            <div className="flex min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-700 dark:bg-slate-900">
-              <div className="space-y-2.5">
+            <div className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-700 dark:bg-slate-900">
+              <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-bold text-slate-900 dark:text-slate-100">{isEtsy ? "1. URL Etsy hoặc listing ID" : "1. Amazon URLs hoặc ASIN"}</span>
-                    <select aria-label="Nguồn cào" className="h-8 rounded-lg border border-slate-300 bg-slate-50 px-2 text-xs font-medium text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    <select aria-label="Nguồn cào" className="h-9 rounded-lg border border-slate-300 bg-slate-50 px-2.5 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                       value={sourcePlatform} disabled={isRunning || isCheckingAsins || coordinatorActiveJob !== undefined}
                       onChange={event => {
                         const next = event.target.value === "etsy" ? "etsy" : "amazon";
@@ -2608,7 +2621,9 @@ export function AmazonCrawlerPage({
                         updateCrawlerSession({ urlText: inputDrafts.current[next] ?? "", settings: { ...settings, sourcePlatform: next } });
                         setAsinPreflightError(null); setAsinPreflightMatches([]); setAsinPreflightFamilies([]);
                       }}><option value="amazon">Amazon</option><option value="etsy">Etsy</option></select>
-                    <span aria-hidden="true" title={isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review; giữ biến thể gốc Etsy." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN trùng."} className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-[10px] font-bold text-slate-600 dark:bg-slate-700 dark:text-slate-300">i</span>
+                    <span aria-hidden="true" title={isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review; giữ biến thể gốc Etsy." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN trùng."} className="inline-flex h-4 w-4 items-center justify-center text-slate-500 dark:text-slate-400">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></svg>
+                    </span>
                   </div>
                   <input
                     ref={crawlerFileInputRef}
@@ -2624,7 +2639,7 @@ export function AmazonCrawlerPage({
                     type="button"
                     disabled={isRunning || isCheckingAsins}
                     onClick={() => crawlerFileInputRef.current?.click()}
-                    className="h-8 rounded-lg border border-blue-200 bg-blue-50/60 px-2.5 text-xs font-semibold text-blue-700 transition hover:bg-blue-100/70 disabled:opacity-50 dark:border-blue-800 dark:bg-blue-950/40 dark:text-blue-300"
+                    className={CRAWLER_BTN_SECONDARY}
                   >
                     Nhập từ file
                   </button>
@@ -2647,11 +2662,11 @@ export function AmazonCrawlerPage({
                 </label>
               </div>
               <div className="space-y-1.5">
-                <div id="crawler-input-summary" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <div id="crawler-input-summary" className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-slate-300">
                   <span>{inputAnalysis.lineCount} dòng · <strong className="font-semibold text-slate-900 dark:text-slate-100">{inputAnalysis.validCount} {sourceIdLabel} hợp lệ</strong> · tối đa 200</span>
-                  {inputAnalysis.duplicateCount > 0 ? <button type="button" disabled={isRunning || isCheckingAsins} className="font-medium text-blue-700 underline underline-offset-4 disabled:opacity-50 dark:text-blue-300" onClick={() => setCrawlerUrlText(inputAnalysis.deduplicatedText)}>Bỏ {inputAnalysis.duplicateCount} trùng</button> : null}
+                  {inputAnalysis.duplicateCount > 0 ? <button type="button" disabled={isRunning || isCheckingAsins} className={CRAWLER_BTN_GHOST} onClick={() => setCrawlerUrlText(inputAnalysis.deduplicatedText)}>Bỏ {inputAnalysis.duplicateCount} trùng</button> : null}
                 </div>
-                {inputAnalysis.invalidEntries.length > 0 ? <details className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                {inputAnalysis.invalidEntries.length > 0 ? <details className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
                   <summary className="cursor-pointer font-medium">{inputAnalysis.invalidEntries.length} dòng cần sửa</summary>
                   <ul className="mt-1.5 max-h-28 space-y-1 overflow-auto break-all">{inputAnalysis.invalidEntries.map((entry) => <li key={entry.line}>Dòng {entry.line}: {entry.value}</li>)}</ul>
                 </details> : null}
@@ -2659,34 +2674,35 @@ export function AmazonCrawlerPage({
                 {storeActiveJob ? (
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <span className="text-xs font-medium text-slate-700 dark:text-slate-300">{resolveCrawlerJobPresentation(storeActiveJob).label}</span>
-                    {resolveCrawlerJobPresentation(storeActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(storeActiveJob)} className="rounded-lg border border-amber-200 px-2.5 py-1 text-xs font-medium text-amber-700 disabled:opacity-50 dark:border-amber-800 dark:text-amber-300">{controlledJobId === storeActiveJob.jobId ? "Đang cập nhật…" : storeActiveJob.executionState === "paused" || storeActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
-                    {resolveCrawlerJobPresentation(storeActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(storeActiveJob)} className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 disabled:opacity-50 dark:border-rose-800 dark:text-rose-300">{storeActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
+                    {resolveCrawlerJobPresentation(storeActiveJob).canPause ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => void handlePauseResumeJob(storeActiveJob)} className={CRAWLER_BTN_SECONDARY}>{controlledJobId === storeActiveJob.jobId ? "Đang cập nhật…" : storeActiveJob.executionState === "paused" || storeActiveJob.executionState === "pausing" ? "Tiếp tục phiên cào" : "Tạm dừng phiên cào"}</button> : null}
+                    {resolveCrawlerJobPresentation(storeActiveJob).canCancel ? <button type="button" disabled={isJobSnapshotStale || controlledJobId !== null} onClick={() => handleRequestCancelJob(storeActiveJob)} className={CRAWLER_BTN_DANGER}>{storeActiveJob.status === "cancelling" ? "Buộc dừng phiên cào" : "Hủy phiên cào"}</button> : null}
                   </div>
-                ) : isRunning && !amazonCrawlerJobs ? <button type="button" onClick={() => { if (window.confirm("Dừng phiên cào hiện tại?")) void handleStop(); }} className="rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 dark:border-rose-800 dark:text-rose-300">Dừng phiên cào</button> : null}
+                ) : isRunning && !amazonCrawlerJobs ? <button type="button" onClick={() => { if (window.confirm("Dừng phiên cào hiện tại?")) void handleStop(); }} className={CRAWLER_BTN_DANGER}>Dừng phiên cào</button> : null}
               </div>
             </div>
             <div className="min-w-0">
 
-          <div role="group" aria-label="Store và Vendor" className="flex h-full min-w-0 flex-col justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs md:grid-cols-2 dark:border-slate-700 dark:bg-slate-900">
-          <div className="min-w-0 space-y-2.5">
+          <div role="group" aria-label="Store và Vendor" className="flex h-full min-w-0 flex-col justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs md:grid-cols-2 dark:border-slate-700 dark:bg-slate-900">
+          <div className="min-w-0 space-y-4">
+          <div className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-sm font-bold text-slate-900 dark:text-slate-100">2. Store nhận sản phẩm</span>
-            <div className="flex flex-wrap items-center gap-2 text-xs font-medium">
-              <button type="button" aria-label="Sửa store" disabled={isRunning} onClick={() => setIsEditStoreOpen(true)} className="text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400">Sửa</button>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-              <button type="button" aria-label="Thêm store" disabled={isRunning} onClick={() => setIsAddStoreOpen(true)} className="text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400">Thêm</button>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-              <button type="button" aria-label="Xóa store" disabled={isRunning} onClick={() => setIsDeleteStoreOpen(true)} className="text-rose-600 hover:underline disabled:opacity-50 dark:text-rose-400">Xóa</button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" aria-label="Sửa store" disabled={isRunning} onClick={() => setIsEditStoreOpen(true)} className={CRAWLER_BTN_SECONDARY}>Sửa</button>
+              <button type="button" aria-label="Thêm store" disabled={isRunning} onClick={() => setIsAddStoreOpen(true)} className={CRAWLER_BTN_SECONDARY}>Thêm</button>
+              <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-slate-200 dark:bg-slate-700" />
+              <button type="button" aria-label="Xóa store" disabled={isRunning} onClick={() => setIsDeleteStoreOpen(true)} className={CRAWLER_BTN_DANGER}>Xóa</button>
             </div>
           </div>
           <div className="relative">
-            <span aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded bg-emerald-100 text-[11px] font-bold text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">S</span>
+            <span aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded bg-emerald-100 text-xs font-bold text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300">S</span>
             <select aria-label="Store nhận sản phẩm" value={settings.storeId || "capozen"} disabled={isRunning || isCheckingAsins} onChange={(event) => handleStoreChange(event.target.value)} className="h-9 min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/60 pl-9 pr-8 text-xs font-medium text-slate-900 disabled:opacity-50 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
               {availableStores.map((store) => <option key={store.storeId} value={store.storeId}>{store.storeId} ({store.shopDomain})</option>)}
             </select>
           </div>
+          </div>
           {amazonCrawlerJobs !== undefined ? (
-            <label className="grid gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+            <label className="grid gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <span>Máy nhận việc cào</span>
               <select
                 aria-label="Máy nhận việc cào"
@@ -2703,7 +2719,7 @@ export function AmazonCrawlerPage({
                     },
                   });
                 }}
-                className="h-9 min-w-0 w-full rounded-lg border border-slate-300 bg-slate-50/60 px-2.5 text-xs font-medium text-slate-900 disabled:opacity-50 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                className={CRAWLER_FIELD}
               >
                 <option value="">Tự động phân bổ ({eligibleCrawlClients.length} máy sẵn sàng)</option>
                 {selectedTargetClientId && !selectedTargetClient ? (
@@ -2733,7 +2749,7 @@ export function AmazonCrawlerPage({
           </div>
               {imageProfileMessage ? <p role="status" className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">{imageProfileMessage}</p> : null}
             </div>
-              <section aria-label="Collection, loại sản phẩm & định giá" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs lg:col-span-2 dark:border-slate-700 dark:bg-slate-900 [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
+              <section aria-label="Collection, loại sản phẩm & định giá" className="min-w-0 space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs lg:col-span-2 dark:border-slate-700 dark:bg-slate-900 [&_input]:min-w-0 [&_select]:min-w-0 [&_select]:max-w-full">
                 {(() => {
                   const sampleBase = 20.0;
                   const addition = settings.priceAddition ?? 0;
@@ -2744,20 +2760,20 @@ export function AmazonCrawlerPage({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <h2 className="text-sm font-bold tracking-tight text-slate-900 dark:text-slate-100">3. Phân loại &amp; định giá</h2>
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        <span className="rounded-md bg-slate-100 px-2.5 py-1 text-xs text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                           Ví dụ: <strong className="font-semibold text-slate-900 dark:text-slate-100">${selling.toFixed(2)}</strong>
-                          <span className="text-slate-500"> (gốc $20)</span>
+                          <span className="text-slate-500 dark:text-slate-400"> (gốc $20)</span>
                           {compareAt !== undefined ? <> · <span className="line-through">${compareAt.toFixed(2)}</span> (-{discount}%)</> : " · không gạch ngang"}
                         </span>
                       </div>
                       <button
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                        className={CRAWLER_BTN_SECONDARY}
                         disabled={isRunning}
                         title="Đặt lại cấu hình về mặc định"
                         type="button"
                         onClick={resetCrawlerSettings}
                       >
-                        <svg className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
+                        <svg aria-hidden="true" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
                           <path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
                         <span>Reset</span>
@@ -2766,26 +2782,26 @@ export function AmazonCrawlerPage({
                   );
                 })()}
 
-                <div className={`grid min-w-0 items-start gap-3 ${usesJeminisePreset || usesChillgenPreset ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
-                  <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                <div className={`grid min-w-0 items-end gap-3 ${usesJeminisePreset || usesChillgenPreset ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
+                  <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                     <span>Collection</span>
                     <select aria-label="Chế độ phân loại" value={settings.classificationMode ?? "automatic"}
                       onChange={event => updateSetting("classificationMode", event.target.value === "manual" ? "manual" : "automatic")}
-                      className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                      className={CRAWLER_FIELD}>
                       <option value="automatic">Tự động khi chạy SEO</option>
                       <option value="manual">Chọn thủ công</option>
                     </select>
                   </label>
 
                   {usesJeminisePreset && (
-                    <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                    <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                       <span>Loại sản phẩm cho lô</span>
                       <select aria-label="Loại sản phẩm cho lô" value={jeminiseProductType} disabled={isRunning || isCheckingAsins}
                         onChange={(event) => {
                           const value = event.target.value;
                           updateCrawlerSession({ jeminiseProductType: value === "Bedding" || value === "Blanket" ? value : "" });
                         }}
-                        className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                        className={CRAWLER_FIELD}>
                         <option value="">Tự nhận diện theo từng SP</option>
                         <option value="Bedding">Bedding · 47 biến thể</option>
                         <option value="Blanket">Blanket · 8 biến thể</option>
@@ -2794,7 +2810,7 @@ export function AmazonCrawlerPage({
                   )}
 
                   {usesChillgenPreset && (
-                    <label className="grid min-w-0 gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                    <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                       <span>Loại thảm cho lô (Chillgen)</span>
                       <select aria-label="Loại thảm cho lô (Chillgen)" value={chillgenProductType} disabled={isRunning || isCheckingAsins}
                         onChange={(event) => {
@@ -2813,7 +2829,7 @@ export function AmazonCrawlerPage({
                               : "",
                           });
                         }}
-                        className="h-9 rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 text-xs font-medium text-slate-900 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                        className={CRAWLER_FIELD}>
                         <option value="">Tự nhận diện theo từng sản phẩm</option>
                         <option value="Rectangular Area Rug">DES-01 · Thảm chữ nhật ($31.90–$136.90)</option>
                         <option value="Round Area Rug">DES-02 · Thảm tròn ($30.90–$124.90)</option>
@@ -2825,53 +2841,57 @@ export function AmazonCrawlerPage({
                     </label>
                   )}
 
-                  <div className="min-w-0 space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">Giá cộng thêm ($)</label>
-                    <div className="relative">
-                      <span className="pointer-events-none absolute left-2.5 top-2 text-xs text-slate-500 font-mono dark:text-slate-400">$</span>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        placeholder="0.00"
-                        className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-6 pr-2.5 font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                        value={settings.priceAddition ?? 0}
-                        aria-label="Giá cộng thêm ($)"
+                  <div className="grid min-w-0 gap-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Giá cộng thêm ($)</label>
+                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_6.5rem] gap-2.5">
+                      <select
+                        aria-label="Mức cộng giá nhanh"
+                        className={CRAWLER_FIELD}
+                        value={
+                          [0, 5.99, 6.95, 9.99, 14.99].includes(settings.priceAddition ?? 0)
+                            ? settings.priceAddition ?? 0
+                            : "custom"
+                        }
                         onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value) || 0);
-                          updateSetting("priceAddition", val);
+                          if (e.target.value !== "custom") {
+                            updateSetting("priceAddition", Number(e.target.value));
+                          }
                         }}
-                      />
-                    </div>
-                    <div className="flex flex-wrap gap-1">
-                      {[
-                        { label: "+$0", value: 0 },
-                        { label: "+$5.99", value: 5.99 },
-                        { label: "+$6.95", value: 6.95 },
-                        { label: "+$9.99", value: 9.99 },
-                        { label: "+$14.99", value: 14.99 },
-                      ].map((btn) => (
-                        <button
-                          key={btn.label}
-                          type="button"
-                          className={`rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
-                            (settings.priceAddition ?? 0) === btn.value
-                              ? "border-blue-400 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
-                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
-                          }`}
-                          onClick={() => updateSetting("priceAddition", btn.value)}
-                        >
-                          {btn.label}
-                        </button>
-                      ))}
+                      >
+                        <option value={0}>+$0 (Giữ giá gốc)</option>
+                        <option value={5.99}>+$5.99</option>
+                        <option value={6.95}>+$6.95</option>
+                        <option value={9.99}>+$9.99</option>
+                        <option value={14.99}>+$14.99</option>
+                        {![0, 5.99, 6.95, 9.99, 14.99].includes(settings.priceAddition ?? 0) && (
+                          <option value="custom">Tự nhập: +${(settings.priceAddition ?? 0).toFixed(2)}</option>
+                        )}
+                      </select>
+                      <div className="relative">
+                        <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-xs text-slate-500 dark:text-slate-400">$</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          placeholder="0.00"
+                          className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-6 pr-2.5 font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          value={settings.priceAddition ?? 0}
+                          aria-label="Giá cộng thêm ($)"
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value) || 0);
+                            updateSetting("priceAddition", val);
+                          }}
+                        />
+                      </div>
                     </div>
                   </div>
 
-                  <div className="min-w-0 space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-600 dark:text-slate-400">Giá gạch ngang (Compare-At)</label>
-                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_4.75rem] gap-1.5">
+                  <div className="grid min-w-0 gap-1.5">
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">Giá gạch ngang (Compare-At)</label>
+                    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_6.25rem] gap-2.5">
                       <select
-                        className="h-9 rounded-lg border border-slate-300 bg-white px-2 text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                        aria-label="Chọn tỷ lệ gạch ngang"
+                        className={CRAWLER_FIELD}
                         value={
                           [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95].includes(
                             settings.discountPercent ?? 0
@@ -2904,7 +2924,7 @@ export function AmazonCrawlerPage({
                           min="0"
                           max="95"
                           placeholder="%"
-                          className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-2 pr-6 text-center font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          className="h-9 w-full rounded-lg border border-slate-300 bg-white pl-3 pr-7 text-center font-mono text-xs text-slate-900 focus:border-blue-400 focus-visible:ring-2 focus-visible:ring-blue-600/30 sm:text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                           value={settings.discountPercent ?? 0}
                           aria-label="Giá gạch ngang (%)"
                           onChange={(e) => {
@@ -2912,7 +2932,7 @@ export function AmazonCrawlerPage({
                             updateSetting("discountPercent", val);
                           }}
                         />
-                        <span className="pointer-events-none absolute right-2 top-2.5 text-[11px] text-slate-500 dark:text-slate-400">%</span>
+                        <span className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-slate-500 dark:text-slate-400">%</span>
                       </div>
                     </div>
                   </div>
@@ -3038,18 +3058,18 @@ export function AmazonCrawlerPage({
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
-                  <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs text-slate-800 dark:text-slate-200" title="Chờ SEO và ảnh hoàn tất, tự sync lên Shopify ở trạng thái nháp (Draft). Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.">
+                  <label className="inline-flex cursor-pointer items-center gap-2.5 text-xs text-slate-900 dark:text-slate-100" title="Chờ SEO và ảnh hoàn tất, tự sync lên Shopify ở trạng thái nháp (Draft). Áp dụng cho job mới của store này; SEO Review vẫn giữ để theo dõi.">
                     <input type="checkbox" className="peer sr-only" checked={settings.autoSyncAfterSeo ?? true}
                       onChange={(event) => updateSetting("autoSyncAfterSeo", event.target.checked)} />
                     <span aria-hidden="true" className="relative h-5 w-9 shrink-0 rounded-full bg-slate-300 transition-colors peer-checked:bg-blue-600 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-400 after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-white after:shadow-xs after:transition-transform peer-checked:after:translate-x-4 after:content-[''] dark:bg-slate-700" />
                     <span className="font-semibold">Tự sync sau Codex SEO</span>
                     <span className="hidden text-slate-500 sm:inline dark:text-slate-400">· tự đẩy Draft khi SEO &amp; ảnh xong</span>
                   </label>
-                  <div className="flex items-center gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-xs">
                     {startBlockers.length > 0 && (
                       <span className="font-medium text-amber-700 dark:text-amber-300">{startBlockers.join(" ")}</span>
                     )}
-                    <button aria-expanded={isAdvancedOpen} className="font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" type="button" onClick={toggleCrawlerAdvancedOpen}>
+                    <button aria-expanded={isAdvancedOpen} className={CRAWLER_BTN_GHOST} type="button" onClick={toggleCrawlerAdvancedOpen}>
                       {isAdvancedOpen ? "Ẩn" : "Hiện"} cài đặt nâng cao
                     </button>
                   </div>
@@ -3087,9 +3107,9 @@ export function AmazonCrawlerPage({
           </section>
           <CrawlerDialog title="Thay danh sách cào?" isOpen={pendingFilterAsin !== null} onClose={() => handleResolveFilterAsin(false)}>
             <p className="text-sm leading-6 text-slate-600 dark:text-slate-400">Danh sách hiện tại có {urls.length} dòng. Dùng ASIN {pendingFilterAsin} sẽ thay toàn bộ danh sách này. Collection và giá vẫn giữ nguyên; thao tác này chưa bắt đầu cào.</p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button type="button" onClick={() => handleResolveFilterAsin(false)} className="min-h-9 rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 text-sm">Giữ danh sách hiện tại</button>
-              <button type="button" disabled={isRunning || isCheckingAsins} onClick={() => handleResolveFilterAsin(true)} className="min-h-9 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">Thay bằng ASIN này</button>
+            <div className="mt-5 flex justify-end gap-2">
+              <button type="button" onClick={() => handleResolveFilterAsin(false)} className={CRAWLER_BTN_SECONDARY}>Giữ danh sách hiện tại</button>
+              <button type="button" disabled={isRunning || isCheckingAsins} onClick={() => handleResolveFilterAsin(true)} className={CRAWLER_BTN_PRIMARY}>Thay bằng ASIN này</button>
             </div>
           </CrawlerDialog>
       {asinPreflightError ? <p role="alert" className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 p-3 text-sm text-rose-700 dark:text-rose-300">{asinPreflightError}</p> : null}
@@ -3184,9 +3204,9 @@ export function AmazonCrawlerPage({
               {finishedBeforeStop && (statusJob?.jobId ?? recentStoreJob?.jobId) === finishedBeforeStop.jobId &&
                 <p role="status" className="mt-1">{finishedBeforeStop.asin} đã kết thúc trước khi nhận yêu cầu dừng.</p>}
             </div>
-            <div className="flex w-full flex-wrap items-center justify-end gap-3 lg:w-auto">
-              {!hasSavedStoreConfig ? <button type="button" className="min-h-9 text-xs font-medium text-blue-700 dark:text-blue-300" onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}
-              <button type="button" className="min-h-9 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100" onClick={() => setWorkspaceSection("results")}>{progress ? `${progress.completed}/${progress.total} link · ` : urls.length > 0 ? `${urls.length}/${urls.length} link · ` : ""}Phiên &amp; kết quả →</button>
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 lg:w-auto">
+              {!hasSavedStoreConfig ? <button type="button" className={CRAWLER_BTN_SECONDARY} onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}
+              <button type="button" className={CRAWLER_BTN_SECONDARY} onClick={() => setWorkspaceSection("results")}>{progress ? `${progress.completed}/${progress.total} link · ` : urls.length > 0 ? `${urls.length}/${urls.length} link · ` : ""}Phiên &amp; kết quả →</button>
               {startCrawlButton}
             </div>
           </div>
@@ -3210,7 +3230,7 @@ export function AmazonCrawlerPage({
                   type="button"
                   aria-label="Đóng"
                   onClick={() => setIsShopifyFilterOpen(false)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className={CRAWLER_BTN_SECONDARY}
                 >
                   Đóng
                 </button>
@@ -3231,7 +3251,7 @@ export function AmazonCrawlerPage({
         results={<>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div><h2 className="text-lg font-semibold tracking-tight text-slate-900 dark:text-slate-100">Phiên & kết quả</h2><p className="mt-1 text-sm text-slate-600 dark:text-slate-400">Cào xong, bàn giao SEO Queue và đồng bộ Shopify là các bước riêng biệt.</p></div>
-            <button type="button" onClick={() => setWorkspaceSection("crawl")} className="min-h-9 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm">← Về cấu hình cào</button>
+            <button type="button" onClick={() => setWorkspaceSection("crawl")} className={CRAWLER_BTN_SECONDARY}>← Về cấu hình cào</button>
           </div>
           {!progress && !output && resultProducts.length === 0 ? <p className="rounded-lg bg-slate-50 dark:bg-slate-800 p-5 text-sm text-slate-600 dark:text-slate-400">Chưa có kết quả trong phiên này. Nhập link và chọn collection tại Cào sản phẩm để bắt đầu.</p> : null}
       {progress === null ? null : (
@@ -3352,8 +3372,8 @@ export function AmazonCrawlerPage({
                 )}
               </button>
             ) : null}
-            <button className="rounded-lg border border-blue-300 dark:border-blue-800 px-5 py-2 font-semibold text-blue-700 dark:text-blue-300" type="button" onClick={handleDownload}>Tải JSON</button>
-            <button className="rounded-lg border border-slate-300 dark:border-slate-700 px-5 py-2 font-semibold text-slate-700 dark:text-slate-300 hover:border-rose-300 dark:hover:border-rose-800 hover:text-rose-700 dark:hover:text-rose-300 disabled:opacity-50" disabled={isRunning || isHandingOver} type="button" onClick={resetCrawlerOutput}>Xóa kết quả</button>
+            <button className={CRAWLER_BTN_SECONDARY} type="button" onClick={handleDownload}>Tải JSON</button>
+            <button className={CRAWLER_BTN_DANGER} disabled={isRunning || isHandingOver} type="button" onClick={resetCrawlerOutput}>Xóa kết quả</button>
           </>
         )}
 
@@ -3371,16 +3391,16 @@ export function AmazonCrawlerPage({
             <label className="flex items-center gap-2 text-sm text-slate-700 dark:text-slate-300">ASIN (ZIP hiện tại)
               <input className="w-32 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2 font-mono text-slate-900 dark:text-slate-100" maxLength={10} value={cacheAsin} onChange={(event) => setCacheAsin(event.target.value.toUpperCase())} />
             </label>
-            <button className="rounded-lg border border-amber-300 dark:border-amber-800 px-4 py-2 font-semibold text-amber-700 dark:text-amber-300 disabled:opacity-50" disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache || cacheAsin.trim().length !== 10} type="button" onClick={() => void handleInvalidateProductCache()}>{isInvalidatingCache ? "Đang làm mới..." : "Xóa cache ASIN"}</button>
-            <button className="rounded-lg border border-slate-300 dark:border-slate-700 px-4 py-2 font-semibold text-slate-700 dark:text-slate-300 disabled:opacity-50" disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache} type="button" onClick={() => void handleClearTemporaryData()}>{isClearingTemporaryData ? "Đang dọn..." : "Dọn dữ liệu tạm"}</button>
+            <button className={CRAWLER_BTN_SECONDARY} disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache || cacheAsin.trim().length !== 10} type="button" onClick={() => void handleInvalidateProductCache()}>{isInvalidatingCache ? "Đang làm mới..." : "Xóa cache ASIN"}</button>
+            <button className={CRAWLER_BTN_SECONDARY} disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache} type="button" onClick={() => void handleClearTemporaryData()}>{isClearingTemporaryData ? "Đang dọn..." : "Dọn dữ liệu tạm"}</button>
           </>
         ) : null}
-        <button className="rounded-lg border border-rose-300 dark:border-rose-800 px-5 py-2 font-semibold text-rose-700 dark:text-rose-300 disabled:opacity-50" disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache} type="button" onClick={() => void handleClearCache()}>{isClearingCache ? "Đang xóa cache..." : "Xóa toàn bộ cache"}</button>
+        <button className={CRAWLER_BTN_DANGER} disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache} type="button" onClick={() => void handleClearCache()}>{isClearingCache ? "Đang xóa cache..." : "Xóa toàn bộ cache"}</button>
             </div>
             {cacheMessage ? <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{cacheMessage}</p> : null}
           </section>
           {output ? <section className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
-            <button className="text-sm text-blue-700 dark:text-blue-300" type="button" onClick={toggleCrawlerBatchJsonOpen}>{isBatchJsonOpen ? "Ẩn" : "Hiện"} JSON kỹ thuật của phiên cào</button>
+            <button className={CRAWLER_BTN_SECONDARY} type="button" onClick={toggleCrawlerBatchJsonOpen}>{isBatchJsonOpen ? "Ẩn" : "Hiện"} JSON kỹ thuật của phiên cào</button>
             {isBatchJsonOpen ? <pre className="mt-3 max-h-[32rem] overflow-auto rounded-lg bg-white dark:bg-slate-900 p-4 text-xs text-slate-700 dark:text-slate-300">{JSON.stringify(output, null, 2)}</pre> : null}
           </section> : null}
           <AmazonCrawlerDeadLetterPanel controller={amazonCrawlerJobs} isActive={workspaceSection === "diagnostics"} />
@@ -3424,8 +3444,8 @@ export function AmazonCrawlerPage({
           </div>
         {imageProfilePreview ? <img alt="Image processing preview" className="max-h-80 rounded-lg border border-slate-300 dark:border-slate-700 object-contain" src={imageProfilePreview} /> : null}
           <div className="flex gap-2">
-            <button className="rounded bg-blue-600 px-4 py-2 font-semibold text-white" type="button" onClick={() => void handleSaveImageProfile()}>Lưu profile</button>
-            <button className="rounded border border-rose-200 dark:border-rose-800 px-4 py-2 text-rose-700 dark:text-rose-300 disabled:opacity-40" disabled={editingImageProfile.slug === "default"} type="button" onClick={() => void handleDeleteImageProfile()}>Xóa profile</button>
+            <button className={CRAWLER_BTN_PRIMARY} type="button" onClick={() => void handleSaveImageProfile()}>Lưu profile</button>
+            <button className={CRAWLER_BTN_DANGER} disabled={editingImageProfile.slug === "default"} type="button" onClick={() => void handleDeleteImageProfile()}>Xóa profile</button>
           </div>
           {imageProfileMessage ? <p className="text-sm text-amber-700 dark:text-amber-300">{imageProfileMessage}</p> : null}
         </div></CrawlerDialog>

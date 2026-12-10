@@ -179,6 +179,61 @@ class RetryDlqHistoryTests(unittest.TestCase):
             self.assertIsNotNone(active_attempt)
             self.assertIsNone(active_attempt.finished_at)
 
+    def test_external_seo_failure_increments_attempt_count_and_terminates(self) -> None:
+        from engine.distributed.coordinator_models import CrawlProductItem
+
+        self.store.save_store_vendor("jeminise-real", "Jeminise")
+        self.store.register_client(client_hello("client-a"))
+        job = self.store.create_job({"urls": ["B0FR4MSS2H"], "storeId": "jeminise-real"})
+        lease = self.store.lease_tasks("client-a", 1)[0]
+        item_id = "extseo0001"
+        with self.sessions.begin() as session:
+            session.add(CrawlProductItem(
+                id=item_id,
+                job_id=job["id"],
+                task_id=lease["taskId"],
+                source_key="amazon:B0FR4MSS2H",
+                product_id="B0FR4MSS2H",
+                client_id="client-a",
+                lease_id=lease["leaseId"],
+                checksum="a" * 64,
+                raw_payload={"asin": "B0FR4MSS2H", "title": "Fixture Product"},
+                normalized_payload={"asin": "B0FR4MSS2H", "title": "Fixture Product"},
+                status="seo",
+                attempt_count=1,
+                claimed_by="pipeline-worker-1",
+                shopify_result={"externalSeo": {"jobId": "seo-job-1", "provider": "codex_mcp"}},
+            ))
+
+        first_status = self.store.fail_product_item(
+            item_id,
+            worker_id="pipeline-worker-1",
+            store_id="jeminise-real",
+            error={"phase": "seo", "message": "temporary gateway error"},
+            retryable=True,
+            reconciliation_required=False,
+        )
+        self.assertEqual(first_status, "retry_wait")
+        with self.sessions.begin() as session:
+            item = session.get(CrawlProductItem, item_id)
+            assert item is not None
+            self.assertEqual(item.attempt_count, 2)
+            item.claimed_by = "pipeline-worker-1"
+
+        second_status = self.store.fail_product_item(
+            item_id,
+            worker_id="pipeline-worker-1",
+            store_id="jeminise-real",
+            error={"phase": "seo", "message": "temporary gateway error"},
+            retryable=True,
+            reconciliation_required=False,
+        )
+        self.assertEqual(second_status, "failed")
+        with self.sessions() as session:
+            item = session.get(CrawlProductItem, item_id)
+            assert item is not None
+            self.assertEqual(item.attempt_count, 3)
+
 
 class DeadLetterOperatorRouteTests(unittest.TestCase):
     def test_routes_require_operator_and_actions_are_confirmed_audited_and_idempotent(self) -> None:

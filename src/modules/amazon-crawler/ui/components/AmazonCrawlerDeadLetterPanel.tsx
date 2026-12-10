@@ -5,6 +5,7 @@ import type {
   AmazonCrawlerJobController,
   AmazonCrawlerTaskAttempt,
 } from "../../types";
+import { CRAWLER_BTN_DANGER, CRAWLER_BTN_GHOST, CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
 
 interface AmazonCrawlerDeadLetterPanelProps {
   controller: AmazonCrawlerJobController | undefined;
@@ -95,24 +96,24 @@ export function AmazonCrawlerDeadLetterPanel({ controller, isActive = true }: Am
           <h2 id="crawler-dlq-heading" className="text-lg font-semibold text-amber-700 dark:text-amber-300">Dead-letter queue</h2>
           <p className="text-xs text-slate-600 dark:text-slate-400">Task hết retry budget hoặc lỗi vĩnh viễn. Thao tác cần operator, lý do và xác nhận số lượng.</p>
         </div>
-        <button type="button" disabled={busy} onClick={() => void refresh(0, errorCode)} className="rounded border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm disabled:opacity-50">
+        <button type="button" disabled={busy} onClick={() => void refresh(0, errorCode)} className={CRAWLER_BTN_SECONDARY}>
           Làm mới ({total})
         </button>
       </div>
 
       <div className="mt-3 flex flex-wrap items-end gap-3">
         <label className="text-xs text-slate-700 dark:text-slate-300">Lọc mã lỗi
-          <select value={errorCode} disabled={busy} onChange={(event) => { setErrorCode(event.target.value); void refresh(0, event.target.value); }} className="mt-1 block rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-2">
+          <select value={errorCode} disabled={busy} onChange={(event) => { setErrorCode(event.target.value); void refresh(0, event.target.value); }} className="mt-1 block h-9 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 text-xs">
             <option value="">Tất cả mã lỗi</option>
             {errorCodes.map((code) => <option key={code} value={code}>{code}</option>)}
           </select>
         </label>
         <label className="min-w-64 flex-1 text-xs text-slate-700 dark:text-slate-300">Lý do audit (ít nhất 10 ký tự)
-          <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} className="mt-1 block w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2" />
+          <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} className="mt-1 block h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 text-xs" />
         </label>
-        <button type="button" disabled={busy || selectedIds.length === 0 || selectedIds.length > 100 || reason.trim().length < 10} onClick={() => void handleAction("requeue", "selected")} className="rounded bg-blue-50 dark:bg-blue-950/60 px-3 py-2 text-sm disabled:opacity-50">Retry đã chọn ({selectedIds.length})</button>
-        <button type="button" disabled={busy || !hasWholeFilterPage || reason.trim().length < 10} onClick={() => void handleAction("requeue", "error-type")} className="rounded bg-blue-50 dark:bg-blue-950/60 px-3 py-2 text-sm disabled:opacity-50">Retry theo mã lỗi ({total})</button>
-        <button type="button" disabled={busy || selectedIds.length === 0 || selectedIds.length > 100 || reason.trim().length < 10} onClick={() => void handleAction("delete", "selected")} className="rounded border border-rose-200 dark:border-rose-800 px-3 py-2 text-sm text-rose-700 dark:text-rose-300 disabled:opacity-50">Ẩn đã chọn</button>
+        <button type="button" disabled={busy || selectedIds.length === 0 || selectedIds.length > 100 || reason.trim().length < 10} onClick={() => void handleAction("requeue", "selected")} className={CRAWLER_BTN_SECONDARY}>Retry đã chọn ({selectedIds.length})</button>
+        <button type="button" disabled={busy || !hasWholeFilterPage || reason.trim().length < 10} onClick={() => void handleAction("requeue", "error-type")} className={CRAWLER_BTN_SECONDARY}>Retry theo mã lỗi ({total})</button>
+        <button type="button" disabled={busy || selectedIds.length === 0 || selectedIds.length > 100 || reason.trim().length < 10} onClick={() => void handleAction("delete", "selected")} className={CRAWLER_BTN_DANGER}>Ẩn đã chọn</button>
       </div>
 
       {error ? <p role="alert" className="mt-3 text-sm text-rose-700 dark:text-rose-300">{error}</p> : null}
@@ -127,15 +128,15 @@ export function AmazonCrawlerDeadLetterPanel({ controller, isActive = true }: Am
               <td className="p-2"><strong>{item.asin}</strong><p className="mt-1 text-amber-700 dark:text-amber-300">{item.errorCode}</p><p className="max-w-xl whitespace-normal text-slate-600 dark:text-slate-400">{item.errorMessage}</p></td>
               <td className="p-2">{item.failureCount}/{item.maxRetry}<p className="text-slate-500 dark:text-slate-400">Requeue: {item.requeueCount}</p></td>
               <td className="p-2 font-mono">{item.jobId}<p>{item.taskId}</p></td>
-              <td className="p-2"><button type="button" onClick={() => void handleShowAttempts(item.taskId)} className="text-blue-700 dark:text-blue-300 underline">Xem {item.attemptCount} attempt</button></td>
+              <td className="p-2"><button type="button" onClick={() => void handleShowAttempts(item.taskId)} className={CRAWLER_BTN_GHOST}>Xem {item.attemptCount} attempt</button></td>
             </tr>)}</tbody>
           </table>
         </div>
       )}
 
-      {total > 100 ? <div className="mt-3 flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400"><button type="button" disabled={busy || offset === 0} onClick={() => void refresh(Math.max(0, offset - 100), errorCode)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Trang trước</button><span>{offset + 1}–{Math.min(offset + items.length, total)} / {total}</span><button type="button" disabled={busy || offset + items.length >= total} onClick={() => void refresh(offset + 100, errorCode)} className="rounded border border-slate-300 dark:border-slate-700 px-2 py-1 disabled:opacity-40">Trang sau</button></div> : null}
+      {total > 100 ? <div className="mt-3 flex items-center gap-3 text-xs text-slate-700 dark:text-slate-300"><button type="button" disabled={busy || offset === 0} onClick={() => void refresh(Math.max(0, offset - 100), errorCode)} className={CRAWLER_BTN_SECONDARY}>Trang trước</button><span>{offset + 1}–{Math.min(offset + items.length, total)} / {total}</span><button type="button" disabled={busy || offset + items.length >= total} onClick={() => void refresh(offset + 100, errorCode)} className={CRAWLER_BTN_SECONDARY}>Trang sau</button></div> : null}
 
-      {attemptTaskId ? <div className="mt-4 rounded border border-slate-300 dark:border-slate-700 p-3"><div className="flex justify-between"><strong>Lịch sử task {attemptTaskId}</strong><button type="button" onClick={() => setAttemptTaskId(null)} aria-label="Đóng lịch sử">Đóng</button></div>
+      {attemptTaskId ? <div className="mt-4 rounded-lg border border-slate-300 dark:border-slate-700 p-3"><div className="flex items-center justify-between"><strong>Lịch sử task {attemptTaskId}</strong><button type="button" onClick={() => setAttemptTaskId(null)} aria-label="Đóng lịch sử" className={CRAWLER_BTN_SECONDARY}>Đóng</button></div>
         {attempts.length === 0 ? <p className="mt-2 text-xs text-slate-600 dark:text-slate-400">Không có attempt hoặc chưa tải xong.</p> : <ol className="mt-2 space-y-2">{attempts.map((attempt) => <li key={attempt.attemptId} className="rounded bg-white dark:bg-slate-900 p-2 text-xs"><div className="flex flex-wrap justify-between gap-2"><strong>{attempt.status} · {attempt.errorCode ?? "—"}</strong><span>{attempt.durationMs === null ? "đang chạy" : `${attempt.durationMs} ms`}{attempt.archived ? " · archived" : ""}</span></div><p className="text-slate-600 dark:text-slate-400">Agent {attempt.agentVersion} · Crawler {attempt.crawlerVersion} · Parser {attempt.parserVersion}</p><p className="text-slate-500 dark:text-slate-400">{attempt.errorMessage ?? "Không có lỗi"}</p></li>)}</ol>}
       </div> : null}
     </section>

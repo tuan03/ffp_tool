@@ -481,7 +481,7 @@ class DurableBatchTests(unittest.TestCase):
             self.service.start("store-a", self.body)
         self.assertEqual(self.service.snapshot("store-a")["batches"], [])
 
-    def configure_dual_agent(self, slots=2, dual=True):
+    def configure_dual_agent(self, slots=2, dual=True, parallel_discovery=False, seo_default="codex"):
         from engine.distributed.coordinator_models import ClientRecord, CrawlJob, CrawlTask
         from engine.distributed.global_admission_gate import GlobalAdmissionGate
         from engine.distributed.discovery_models import DiscoveryRun
@@ -490,9 +490,63 @@ class DurableBatchTests(unittest.TestCase):
                 model.__table__.create(db.connection())
             db.add(ClientRecord(id="machine", display_name="Test", status="online", max_concurrent_inputs=slots))
             db.add(GlobalAdmissionGate(id="crawler", state="OPEN"))
-        self.service.fleet.report("machine", "Test", {"version": 1, "maxSeoRunners": 2 if dual else 1, "seoDefault": "codex",
+        self.service.fleet.report("machine", "Test", {"version": 1, "maxSeoRunners": 2 if dual else 1,
+            "parallelDiscovery": parallel_discovery, "seoDefault": seo_default,
             "runners": {r: {"model": "local-" + r, "effort": "low", "discovery": "", "seo": ""}
                         for r in ("codex", "agy")}}, slots, True)
+
+    def test_parallel_discovery_runs_alongside_same_runner_seo_and_respects_total_slots(self):
+        from engine.distributed.cli_fleet import cli_slot_count
+        from engine.distributed.coordinator_models import CrawlTask
+        from engine.distributed.discovery_models import DiscoveryRun
+        self.configure_dual_agent(slots=3, dual=True, parallel_discovery=True, seo_default="agy")
+        self.body.runner = "agy"
+        self.service.start("store-a", self.body)
+        supports = lambda _agent, _runner, _model, _effort: True
+        with self.service.sessions() as db:
+            machines = self.service.fleet.discovery_machines(db, supports)
+            self.assertEqual(machines[0]["runner"], "agy")
+            self.assertEqual(machines[0]["reason"], "")
+            self.assertEqual([(l["runner"], l["reason"]) for l in machines[0]["lanes"]], [("agy", ""), ("codex", "")])
+            chosen, execution = self.service.fleet.choose(db, "discovery", agent="machine", runner="agy")
+            self.assertEqual((chosen, execution["runner"]), ("machine", "agy"))
+        with self.service.sessions.begin() as db:
+            db.add(DiscoveryRun(id="discover-1", store="store-a", agent="machine", status="running", created=1,
+                   lease="fixture", state={"runner": "agy"}))
+        with self.service.sessions() as db:
+            self.assertEqual(cli_slot_count(db, "machine"), 2)
+            # Only 1 discovery run allowed per machine because discovery shares the browser profile.
+            busy_machines = self.service.fleet.discovery_machines(db, supports)
+            self.assertTrue(all(l["reason"] == "Máy đang xử lý tác vụ tìm ASIN." for l in busy_machines[0]["lanes"]))
+            with self.assertRaises(HTTPException) as duplicate_discovery:
+                self.service.fleet.choose(db, "discovery", agent="machine", runner="codex")
+            self.assertIn("Máy đang xử lý tác vụ tìm ASIN.", duplicate_discovery.exception.detail)
+        # Fill the 3rd slot with a crawl task -> 0 slots remain for Codex SEO.
+        with self.service.sessions.begin() as db:
+            db.add(CrawlTask(id="crawl-1", job_id="fixture", ordinal=1, source="asin", canonical_url="fixture",
+                             status="running", assigned_client_id="machine"))
+        self.body.runner, self.body.requestId = "codex", uuid.uuid4()
+        with self.assertRaises(HTTPException) as full:
+            self.service.start("store-a", self.body)
+        self.assertIn("Máy đã dùng hết số tác vụ đồng thời.", full.exception.detail)
+
+    def test_paused_seo_batch_never_blocks_discovery_even_on_single_slot_agent(self):
+        from engine.distributed.cli_fleet import cli_slot_count
+        self.configure_dual_agent(slots=1, dual=False, parallel_discovery=False, seo_default="agy")
+        self.body.runner = "agy"
+        batch = self.service.start("store-a", self.body)
+        supports = lambda _agent, _runner, _model, _effort: True
+        with self.service.sessions() as db:
+            self.assertEqual(self.service.fleet.discovery_machines(db, supports)[0]["reason"], "CLI đang có lô SEO.")
+        work = self.service.claim("machine")
+        self.service.receive("machine", {**work, "reason": "CLI_QUOTA"})
+        self.assertEqual(self.service.activity(batch)["status"], "paused")
+        with self.service.sessions() as db:
+            self.assertEqual(cli_slot_count(db, "machine"), 0)
+            ready = self.service.fleet.discovery_machines(db, supports)[0]
+            self.assertEqual((ready["runner"], ready["reason"]), ("agy", ""))
+            chosen, execution = self.service.fleet.choose(db, "discovery", agent="machine")
+            self.assertEqual((chosen, execution["runner"]), ("machine", "agy"))
 
     def test_one_slot_only_admits_local_default_even_when_both_clis_work(self):
         self.configure_dual_agent(slots=1)
@@ -710,6 +764,93 @@ class BatchTests(unittest.TestCase):
                     pass
                 states = {b["runner"]: b["status"] for b in client.get(path, **auth).json()["batches"]}
                 self.assertEqual(states, {"codex": "paused", "agy": "running"})
+
+    def test_socket_dispatches_seo_and_discovery_concurrently_on_same_runner(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from fastapi.testclient import TestClient
+        from engine.distributed.coordinator_server import create_coordinator_app
+        from engine.distributed.protocol import AgentLimits, hello_message
+        from engine.distributed.seo_cli_gateway import SeoGateway
+
+        def admin(route, store, body=None, **filters):
+            if route == "tokens":
+                return {"token": body["workerId"], "tokenId": body["workerId"]}
+            return {"jobIds": ["seo-job-1"]}
+
+        def tool(token, name, **args):
+            if name == "queue_claim_next":
+                return {"lease": {"runId": args["runId"], "jobId": args["jobId"], "leaseId": "lease-1"}}
+            return {"worker_status": {"storeId": "fixture"}, "worker_register": {"sessionId": token},
+                    "run_start": {"id": args.get("requestId")}, "run_status": {"successful": 0},
+                    "job_status": {"status": "IN_PROGRESS"}}[name]
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {
+            "FFP_OPERATOR_USERNAME": "tester",
+            "FFP_OPERATOR_PASSWORD": "fixture",
+            "GATEWAY_AUTH_TOKEN": "fixture",
+        }), patch("engine.distributed.coordinator_server.verified_key", return_value="fixture-key"), \
+                patch("engine.distributed.asin_discovery.collections", return_value=[]), \
+                patch.object(SeoGateway, "admin", side_effect=admin), \
+                patch.object(SeoGateway, "tool", side_effect=tool):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(tmp) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, client.websocket_connect("/api/v1/worker/connect") as ws:
+                auth = {"auth": ("tester", "fixture")}
+                seo_path = "/api/v1/operator/seo-cli/fixture"
+                disc_path = "/api/v1/asin-discovery/fixture"
+                ws.send_json(hello_message(client_id="machine", display_name="Fixture", available_slots=2,
+                             max_concurrent_inputs=2, limits=AgentLimits()))
+                self.assertEqual(ws.receive_json()["type"], "hello_ack")
+                ws.send_json({
+                    "type": "heartbeat",
+                    "capabilities": {"amazon": True},
+                    "discoveryRelevance": True,
+                    "discoveryModels": {"agy": ["gemini-local"]},
+                    "availableSlots": 2,
+                    "status": "online",
+                    "running": [],
+                    "appliedExecutionState": "RUNNING",
+                    "seoCliVersion": 1,
+                    "seoCliProof": {},
+                    "machineCli": {
+                        "version": 1,
+                        "maxSeoRunners": 2,
+                        "parallelDiscovery": True,
+                        "seoDefault": "agy",
+                        "runners": {"agy": {"model": "gemini-local", "effort": None, "seo": "", "discovery": ""}},
+                    },
+                })
+                for _ in range(100):
+                    if client.get(seo_path, **auth).json()["machines"] and client.get(disc_path).json()["machines"]:
+                        break
+                    time.sleep(.01)
+                client.post(seo_path + "/enable", json={"agent": "machine"}, **auth).raise_for_status()
+                client.post(seo_path + "/start", json={
+                    "agent": "machine",
+                    "runner": "agy",
+                    "mode": "waiting",
+                    "quantity": 1,
+                    "requestId": str(uuid.uuid4()),
+                }, **auth).raise_for_status()
+                # Machine has an active AGY SEO batch, yet discovery_machines still marks AGY ready!
+                disc_machine = client.get(disc_path).json()["machines"][0]
+                self.assertEqual((disc_machine["runner"], disc_machine["reason"]), ("agy", ""))
+                disc_run = client.post(disc_path, json={"agent": "machine", "runner": "agy", "keyword": "winter handbag", "target": 5})
+                disc_run.raise_for_status()
+
+                ws.send_json({"type": "ready", "availableSlots": 2})
+                received_types = {}
+                for _ in range(12):
+                    frame = ws.receive_json()
+                    if frame["type"] in ("seo_cli_assignment", "discovery_assignment"):
+                        received_types[frame["type"]] = frame
+                    if len(received_types) == 2:
+                        break
+                self.assertEqual(set(received_types), {"seo_cli_assignment", "discovery_assignment"})
+                self.assertEqual(received_types["seo_cli_assignment"]["runner"], "agy")
+                self.assertEqual(received_types["discovery_assignment"]["runner"], "agy")
+                self.assertEqual(received_types["discovery_assignment"]["id"], disc_run.json()["id"])
 
     def test_packaged_prompt_loads_from_bundle_even_when_installed_at_drive_root(self):
         import tempfile
