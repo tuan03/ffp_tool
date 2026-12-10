@@ -3,7 +3,9 @@ import { createInitialContext, evolveContext, finalizePipelineOutput } from "./i
 import { executeB5ContentGeneration } from "./internal/stages/b5-content-generation";
 import { createB4ConflictControlStage } from "./internal/stages/b4-conflict-control";
 import { DefaultKeywordConflictAnalyzer } from "./internal/conflict-control/keyword-conflict-analyzer";
-import { validateDraft } from "./internal/content-generation/content-result-validator";
+import { describePersonalizationDraftViolations, describeVisualDesignDraftViolations, validateDraft } from "./internal/content-generation/content-result-validator";
+import { buildContentFactSheet } from "./internal/content-generation/content-fact-sheet";
+import type { GeneratedContentDraft } from "./internal/content-generation/content-generation-types";
 import { FileSeoConflictCorpus } from "./internal/conflict-control/file-seo-conflict-corpus";
 import { isSameProduct } from "./internal/conflict-control/seo-conflict-corpus";
 import { excludeLiteralArtworkText } from "./internal/conflict-control/product-attribute-evidence";
@@ -37,10 +39,29 @@ interface ExternalKeywordCheck {
 }
 
 export function hasBlockingSeoKeywordConflict(check: ExternalKeywordCheck): boolean {
+  return check.autoSeoDecision?.approvedKeywords.length === 0 || getBlockingSeoKeywords(check).length > 0;
+}
+
+export function getBlockingSeoKeywords(check: ExternalKeywordCheck): readonly string[] {
   const decision = check.autoSeoDecision;
-  if (!decision) return check.conflicts.some(conflict => conflict.matches.length > 0);
-  return decision.approvedKeywords.length === 0 || decision.discardedKeywords.some(keyword =>
+  if (!decision) return check.conflicts.filter(conflict => conflict.matches.length > 0).map(conflict => conflict.keyword);
+  return decision.discardedKeywords.filter(keyword => decision.approvedKeywords.length === 0 ||
     !["exact_duplicate", "semantic_duplicate"].includes(decision.conflictReasons[keyword]));
+}
+
+export function checkExternalSeoDraft(
+  input: SeoContentInput, rawDraft: unknown, rawAnalysis: unknown, verifiedPersonalization: boolean,
+): { readonly description: readonly string[]; readonly personalization: readonly string[] } {
+  const draft = rawDraft && typeof rawDraft === "object" ? rawDraft as Partial<GeneratedContentDraft> : {};
+  const description = input.storeProfile.productDescriptionPolicy?.mode === "visual-design-only"
+    ? describeVisualDesignDraftViolations(draft) : [];
+  const personalization = describePersonalizationDraftViolations(draft);
+  if (!rawAnalysis || !personalization.length) return { description, personalization: [] };
+  const analysis = validateExternalSeoAnalysis(input, rawAnalysis);
+  const facts = buildContentFactSheet(evolveContext(createInitialContext(input), {
+    productUnderstanding: analysis.understanding, shoppingContext: analysis.shopping, verifiedPersonalization,
+  }));
+  return { description, personalization: facts.personalizationSupported ? [] : personalization };
 }
 
 function object(value: unknown): Record<string, unknown> {

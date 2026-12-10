@@ -9,7 +9,7 @@ import {
   isJeminiseBeddingProduct,
   JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
 } from "../store-profiles";
-import { checkClaimGrounding } from "./claim-guard";
+import { checkClaimGrounding, containsPersonalizationClaim } from "./claim-guard";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import {
   findPreaureumWalletReferences,
@@ -53,6 +53,37 @@ const VISUAL_DESIGN_ONLY_DESCRIPTION_PATTERNS: readonly {
   { pattern: /\b(?:wash|care|tumble\s+dry|zipper|corner\s+ties|batting|compartment|pocket|closure|strap|handle)\b/i, topic: "care or construction" },
   { pattern: /\b(?:all-season|hypoallergenic|breathable|lightweight|plush|warmth|durable|waterproof|water-resistant)\b/i, topic: "performance or feel" },
 ];
+
+function visualDesignViolations(value: string): string[] {
+  return VISUAL_DESIGN_ONLY_DESCRIPTION_PATTERNS.flatMap(({ pattern, topic }) =>
+    [...new Set(value.match(new RegExp(pattern.source, "gi")) ?? [])].map(match =>
+      `must not mention ${topic} (found ${JSON.stringify(match)})`));
+}
+
+function descriptionFields(draft: Partial<GeneratedContentDraft>): readonly (readonly [string, unknown])[] {
+  return [
+    ["intro", draft.intro], ["closing", draft.closing],
+    ...(Array.isArray(draft.bullets) ? draft.bullets.flatMap((bullet, index) =>
+      [[`bullets[${index}].label`, bullet?.label], [`bullets[${index}].text`, bullet?.text]] as const) : []),
+  ];
+}
+
+export function describeVisualDesignDraftViolations(draft: Partial<GeneratedContentDraft>): readonly string[] {
+  return descriptionFields(draft).flatMap(([path, value]) => typeof value === "string"
+    ? visualDesignViolations(value).map(violation => `draft.${path} ${violation}`) : []);
+}
+
+export function describePersonalizationDraftViolations(draft: Partial<GeneratedContentDraft>): readonly string[] {
+  const fields: readonly (readonly [string, unknown])[] = [
+    ...descriptionFields(draft), ["productTitle", draft.productTitle], ["productSeoTitle", draft.productSeoTitle],
+    ["productSeoDescription", draft.productSeoDescription], ["aeo_quick_summary", draft.aeo_quick_summary],
+    ...(Array.isArray(draft.guidance) ? draft.guidance.map((value, index) => [`guidance[${index}]`, value] as const) : []),
+    ...(Array.isArray(draft.aeo_faq) ? draft.aeo_faq.flatMap((entry, index) =>
+      [[`aeo_faq[${index}].question`, entry?.question], [`aeo_faq[${index}].answer`, entry?.answer]] as const) : []),
+  ];
+  return fields.filter(([, value]) => typeof value === "string" && containsPersonalizationClaim(value))
+    .map(([path]) => `draft.${path} makes an unsupported personalization claim`);
+}
 
 /**
  * Validates the raw draft structure emitted by Gemini or heuristic generator.
@@ -318,12 +349,8 @@ export function validateFinalContent(
   }
 
   if (facts.storeProfile?.productDescriptionPolicy?.mode === "visual-design-only") {
-    const violations = VISUAL_DESIGN_ONLY_DESCRIPTION_PATTERNS.flatMap(({ pattern, topic }) => {
-      const matches = descriptionText.match(new RegExp(pattern.source, "gi")) ?? [];
-      return [...new Set(matches)].map((match) =>
-        `${facts.storeProfile?.storeName ?? "Store"} product description must not mention ${topic} (found ${JSON.stringify(match)})`,
-      );
-    });
+    const violations = visualDesignViolations(descriptionText).map(violation =>
+      `${facts.storeProfile?.storeName ?? "Store"} product description ${violation}`);
     if (violations.length > 0) {
       throw new ContentGroundingViolationError(
         `Product description violates visual-design-only policy: ${violations.join("; ")}`,

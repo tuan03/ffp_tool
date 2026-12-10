@@ -516,12 +516,16 @@ test("worker checkpoints are fenced, ordered and submission receipts survive del
     const { lease } = await f.repository.claim(worker.token, worker.sessionId, worker.run.id, "claim");
     assert.ok(lease);
     await assert.rejects(f.repository.saveCheckpoint(worker.token, lease, { requestId: "early", stage: "submission", payload: {}, expectedCheckpoints: {} }), /CHECKPOINT_REQUIRED/);
+    const audit = { requestId: "audit", stage: "customizerAudit" as const, payload: { auditStatus: "verified_custom" }, expectedCheckpoints: {} };
+    await assert.rejects(f.repository.saveCheckpoint(worker.token, lease, audit), /IMAGE_VIEW_REQUIRED/);
+    await f.repository.recordImage(worker.token, lease, "front", "a".repeat(64));
+    assert.equal((await f.repository.saveCheckpoint(worker.token, lease, audit)).status, "IN_PROGRESS");
     for (const stage of ["analysis", "research", "keywords"] as const) {
-      if (stage === "analysis") await f.repository.recordImage(worker.token, lease, "front", "a".repeat(64));
       const job = await f.repository.readJob(worker.token, lease);
       await f.repository.saveCheckpoint(worker.token, lease, { requestId: stage, stage, payload: { stage }, expectedCheckpoints: job.checkpoints });
     }
     const job = await f.repository.readJob(worker.token, lease);
+    assert.deepEqual(job.checkpoints.customizerAudit, audit.payload);
     const submission = { requestId: "submit", stage: "submission" as const, payload: { draft: "test" }, expectedCheckpoints: job.checkpoints };
     const receipt = await f.repository.saveCheckpoint(worker.token, lease, submission);
     assert.equal(receipt.status, "VALIDATING");

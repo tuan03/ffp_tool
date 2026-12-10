@@ -41,7 +41,9 @@ function projectWorkerStatus(row: Record<string, unknown>): GptSeoJob {
       : job.status;
   const workerError = (status === "WAITING_INPUT" || status === "FAILED") && typeof row.worker_error_code === "string"
     ? row.worker_error_code : undefined;
-  const error = workerError?.startsWith("CLASSIFICATION_") ? workerError : job.error ?? workerError;
+  const hasSpecificWorkerError = workerError?.startsWith("CLASSIFICATION_")
+    || ["KEYWORD_CONFLICT", "CUSTOMIZER_FORM_MISSING", "SEO_DESCRIPTION_POLICY", "SEO_PERSONALIZATION_UNVERIFIED"].some(code => code === workerError);
+  const error = hasSpecificWorkerError ? workerError : job.error ?? workerError;
   return status === job.status && error === job.error ? job : { ...job, status, error };
 }
 

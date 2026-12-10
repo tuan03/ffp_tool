@@ -34,6 +34,10 @@ const PERSONALIZATION_CLAIMS = [
   /\bcustom\s+name\b/i,
 ];
 
+export function containsPersonalizationClaim(text: string): boolean {
+  return PERSONALIZATION_CLAIMS.some(pattern => pattern.test(text));
+}
+
 function buildFactualCorpus(facts: ContentFactSheet): string {
   const pieces = [
     facts.originalTitle,
@@ -80,15 +84,8 @@ export function findUnsupportedClaimsInText(
     }
   }
 
-  if (!facts.personalizationSupported) {
-    for (const pattern of PERSONALIZATION_CLAIMS) {
-      if (pattern.test(generatedText)) {
-        violations.push(
-          "Unsupported personalization claim: product does not support custom/personalized attributes",
-        );
-        break;
-      }
-    }
+  if (!facts.personalizationSupported && containsPersonalizationClaim(generatedText)) {
+    violations.push("Unsupported personalization claim: product does not support custom/personalized attributes");
   }
 
   const percentageMatches = generatedText.match(/\b\d{2,3}%\s+[a-z]+/gi);

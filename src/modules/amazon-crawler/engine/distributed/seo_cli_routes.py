@@ -188,9 +188,10 @@ def install_seo_cli(app, service, notify, require_actor):
             if mcp_error:
                 tool_name = params.get("name") or "mcp"
                 logger.warning("[seo-cli mcp error] batch=%s job=%s tool=%s code=%s summary=%s",
-                               batch_id, lease["jobId"], tool_name, mcp_error[0], mcp_error[1])
+                               batch_id, lease["jobId"], tool_name, mcp_error[0],
+                               "Selected keywords require revision" if mcp_error[0] == "KEYWORD_CONFLICT" else mcp_error[1])
                 await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
                                         tool_name, mcp_error[0], mcp_error[1])
             else:
-                await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:])
+                await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:], params.get("name"))
         return reply

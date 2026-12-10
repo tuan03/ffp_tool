@@ -170,7 +170,7 @@ export function buildQueueSummaries(
 export function getJobProgress(job: GptSeoJob): { readonly completed: number; readonly total: number } {
   const total = 4;
   if (job.status === "REVIEW_READY") return { completed: total, total };
-  return { completed: Math.min(Object.keys(job.checkpoints).length, total), total };
+  return { completed: ["analysis", "research", "keywords", "submission"].filter(stage => Object.hasOwn(job.checkpoints, stage)).length, total };
 }
 
 export function canRetryJob(job: GptSeoJob): boolean {
@@ -239,6 +239,9 @@ export function getJobIssueSummary(job: GptSeoJob): string | null {
     }
   }
   const issue = job.error?.toLowerCase() ?? "";
+  if (job.error && ["KEYWORD_CONFLICT", "CUSTOMIZER_FORM_MISSING", "SEO_PERSONALIZATION_UNVERIFIED"].includes(job.error)) return describeCliReason(job.error);
+  if (job.error === "SEO_DESCRIPTION_POLICY" || issue.includes("visual-design-only policy")) return describeCliReason("SEO_DESCRIPTION_POLICY");
+  if (issue.includes("unsupported personalization claim")) return describeCliReason("SEO_PERSONALIZATION_UNVERIFIED");
   if (/quota|rate.limit|resource.exhausted|429/.test(issue)) return "Máy xử lý đã chạm giới hạn quota. Kiểm tra tài khoản trước khi thử lại.";
   if (/token.expired|unauthori[sz]ed|invalid.token|authentication/.test(issue)) return "Quyền truy cập đã hết hạn hoặc không hợp lệ. Kiểm tra kết nối máy.";
   if (/timeout|timed.out|lease.expired|lease_expired/.test(issue)) return "Phiên xử lý đã hết thời gian hoặc mất kết nối. Kiểm tra máy trước khi thử lại.";

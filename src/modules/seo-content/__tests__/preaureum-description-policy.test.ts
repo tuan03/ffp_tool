@@ -7,6 +7,8 @@ import { HeuristicContentGenerator } from "../internal/content-generation/heuris
 import { formatProductDescriptionHtml } from "../internal/content-generation/html-description-formatter";
 import { PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
 import { projectStoreContentProfile } from "../internal/store-profiles/types";
+import { createInitialContext, evolveContext } from "../internal/pipeline-context";
+import { executeB5ContentGeneration } from "../internal/stages/b5-content-generation";
 
 const KEYWORDS = {
   primary: "floral butterfly handbag",
@@ -84,4 +86,23 @@ test("Preaureum rejects product-format and construction text in Shopify descript
     }, draft, facts, KEYWORDS, CONSTRAINTS),
     /Preaureum product description must not mention/i,
   );
+});
+
+test("visual-only formatting preserves artwork labels that would otherwise be rewritten as care instructions", async () => {
+  const context = evolveContext(createInitialContext({
+    niche: PREAUREUM_HANDBAG_PROFILE.niche, storeProfile: PREAUREUM_HANDBAG_PROFILE,
+    images: [{ id: "main", url: "https://example.test/butterfly.jpg" }],
+  }), { productUnderstanding: {
+    physicalProductIdentity: "handbag", visualEntities: "Pink butterflies and blue flowers", sceneContext: "single handbag",
+    confidence: 0.9, reviewRequired: false, typography: { visibleTexts: [], styleSummary: "No text" },
+  } });
+  const completed = await executeB5ContentGeneration(context, { generator: { generate: async () => ({
+    productTitle: "Floral Butterfly Handbag", intro: "Pink butterflies fill the composition.",
+    bullets: [{ label: "Color use", text: "Blue flowers contrast with pink wings." },
+      { label: "Motif", text: "Flowers frame the central butterfly." }],
+    guidance: [], closing: "Bold contrasts make the wing shapes stand out.",
+    productSeoTitle: "Floral Butterfly Handbag",
+    productSeoDescription: "Discover a floral butterfly handbag with vivid pink butterfly wings framed by a cluster of blue flowers.",
+  }) } });
+  assert.match(completed.contentResult?.productDescription ?? "", /<strong>Color use:<\/strong>/);
 });

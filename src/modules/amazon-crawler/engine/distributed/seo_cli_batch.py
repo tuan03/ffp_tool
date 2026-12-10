@@ -10,7 +10,7 @@ from collections import defaultdict
 from fastapi import HTTPException
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
-from .seo_cli_gateway import GatewayError, PRODUCT_BLOCKERS, SeoGateway
+from .seo_cli_gateway import GatewayError, PRODUCT_BLOCKERS, SEO_DIAGNOSTIC_CODES, SeoGateway
 from .cli_fleet import CliFleet
 from .coordinator_models import ClientRecord
 from .machine_cli import REASONS, RUNNERS
@@ -374,6 +374,8 @@ class SeoCli:
                 batch.state = {**state, "blocker": code}
         if not code:
             return False
+        last_error = state.get("lastToolError") or {}
+        detail = last_error.get("summary") if code in SEO_DIAGNOSTIC_CODES and code == last_error.get("code") else None
         if product["status"] in AWAITING_DELIVERY:
             raise GatewayError("CHECK_DELIVERY")
         lease = state["lease"]
@@ -390,7 +392,7 @@ class SeoCli:
         if run.get("successful") == 1:
             apply_outcome(batch, "delivered", "", db)
         else:
-            apply_outcome(batch, "failed", code, db)
+            apply_outcome(batch, "failed", code, db, detail=detail)
         return True
 
     def prepare(self, db, batch):
@@ -501,17 +503,27 @@ class SeoCli:
                 raise HTTPException(403)
             batch.state = {**batch.state, "blocker": code, "blockerCollectionIds": distinct_ids}
 
-    def record_tool_activity(self, batch_id, ticket):
+    def record_tool_activity(self, batch_id, ticket, tool=None):
         with self.sessions.begin() as db:
             batch = db.get(Batch, batch_id, with_for_update=True)
-            if not self.authorized(batch, ticket) or batch.state.get("mcpActive"):
+            if not self.authorized(batch, ticket):
                 return
-            batch.state = {**batch.state, "mcpActive": True}
+            state = batch.state
+            last_error = state.get("lastToolError") or {}
+            resolved = last_error.get("code") in SEO_DIAGNOSTIC_CODES and last_error.get("tool") == tool
+            if resolved or not state.get("mcpActive"):
+                next_state = {**state, "mcpActive": True}
+                if resolved:
+                    next_state.pop("lastToolError", None)
+                batch.state = next_state
 
     def record_tool_error(self, batch_id, ticket, tool, code, summary):
         with self.sessions.begin() as db:
             batch = db.get(Batch, batch_id, with_for_update=True)
             if not self.authorized(batch, ticket):
+                return
+            previous = batch.state.get("lastToolError") or {}
+            if previous.get("code") in SEO_DIAGNOSTIC_CODES and code in ("INVALID_BLOCKER", "TOOL_ERROR", "CHECKPOINT_REQUIRED"):
                 return
             batch.state = {**batch.state, "mcpActive": True, "lastToolError": {
                 "tool": str(tool)[:80],

@@ -192,6 +192,8 @@ export async function executeB5ContentGeneration(
   const generatedProductDescription = formatProductDescriptionHtml(draft, {
     includeStyleOptions: !isVisualDesignOnlyDescription,
     includeGuidance: !isVisualDesignOnlyDescription,
+    // Normalized labels such as "Use & Care" introduce topics artwork copy excludes.
+    normalizeBulletLabels: !isVisualDesignOnlyDescription,
   });
   const productDescription = isJeminiseBeddingProduct(
     facts.storeProfile?.profileId,

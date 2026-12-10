@@ -335,6 +335,48 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
   };
 }
 
+export function resolveCustomizerObservation(job: GptSeoJob, value: unknown): ValidatedCustomizerAudit {
+  const audit = snapshot(job);
+  if (!audit) throw new SeoWorkerError("CUSTOMIZER_AUDIT_NOT_AVAILABLE");
+  if (!isRecord(value) || value.sourceHash !== audit.sourceHash) throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
+  if (!("decision" in value)) {
+    const validated = validateCustomizerAuditSubmission(job, value);
+    if (!validated) throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
+    return validated;
+  }
+  const { decision, imageId, observation } = value;
+  if (imageId !== audit.imageIds[0] || typeof observation !== "string" || !observation.trim()
+    || !["keep_current", "restore_source", "static"].some(action => action === decision)) {
+    throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
+  }
+  const form = decision === "keep_current" ? audit.current : audit.source;
+  const hasControls = (candidate: ProductCustomization | null): boolean => CONTROL_ARRAYS.some(([key]) =>
+    Array.isArray(candidate?.[key]) && candidate[key].some(control => typeof control?.id === "string" && Boolean(control.id.trim())));
+  if (decision !== "static" && !hasControls(form)) {
+    throw new SeoWorkerError(hasControls(audit.current) || hasControls(audit.source)
+      ? "CUSTOMIZER_AUDIT_UNSAFE" : "CUSTOMIZER_FORM_MISSING");
+  }
+  const validated = validateCustomizerAuditSubmission(job, {
+    version: CUSTOMIZER_AUDIT_VERSION, sourceHash: audit.sourceHash, confidence: 1,
+    outcome: decision === "static" ? "static" : decision === "keep_current" ? "valid" : "mismatched",
+    action: decision === "static" ? "remove_customizer" : decision,
+    hasVisibleCustomizationEvidence: decision !== "static",
+    reason: observation, imageEvidence: [{ imageId, observation }],
+    sourceEvidence: [decision === "static" ? "No corresponding editable target in the main image."
+      : decision === "keep_current" ? "Editable controls from the saved product form." : "Editable controls from the captured source form."],
+  });
+  if (!validated) throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
+  return validated;
+}
+
+export function getSavedCustomizerAudit(job: GptSeoJob): ValidatedCustomizerAudit | undefined {
+  const saved = job.checkpoints.customizerAudit;
+  if (!isRecord(saved) || saved.sourceHash !== snapshot(job)?.sourceHash
+    || saved.version !== CUSTOMIZER_AUDIT_VERSION
+    || !["verified_static", "verified_custom", "error"].includes(String(saved.auditStatus))) return undefined;
+  return saved as unknown as ValidatedCustomizerAudit;
+}
+
 export function applyCustomizerAudit(product: CrawlProduct, value: unknown): CrawlProduct {
   if (!isRecord(value) || value.version !== CUSTOMIZER_AUDIT_VERSION
     || !("normalizedCustomization" in value)

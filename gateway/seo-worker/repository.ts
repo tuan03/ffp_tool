@@ -149,7 +149,7 @@ export class SeoWorkerRepository {
   }
 
   async saveCheckpoint(token: string, lease: WorkerLease, input: {
-    readonly requestId: string; readonly stage: GptStage; readonly payload: unknown; readonly expectedCheckpoints: unknown; readonly requestPayload?: unknown;
+    readonly requestId: string; readonly stage: GptStage | "customizerAudit"; readonly payload: unknown; readonly expectedCheckpoints: unknown; readonly requestPayload?: unknown;
   }): Promise<{ jobId: string; status: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
@@ -160,22 +160,25 @@ export class SeoWorkerRepository {
         const worker = await this.assertLease(sql, principal, lease);
         const row = (await sql.query("SELECT payload FROM gpt_jobs WHERE id=$1 FOR UPDATE", [lease.jobId])).rows[0];
         const job = JSON.parse(String(row.payload)) as GptSeoJob;
-        if (input.stage === "analysis") {
+        if (input.stage === "analysis" || input.stage === "customizerAudit") {
           const receipts = (await sql.query("SELECT image_id FROM seo_worker_image_receipts WHERE job_id=$1 AND lease_version=$2", [job.id, lease.leaseVersion])).rows;
-          if (job.input.images?.some((image, index) => !receipts.some(receipt => receipt.image_id === (image.id || `image-${index + 1}`)))) throw new SeoWorkerError("IMAGE_VIEW_REQUIRED");
+          const images = input.stage === "customizerAudit" ? job.input.images.slice(0, 1) : job.input.images;
+          if (images.some((image, index) => !receipts.some(receipt => receipt.image_id === (image.id || `image-${index + 1}`)))) throw new SeoWorkerError("IMAGE_VIEW_REQUIRED");
         }
         if (!["IN_PROGRESS", "NEEDS_CHANGES"].includes(job.status)) throw new SeoWorkerError("JOB_NOT_EDITABLE");
         if (digest(job.checkpoints) !== digest(input.expectedCheckpoints)) throw new SeoWorkerError("VERSION_CONFLICT");
         const stages = ["analysis", "research", "keywords", "submission"] as const;
-        const stageIndex = stages.indexOf(input.stage);
-        if (stageIndex < 0 || stages.slice(0, stageIndex).some(stage => !job.checkpoints[stage])) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
-        if (job.status === "NEEDS_CHANGES" && Number(worker.repair_count) >= WORKER_DEFAULTS.maxRepairs) throw new SeoWorkerError("REPAIR_LIMIT_REACHED");
+        const stageIndex = input.stage === "customizerAudit" ? 2 : stages.indexOf(input.stage);
+        if (input.stage !== "customizerAudit" && stages.slice(0, stageIndex).some(stage => !job.checkpoints[stage])) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
+        const isRepair = job.status === "NEEDS_CHANGES" && input.stage !== "customizerAudit";
+        if (isRepair && Number(worker.repair_count) >= WORKER_DEFAULTS.maxRepairs) throw new SeoWorkerError("REPAIR_LIMIT_REACHED");
         const checkpoints = { ...job.checkpoints, [input.stage]: input.payload };
+        if (input.stage === "customizerAudit") delete checkpoints.keywords;
         for (const later of stages.slice(stageIndex + 1)) delete checkpoints[later];
-        const status = input.stage === "submission" ? "VALIDATING" : "IN_PROGRESS";
-        await sql.query("UPDATE gpt_jobs SET status=$2,payload=$3 WHERE id=$1", [job.id, status, JSON.stringify({ ...job, status, checkpoints, error: undefined, updatedAt: this.now() })]);
+        const status = input.stage === "submission" ? "VALIDATING" : input.stage === "customizerAudit" ? job.status : "IN_PROGRESS";
+        await sql.query("UPDATE gpt_jobs SET status=$2,payload=$3 WHERE id=$1", [job.id, status, JSON.stringify({ ...job, status, checkpoints, error: input.stage === "customizerAudit" ? job.error : undefined, updatedAt: this.now() })]);
         await sql.query(`UPDATE seo_worker_jobs SET state=$2,last_progress_at=$3,updated_at=$3,
-          repair_count=repair_count+$4 WHERE job_id=$1`, [job.id, input.stage === "submission" ? "SUBMITTING" : "PROCESSING", this.now(), job.status === "NEEDS_CHANGES" ? 1 : 0]);
+          repair_count=repair_count+$4 WHERE job_id=$1`, [job.id, input.stage === "submission" ? "SUBMITTING" : "PROCESSING", this.now(), isRepair ? 1 : 0]);
         return { jobId: job.id, status };
       });
     });

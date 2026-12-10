@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import * as z from "zod/v4";
 
-import { PreaureumWalletContentError, SeoWorkerError } from "./protocol";
+import { PreaureumWalletContentError, SeoKeywordConflictError, SeoWorkerError } from "./protocol";
 import { MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS } from "./customizer-audit";
 import type { SeoWorkerRepository } from "./repository";
 import type { WorkerWorkflow } from "./workflow";
@@ -29,12 +29,7 @@ const analysis = z.object({ physicalProductIdentity: analysisText, visualEntitie
   shoppingContext: z.object({ targetAudience: analysisTexts, suitableOccasions: analysisTexts, useCases: analysisTexts, buyerIntentKeywords: analysisTexts }).strict(),
   evidence: z.array(z.object({ imageId: analysisText, observation: analysisText }).strict()).min(1),
 }).strict();
-const submission = z.object({
-  tagging: newAutoSeoTagProposalSchema.optional().describe("Required for Auto SEO. Read job_get_tag_context and return 9-50 distinct, image-grounded searchIntents plus a static/custom verdict citing only firstImageId. Server derives final tags and preserves collection/operational tags."),
-  category: z.object({ taxonomyCategoryId: z.string().min(1).max(255), reason: z.string().min(1).max(2000),
-    categoryMetafields: categoryMetafieldProposalSchema }).strict().optional()
-    .describe("Required for Auto SEO jobs. Select a live Shopify leaf category and assess all its attributes via job_get_category_metafields. Crawler jobs use classification.categoryMetafields instead."),
-  customizerAudit: z.object({
+const customizerAudit = z.object({
     version: z.literal(2), sourceHash: z.string().length(64),
     outcome: z.enum(["valid", "static", "redundant", "missing", "mismatched", "incomplete", "error"]),
     action: z.enum(["keep_current", "remove_customizer", "restore_source", "rebuild_customizer", "mark_error"]),
@@ -43,7 +38,13 @@ const submission = z.object({
     imageEvidence: z.array(z.object({ imageId: z.string().min(1), observation: z.string().min(1).max(4000) }).strict()).length(1),
     sourceEvidence: z.array(z.string().min(1).max(1000)).max(20),
     targetCustomization: z.record(z.string(), z.unknown()).optional().describe("Required only for rebuild_customizer. Return the complete schemaVersion 1 renderer JSON, including the control graph and cross-references. Preserve product-specific envelope data from current/source; never invent options, prices, URLs, assets, product IDs or placements."),
-  }).strict().optional().describe("Required when context supplies customizerAudit. Cite firstImageId as the sole visual evidence and choose static or custom. Current and source JSON are used to validate or repair the customizer after the visual verdict. A repair blocker retains the custom verdict."),
+  }).strict();
+const submission = z.object({
+  tagging: newAutoSeoTagProposalSchema.optional().describe("Required for Auto SEO. Read job_get_tag_context and return 9-50 distinct, image-grounded searchIntents plus a static/custom verdict citing only firstImageId. Server derives final tags and preserves collection/operational tags."),
+  category: z.object({ taxonomyCategoryId: z.string().min(1).max(255), reason: z.string().min(1).max(2000),
+    categoryMetafields: categoryMetafieldProposalSchema }).strict().optional()
+    .describe("Required for Auto SEO jobs. Select a live Shopify leaf category and assess all its attributes via job_get_category_metafields. Crawler jobs use classification.categoryMetafields instead."),
+  customizerAudit: customizerAudit.optional().describe("Legacy inline audit. Omit when the job already saved its audit with job_resolve_customizer."),
   sizeOptions: sizeOptionProposalSchema.optional().describe("Required only when job context supplies sizeOptions. Return every supplied group/choice ID with cleaned or unchanged labels. These are display-only edits; never use option metadata as SEO or collection evidence. Preserve actual sizes, units, codes and choices."),
   classification: z.object({ status: z.enum(["ready", "needs_review"]), collectionId: z.string().optional(),
     collections: classificationCollectionsSchema.optional().describe("Select applicable collections independently and cite image evidence for each. A core collection with a verified product-type match can coexist with thematic collections."),
@@ -71,7 +72,7 @@ const submission = z.object({
 
 const WORKER_INSTRUCTIONS = "Register this worker, start or resume one run, and claim only one job at a time. Count success only from run_status, never a submission receipt. Read the V2 job context and VIEW EVERY IMAGE before analysis. Image pixels are the sole source of product-specific facts. Use niche only to disambiguate the sold object and storeProfile only for its scoped store policy. Product Title and SEO Title must name the physical product using an accepted term from the applicable storeProfile.productTitleIdentityPolicies entry; Artwork, Art, Design, Pattern, Image, and Illustration may describe the visual motif but must never replace the product type. When no configured entry applies, use the confidently recognized physicalProductIdentity as the product term. If Shopify product type conflicts with the image-recognized identity, stop for operator review instead of guessing. Record every literal word, phrase and number visible on artwork in typography.visibleTexts, and separately classify likely buyer-editable examples in typography.customizationSampleTexts. Combine vertically or spatially arranged single letters into the complete visible word or name; never submit each letter as a separate visibleTexts entry. Never copy sample names, numbers or slogans into titles, descriptions, SEO/AEO, FAQs, alt text, keyword research or chosen keywords. A standalone occasion name can describe the product when separate visible artwork motifs support it. Describe those motifs in visualEntities without relying on its presence in the transcription. Describe typography style, placement and visual emphasis generically. A generic custom name/number claim still requires explicit grounded evidence or store policy. Apply storeProfile.productDescriptionPolicy specifically to draft intro, bullets, guidance and closing. A visual-design-only policy permits visible artwork, distinctive visual details and grounded aesthetic appeal, while excluding materials, dimensions, care, construction, performance, feel and product formats from those Shopify description fields. URLs, filenames, old alt text, source snapshots, historical SEO, performance evidence and operator instructions are unavailable and must not be inferred. Save analysis, research Google Suggest, check keywords, then submit a grounded draft. After submission, poll job_status until REVIEW_READY or NEEDS_CHANGES. On NEEDS_CHANGES, read the complete validation error, remove every reported literal or prohibited term from every reported path, preserve valid checkpoints, and resubmit the complete corrected draft with a new requestId. Never invent materials, variants, certifications or performance claims. AEO summary must have 40–70 words and FAQ 3–5 grounded entries. Server creates JSON-LD. Maintain heartbeat every 60 seconds while actively processing; stop safely on quota/auth errors and resume remaining work. Never approve or publish. Release blocked work using a stable error code only after the permitted repairs cannot resolve the complete reported validation set. Use a new requestId for new content; reuse it only for retries of the identical payload.";
 
-const CUSTOMIZER_AUDIT_INSTRUCTIONS = "When job context supplies customizerAudit, follow its main-image instructions and submit one imageEvidence entry. Apply its renderer instructions for custom designs. Report missing authoritative configuration using error + mark_error while keeping hasVisibleCustomizationEvidence true.";
+const CUSTOMIZER_AUDIT_INSTRUCTIONS = "When context supplies customizerAudit without resolvedStatus, view firstImageId and call job_resolve_customizer before choosing keywords or writing SEO, AEO or tags. Use a short observation and keep_current when the saved form matches the main image, restore_source when the captured source form matches and the current form does not, or static for a fixed design. Use a full audit for a renderer rebuild or error + mark_error for an unresolved configuration issue. Read resolvedStatus in job_get_context after saving and use it consistently across SEO, AEO and tags. Omit the audit from job_submit_draft. When the main image supports a custom design but neither source provides a usable matching form, report CUSTOMIZER_FORM_MISSING only if the tool confirms that the form is missing.";
 
 const CURRENT_WORKFLOW_INSTRUCTIONS = "At the start of every Queue run or resume, read ffp://seo-worker/contracts from the connected server; refresh after reconnecting or schema errors. Read job_get_context for every job and include all fields required by that context. Current crawler classification and Auto SEO require a live Shopify leaf Category and an assessment of every category metafield via job_get_category_metafields. Crawler classification includes image-grounded searchIntents; Auto SEO includes category and tagging with job_get_tag_context, main-image personalization evidence and searchIntents. Structured source/options/customizer fields are scoped exceptions for their declared tasks, not general SEO facts. Follow current schema IDs/hashes; never submit server-derived final/protected tags. Report unsupported server capabilities instead of dropping required tasks or falling back to old schemas. Preserve valid work and repair only reported errors. These rules apply to every store and industry and grant no approval/publication rights.";
 
@@ -92,6 +93,9 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
       CUSTOMIZER_AUDIT_REQUIRED: "Keep the SEO draft. Refresh context, inspect customizerAudit and firstImageId, then include a complete customizerAudit with the same sourceHash and a new requestId.",
       CUSTOMIZER_AUDIT_INVALID: "Repair only customizerAudit against the current context. Preserve the SEO draft and other valid fields, then resubmit with a new requestId.",
       CUSTOMIZER_AUDIT_UNSAFE: "Use the main-image verdict and verify the configuration against current/source JSON. Submit a complete renderer target for rebuild_customizer; use mark_error when authoritative choices, URLs, assets, pricing or placements are unavailable. Never invent product-specific data merely to finish the job.",
+      CUSTOMIZER_FORM_MISSING: "Neither saved snapshot has editable form controls for this visibly custom design. Report CUSTOMIZER_FORM_MISSING for operator review. Do not invent a form or treat the product as static.",
+      SEO_DESCRIPTION_POLICY: "Rewrite only the indicated description fields using visible motifs, composition, and aesthetic details. Leave valid titles, AEO, classification, and keyword checkpoints in place. Submit the full corrected draft with a fresh requestId.",
+      SEO_PERSONALIZATION_UNVERIFIED: "Read the saved Customize decision. If the main image and saved form support an editable control, resolve it first. Otherwise remove the unsupported claims from the listed fields. Preserve all other work.",
       CLASSIFICATION_REQUIRED: "Keep the existing SEO draft. Read job context and submit classification alongside draft/alts: status ready, collections with exact catalog IDs and evidence, productType and reason. Resubmit with a new requestId; do not redo SEO.",
       CLASSIFICATION_INVALID: "Read the classification schema and repair only its fields. Preserve draft/alts and existing checkpoints; resubmit the complete payload with a new requestId.",
       CLASSIFICATION_COLLECTION_INVALID: "Refresh job context. Use distinct exact collection IDs from this store's catalog. Use the collections list for multiple matches. Preserve SEO and resubmit with a new requestId.",
@@ -132,6 +136,7 @@ async function execute(operation: () => Promise<unknown>, observe: (code: string
     return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: { code,
       ...(error instanceof SeoWorkerError && error.reasons ? { reasons: error.reasons } : {}),
       ...(error instanceof PreaureumWalletContentError ? { fields: error.fields } : {}),
+      ...(error instanceof SeoKeywordConflictError ? { rejectedKeywords: error.rejectedKeywords } : {}),
       ...(hints[code] ? { hint: hints[code] } : {}) } }) }] };
   }
 }
@@ -168,6 +173,10 @@ export function createWorkerMcpServer(repository: SeoWorkerRepository, workflow:
   server.registerTool("job_get_tag_context", { description: "Read Auto SEO's live existing tags, operational/collection tags to preserve and actual offered options. Read-only and scoped to the leased product/store; old tag text is not evidence of product themes or personalization.",
     inputSchema: { lease }, annotations: read }, input => safe(() => workflow.tagContext(token, input.lease)));
   server.registerTool("job_save_analysis", { description: "Validate grounded visual evidence, explicit ambiguity state and evidence for every image before saving analysis.", inputSchema: { ...mutation, analysis }, annotations: write }, input => safe(() => workflow.analysis(token, input.lease, input.requestId, input.analysis)));
+  server.registerTool("job_resolve_customizer", { description: "Checkpoint the leased crawler job's Customize form using only the viewed main image. Call before choosing keywords or drafting SEO. On success reread job context for resolvedStatus.",
+    inputSchema: { ...mutation, observation: z.union([z.object({ sourceHash: z.string().length(64), imageId: label,
+      observation: z.string().trim().min(1).max(4000), decision: z.enum(["keep_current", "restore_source", "static"]) }).strict(), customizerAudit]) },
+    annotations: write }, input => safe(() => workflow.resolveCustomizer(token, input.lease, input.requestId, input.observation)));
   server.registerTool("job_research_keywords", { description: "Run real Google Suggest research and checkpoint results.", inputSchema: { ...mutation, seeds: z.array(z.string().min(1).max(120)).min(1).max(5) }, annotations: write }, input => safe(() => workflow.research(token, input.lease, input.requestId, input.seeds)));
   server.registerTool("job_choose_keywords", { description: "Check same-store keyword conflicts before saving selection.", inputSchema: { ...mutation, keywords: z.array(z.string().min(1).max(120)).min(1).max(10), reason: z.string().min(1).max(4000) }, annotations: write }, input => safe(() => workflow.keywords(token, input.lease, input.requestId, input.keywords, input.reason)));
   server.registerTool("job_submit_draft", { description: "Check live source and submit to existing validators, without approval or publication.", inputSchema: { ...mutation, submission }, annotations: write }, input => safe(() => workflow.submit(token, input.lease, input.requestId, input.submission)));

@@ -5,9 +5,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
-import { resolveStoreProfile } from "../../src/modules/seo-content";
+import { checkExternalSeoDraft, resolveStoreProfile } from "../../src/modules/seo-content";
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
-import { applyCustomizerAudit, getCustomizerAuditContext, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
+import { applyCustomizerAudit, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
 import { createWorkerMcpServer } from "../seo-worker/mcp-server";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
@@ -273,6 +273,84 @@ test("legacy and auto SEO jobs do not receive crawler customizer audit", () => {
   const target = job();
   assert.equal(getCustomizerAuditContext({ ...target, execution: { ...target.execution, source: "auto_seo" } }), undefined);
   assert.equal(getCustomizerAuditContext({ ...target, execution: { ...target.execution, originalSnapshot: {} } }), undefined);
+});
+
+test("a main-image observation resolves a matching saved form and identifies missing source data", () => {
+  const target = job();
+  const context = getCustomizerAuditContext(target);
+  assert.ok(context);
+  const observation = { sourceHash: context.sourceHash, imageId: "first", observation: "Editable name panel",
+    decision: "keep_current" };
+  assert.deepEqual(resolveCustomizerObservation(target, observation).normalizedCustomization, current);
+  assert.throws(() => resolveCustomizerObservation(target, { ...observation, imageId: "second" }), /CUSTOMIZER_AUDIT_INVALID/);
+  const missing = { ...target, execution: { ...target.execution,
+    originalSnapshot: { crawlerCustomizerAuditVersion: 2, customization: null, customizationAuditSource: null } } };
+  assert.throws(() => resolveCustomizerObservation(missing, {
+    ...observation, sourceHash: getCustomizerAuditContext(missing)?.sourceHash,
+  }), /CUSTOMIZER_FORM_MISSING/);
+});
+
+test("the saved audit drives SEO and AEO grounding even when the main image only shows the name field", () => {
+  const target = job();
+  const profile = { ...target.input.storeProfile, profileId: "doormats", storeId: "chillgen-real",
+    storeName: "Chillgen", niche: "Doormat", catalogPolicies: [], productDescriptionPolicy: undefined };
+  const input = { ...target.input, niche: "Doormat", storeProfile: profile };
+  const analysis = { physicalProductIdentity: "rectangular doormat", visualEntities: "Great Dane portrait and name field",
+    sceneContext: "A single doormat", confidence: 0.9, reviewRequired: false,
+    typography: { visibleTexts: [], customizationSampleTexts: [], styleSummary: "Decorative type" },
+    shoppingContext: { targetAudience: [], suitableOccasions: [], useCases: [], buyerIntentKeywords: [] },
+    evidence: input.images.map(image => ({ imageId: image.id, observation: "A dog motif" })) };
+  const draft = { productTitle: "Personalized Great Dane Doormat", aeo_faq: [{ question: "What can I change?", answer: "Add your name." }] };
+  assert.deepEqual(checkExternalSeoDraft(input, draft, analysis, false).personalization, [
+    "draft.productTitle makes an unsupported personalization claim",
+    "draft.aeo_faq[0].answer makes an unsupported personalization claim",
+  ]);
+  assert.deepEqual(checkExternalSeoDraft(input, draft, analysis, true).personalization, []);
+});
+
+test("the Preaureum preflight locates disallowed description wording without blocking the product term in the title", () => {
+  const profile = resolveStoreProfile({ storeId: "preaureum_real", profileId: "preaureum-handbags" });
+  assert.ok(profile);
+  const input = { ...job().input, storeProfile: profile };
+  const draft = { productTitle: "Red Cardinal Leather Handbag", intro: "A cardinal against a snowy barn.",
+    bullets: [{ label: "Care", text: "The pocket uses a zipper." }], closing: "A leather handbag with a black handle." };
+  const issues = checkExternalSeoDraft(input, draft, undefined, false).description;
+  for (const [path, term] of [["bullets[0].label", "Care"], ["bullets[0].text", "pocket"],
+    ["bullets[0].text", "zipper"], ["closing", "leather"], ["closing", "handbag"], ["closing", "handle"]]) {
+    assert.ok(issues.some(issue => issue.startsWith(`draft.${path} `) && issue.includes(JSON.stringify(term))));
+  }
+  assert.equal(issues.length, 6);
+});
+
+test("MCP returns only rejected target phrases and keeps research intact on keyword conflicts", async () => {
+  const target = { ...job(), checkpoints: { research: { suggestions: ["floral blanket", "garden throw"] } } };
+  let didSave = false;
+  const repository = {
+    checkpointReceipt: async () => null,
+    readJob: async () => target,
+    saveCheckpoint: async () => { didSave = true; },
+    metrics: { record: async () => undefined },
+  } as unknown as SeoWorkerRepository;
+  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined, checkKeywords: async () => ({
+    revision: 0, previousKeywords: [], semanticMode: "local_with_gpt_review",
+    conflicts: [{ keyword: "floral blanket", matches: [{ url: "https://example.test/other-product",
+      title: "Private product title", primaryKeyword: "floral blanket" }] }, { keyword: "garden throw", matches: [] }],
+  }) });
+  const server = createWorkerMcpServer(repository, workflow, "token");
+  const client = new Client({ name: "keyword-feedback-test", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  try {
+    const result = await client.callTool({ name: "job_choose_keywords", arguments: {
+      lease: { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 },
+      requestId: "keywords", keywords: ["floral blanket", "garden throw"], reason: "Visible garden design",
+    } });
+    assert.equal(result.isError, true);
+    const response = JSON.stringify(result.content);
+    assert.match(response, /rejectedKeywords.*floral blanket/);
+    assert.doesNotMatch(response, /garden throw|Private product title|other-product/);
+    assert.equal(didSave, false);
+  } finally { await client.close(); await server.close(); }
 });
 
 test("SEO submission requires and checkpoints the customizer audit for versioned crawler jobs", async () => {

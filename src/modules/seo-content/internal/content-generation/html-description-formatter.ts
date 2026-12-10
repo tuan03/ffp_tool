@@ -3,6 +3,7 @@ import type { GeneratedBullet, GeneratedContentDraft } from "./content-generatio
 export interface ProductDescriptionFormatOptions {
   readonly includeStyleOptions?: boolean;
   readonly includeGuidance?: boolean;
+  readonly normalizeBulletLabels?: boolean;
 }
 
 /**
@@ -93,7 +94,9 @@ export function formatProductDescriptionHtml(
   if (draft.bullets && draft.bullets.length > 0) {
     const listItems = draft.bullets
       .map((bullet: GeneratedBullet) => {
-        const label = canonicalizeBulletLabel(bullet.label);
+        const label = options.normalizeBulletLabels === false
+          ? bullet.label.trim().replace(/[:\-_]+$/, "")
+          : canonicalizeBulletLabel(bullet.label);
         const text = escapeHtml(bullet.text.trim());
         return `  <li><strong>${escapeHtml(label)}:</strong> ${text}</li>`;
       })

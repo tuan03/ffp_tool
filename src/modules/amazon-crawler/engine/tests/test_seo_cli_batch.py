@@ -365,6 +365,26 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual((saved["tool"], saved["code"], saved["summary"]),
                          ("job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed"))
 
+    def test_keyword_conflict_survives_an_invalid_blocker_until_keywords_are_saved(self):
+        from engine.distributed.seo_cli_gateway import extract_mcp_error
+
+        error_code, summary = extract_mcp_error({"result": {"isError": True, "content": [
+            {"type": "text", "text": '{"error":{"code":"KEYWORD_CONFLICT","rejectedKeywords":["floral blanket","https://private.test/"]}}'}
+        ]}})
+        self.assertEqual(error_code, "KEYWORD_CONFLICT")
+        self.assertEqual(summary, "Từ khóa bị từ chối: floral blanket")
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        ticket = work["ticket"]
+        s.record_tool_error(batch, ticket, "job_choose_keywords", error_code, summary)
+        s.record_tool_error(batch, ticket, "job_report_blocker", "INVALID_BLOCKER", "Unrecognized code")
+        with s.sessions() as db:
+            self.assertEqual(db.get(SeoCliBatch, batch).state["lastToolError"]["code"], "KEYWORD_CONFLICT")
+        s.record_tool_activity(batch, ticket, "job_choose_keywords")
+        with s.sessions() as db:
+            self.assertNotIn("lastToolError", db.get(SeoCliBatch, batch).state)
+
     def test_isolated_no_progress_fails_single_product_and_pauses_after_three_consecutive(self):
         s = self.service
         self.service.gateway.admin.side_effect = None

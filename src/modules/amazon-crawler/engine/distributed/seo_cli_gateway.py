@@ -3,6 +3,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,12 +14,13 @@ from .client_credentials import _NoRedirect
 
 JOB_TOOLS = frozenset(("job_get_context", "job_get_image", "job_search_taxonomy_categories",
                        "job_get_tag_context", "job_get_category_metafields",
-                       "job_save_analysis", "job_research_keywords", "job_choose_keywords", "job_submit_draft", "job_status"))
+                       "job_save_analysis", "job_resolve_customizer", "job_research_keywords", "job_choose_keywords", "job_submit_draft", "job_status"))
 
+SEO_DIAGNOSTIC_CODES = frozenset(("KEYWORD_CONFLICT", "CUSTOMIZER_FORM_MISSING", "SEO_DESCRIPTION_POLICY", "SEO_PERSONALIZATION_UNVERIFIED"))
 
 PRODUCT_BLOCKERS = frozenset(("PRODUCT_IDENTITY_AMBIGUOUS", "IMAGE_UNUSABLE", "STALE_SOURCE",
                               "VALIDATION_REPAIR_EXHAUSTED", "CLASSIFICATION_UNRESOLVED", "CLASSIFICATION_AMBIGUOUS",
-                              "CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED"))
+                              "CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED")) | SEO_DIAGNOSTIC_CODES
 
 
 class GatewayError(RuntimeError):
@@ -133,6 +135,11 @@ def extract_mcp_error(response):
     if not isinstance(err, dict):
         return "TOOL_ERROR", text[:300]
     code = str(err.get("code") or "TOOL_ERROR")[:80]
+    if code == "KEYWORD_CONFLICT" and isinstance(err.get("rejectedKeywords"), list):
+        keywords = [keyword for keyword in err["rejectedKeywords"][:10] if isinstance(keyword, str)
+                    and re.fullmatch(r"[\w '-]{1,120}", keyword) and len(keyword.split()) >= 2]
+        if keywords:
+            return code, ("Từ khóa bị từ chối: " + ", ".join(keywords))[:300]
     reasons = err.get("reasons") if isinstance(err.get("reasons"), list) else []
     detail = "; ".join(str(r) for r in reasons if r) or str(err.get("hint") or text)
     return code, detail[:300]

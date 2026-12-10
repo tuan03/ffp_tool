@@ -115,7 +115,7 @@ export type {
   ClassifiedErrorAction,
   ClassifiedErrorResolution,
 } from "./internal/error-classifier";
-export { validateExternalSeoAnalysis, researchExternalSeo, checkExternalSeoKeywords, hasBlockingSeoKeywordConflict, finalizeExternalSeo, bindExternalSeoProduct } from "./external-seo";
+export { validateExternalSeoAnalysis, researchExternalSeo, checkExternalSeoKeywords, checkExternalSeoDraft, getBlockingSeoKeywords, hasBlockingSeoKeywordConflict, finalizeExternalSeo, bindExternalSeoProduct } from "./external-seo";
 export {
   findPreaureumWalletSubmissionViolations,
   findPreaureumWalletReferences,

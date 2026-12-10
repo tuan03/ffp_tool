@@ -163,7 +163,7 @@ export interface GptSeoJob extends GptSeoEnqueue {
   readonly queueArchivedAt?: number;
   readonly queueArchiveReason?: "OPERATOR_QUEUE_CLEAR";
   readonly shopifySyncStatus?: "SYNCING" | "UNKNOWN" | "SYNCED" | "ROLLED_BACK" | "FAILED";
-  readonly checkpoints: Partial<Record<GptStage, unknown>>;
+  readonly checkpoints: Partial<Record<GptStage | "customizerAudit", unknown>>;
   readonly result?: unknown;
   readonly error?: string;
   /** Titles resolved from this store's catalog when a worker reports a classification blocker. */
