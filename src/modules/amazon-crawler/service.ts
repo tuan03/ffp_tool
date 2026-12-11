@@ -523,6 +523,7 @@ function readSeoQueueHandoff(value: unknown): AmazonCrawlerSeoQueueHandoffSummar
   const notHandedOver = typeof value.notHandedOver === "number" ? value.notHandedOver : 0;
   return {
     totalProducts, handedOver, pending, notHandedOver,
+    ...(typeof value.needsReview === "number" ? { needsReview: value.needsReview } : {}),
     ...(["healthy", "starting", "unavailable"].includes(String(value.workerStatus)) ? { workerStatus: value.workerStatus as AmazonCrawlerSeoQueueHandoffSummary["workerStatus"] } : {}),
     ...(typeof value.skippedExistingShopify === "number" ? { skippedExistingShopify: value.skippedExistingShopify } : {}),
     ...(typeof value.skippedExistingPipeline === "number" ? { skippedExistingPipeline: value.skippedExistingPipeline } : {}),
@@ -1296,6 +1297,15 @@ export function createAmazonCrawlerJobController({
     },
     async delete(jobId) {
       await readJson(await fetchImplementation(jobUrl(jobId), { method: "DELETE" }));
+    },
+    async recoverRugPresets({ jobId, ...input }) {
+      const payload = await readJson(await fetchImplementation(`${jobUrl(jobId)}/recover-rug-presets`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
+      }));
+      if (!isRecord(payload) || typeof payload.eligible !== "number" || typeof payload.recovered !== "number") {
+        throw new AmazonCrawlerServiceError("Invalid rug review response.", "INVALID_ENGINE_RESPONSE");
+      }
+      return { eligible: payload.eligible, recovered: payload.recovered };
     },
     async recoverClearedFamily(input) {
       const payload = await readJson(await fetchImplementation(`${baseUrl}/api/v1/asin-families/recover`, {

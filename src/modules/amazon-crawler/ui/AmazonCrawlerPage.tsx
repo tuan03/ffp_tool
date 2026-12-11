@@ -87,6 +87,7 @@ import {
 } from "./job-cancellation";
 import { resolveCrawlerJobPresentation } from "./crawler-job-presentation";
 import {
+  describeUndelivered,
   crawlerSeoHandoffLabel,
   crawlerSeoHandoffState,
   resolveCrawlerSeoHandoffSummary,
@@ -232,6 +233,15 @@ function progressPhaseLabel(phase: AmazonCrawlerProgress["phase"]): string {
 
 type JobControlTone = "info" | "success" | "error";
 
+const chillgenPresetOptions = [
+  ["Rectangular Area Rug", "DES-01 · Thảm chữ nhật ($31.90–$136.90)"],
+  ["Round Area Rug", "DES-02 · Thảm tròn ($30.90–$124.90)"],
+  ["Shaped Area Rug", "DES-03 · Thảm cắt hình ($24.90–$123.90)"],
+  ["Kitchen Runner", "DES-04A · Thảm bếp Runner ($30.90–$76.90)"],
+  ["Hallway Runner", "DES-04B · Thảm hành lang ($54.90–$84.90)"],
+  ["Doormat", "DES-05 · Thảm chùi chân ($25.90–$34.90)"],
+] as const;
+
 function isActiveCrawlJob(job: AmazonCrawlerJobSnapshot): boolean {
   return ["queued", "running", "waiting_captcha", "cancelling"].includes(job.status);
 }
@@ -302,6 +312,7 @@ export function AmazonCrawlerPage({
   const [asinPreflightMatches, setAsinPreflightMatches] = useState<readonly AmazonAsinPreflightMatch[]>([]);
   const [asinPreflightFamilies, setAsinPreflightFamilies] = useState<readonly AmazonAsinFamilyPreflight[]>([]);
   const [asinPreflightStoreId, setAsinPreflightStoreId] = useState<string | null>(null);
+  const [rugReviewFeedback, setRugReviewFeedback] = useState("");
   const [recoveringFamilyAsin, setRecoveringFamilyAsin] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
   const [isClearingCache, setIsClearingCache] = useState(false);
@@ -1515,6 +1526,31 @@ export function AmazonCrawlerPage({
     }
   }
 
+  async function handleReviewRugFamily(value: string): Promise<void> {
+    const recover = amazonCrawlerJobs?.recoverRugPresets;
+    if (!recover || !selectedProduct || !output || recoveringFamilyAsin || !value) return;
+    const parentAsin = selectedProduct.parentAsin;
+    const input = { jobId: output.jobId, storeId: output.settings.storeId || activeStoreId,
+      parentAsin, sampleId: selectedProduct.id, preset: value };
+    setRecoveringFamilyAsin(parentAsin);
+    try {
+      const preview = await recover({ ...input, apply: false });
+      if (!preview.eligible) {
+        setRugReviewFeedback("Không có mẫu đủ điều kiện theo loại thảm đã chọn.");
+        return;
+      }
+      if (!window.confirm(`Đưa ${preview.eligible} mẫu cùng bằng chứng của ${parentAsin} về SEO Queue?`)) return;
+      const result = await recover({ ...input, apply: true });
+      setRugReviewFeedback(`Đã xếp ${result.recovered} mẫu để bàn giao sang SEO Queue.`);
+      const fresh = await loadAmazonCrawlerJob?.loadJob(input.jobId);
+      if (fresh) updateCrawlerSession({ output: fresh.output, liveProducts: [...fresh.products] });
+    } catch (error) {
+      setRugReviewFeedback(error instanceof Error ? error.message : "Không thể xác nhận loại thảm.");
+    } finally {
+      setRecoveringFamilyAsin(null);
+    }
+  }
+
   async function handleStopJob(jobId: string): Promise<void> {
     if (!amazonCrawlerJobs || controlledJobId) return;
     if (jobId === activeJobId) {
@@ -2310,7 +2346,7 @@ export function AmazonCrawlerPage({
                 <p>
                   SEO Queue: <strong className="text-emerald-700 dark:text-emerald-300">{seoHandoffSummary.handedOver}/{seoHandoffSummary.totalProducts} đã bàn giao</strong>
                   {seoHandoffSummary.pending > 0 ? <> · <strong className="text-blue-700 dark:text-blue-300">{seoHandoffSummary.pending} đang chờ Pipeline</strong></> : null}
-                  {seoHandoffSummary.notHandedOver > 0 ? <> · <strong className="text-rose-700 dark:text-rose-300">{seoHandoffSummary.notHandedOver} chưa bàn giao</strong></> : null}
+                  {seoHandoffSummary.notHandedOver > 0 ? <> · <strong className="text-rose-700 dark:text-rose-300">{describeUndelivered(seoHandoffSummary)}</strong></> : null}
                 </p>
               </div>
             </div>
@@ -2347,7 +2383,7 @@ export function AmazonCrawlerPage({
                       key={product.id}
                       className={`grid w-full grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-lg border p-2 text-left ${isSelected ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60" : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-700"}`}
                       type="button"
-                      onClick={() => handleSelectProduct(product.id)}
+                      onClick={() => { setRugReviewFeedback(""); handleSelectProduct(product.id); }}
                     >
                       {mediaUrl ? <img alt="" className="h-14 w-14 rounded-md bg-white object-contain" src={mediaUrl} /> : <span className="flex h-14 w-14 items-center justify-center rounded-md bg-slate-50 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">No image</span>}
                       <span className="min-w-0">
@@ -2392,6 +2428,21 @@ export function AmazonCrawlerPage({
                     <div className="min-w-0">
                       <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">{selectedProduct.title}</h3>
                       <p className="mt-2 font-mono text-xs text-blue-700 dark:text-blue-300">ASIN gốc: {selectedProduct.parentAsin}</p>
+                      {selectedProduct.pipeline?.needsPreSeoReview && <p className="mt-2 text-sm text-amber-700">
+                        {selectedProduct.pipeline.shopify.error}
+                      </p>}
+                      {selectedProduct.pipeline?.needsPreSeoReview && output?.settings.profileSlug === "chillgen"
+                        && selectedProduct.pipeline.shopify.error?.includes("dòng thảm Chillgen")
+                        && amazonCrawlerJobs?.recoverRugPresets && (
+                        <label className="mt-3 grid gap-1 text-sm">Xác nhận loại thảm cho nhóm cùng bằng chứng
+                          <select className={CRAWLER_FIELD} value="" disabled={recoveringFamilyAsin !== null}
+                            onChange={event => void handleReviewRugFamily(event.target.value)}>
+                            <option value="">Chọn loại để xem số mẫu áp dụng</option>
+                            {chillgenPresetOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      {rugReviewFeedback && <p role="status" className="mt-2 text-sm">{rugReviewFeedback}</p>}
                       <dl className="mt-4 grid gap-x-5 gap-y-2 text-sm sm:grid-cols-2">
                         <div><dt className="text-slate-500 dark:text-slate-400">Matrix</dt><dd>{selectedProduct.variantMatrix.discoveredCount}/{selectedProduct.variantMatrix.expectedCount} · {selectedProduct.variantMatrix.complete ? "Complete" : "Incomplete"}</dd></div>
                         <div><dt className="text-slate-500 dark:text-slate-400">Preset</dt><dd>{selectedProduct.preset ?? "—"}</dd></div>
@@ -2831,12 +2882,7 @@ export function AmazonCrawlerPage({
                         }}
                         className={CRAWLER_FIELD}>
                         <option value="">Tự nhận diện theo từng sản phẩm</option>
-                        <option value="Rectangular Area Rug">DES-01 · Thảm chữ nhật ($31.90–$136.90)</option>
-                        <option value="Round Area Rug">DES-02 · Thảm tròn ($30.90–$124.90)</option>
-                        <option value="Shaped Area Rug">DES-03 · Thảm cắt hình ($24.90–$123.90)</option>
-                        <option value="Kitchen Runner">DES-04A · Thảm bếp Runner ($30.90–$76.90)</option>
-                        <option value="Hallway Runner">DES-04B · Thảm hành lang ($54.90–$84.90)</option>
-                        <option value="Doormat">DES-05 · Thảm chùi chân ($25.90–$34.90)</option>
+                        {chillgenPresetOptions.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                       </select>
                     </label>
                   )}

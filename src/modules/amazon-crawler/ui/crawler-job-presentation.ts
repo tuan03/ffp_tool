@@ -56,6 +56,10 @@ export function resolveCrawlerJobPresentation(job: PresentableJob): CrawlerJobPr
       tone: "success", canPause: false, canCancel: false, hasReachedSeoQueue: false };
   }
   if ((!isBackendActive || hasFinishedCrawling) && handoff && handoff.totalProducts > 0 && handoff.pending === 0) {
+    if (handoff.needsReview) {
+      return { label: `Đã vào SEO Queue ${handoff.handedOver}/${handoff.totalProducts} · ${handoff.needsReview} cần kiểm tra trước SEO`,
+        tone: "warning", canPause: false, canCancel: false, hasReachedSeoQueue: handoff.handedOver > 0 };
+    }
     if (handoff.handedOver === handoff.totalProducts) {
       return {
         label: `Đã bàn giao SEO Queue${countLabel(handoff.handedOver, handoff.totalProducts)}`,

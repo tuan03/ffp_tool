@@ -563,7 +563,7 @@ _CHILLGEN_DIM_PAIR_RE = re.compile(
 )
 
 
-def _chillgen_operator_preset(product_type: str) -> str | None:
+def chillgen_operator_preset(product_type: str) -> str | None:
     normalized = " ".join(str(product_type or "").strip().casefold().split())
     if not normalized:
         return None
@@ -600,6 +600,9 @@ def _extract_chillgen_size_signals(
         for key, raw_value in options.items():
             value = str(raw_value or "").strip()
             if not value:
+                continue
+            # Color and artwork names can contain "round" or dimensions that describe the print.
+            if not re.search(r"\b(?:size|sizes|shape|diameter|dimensions?)\b", str(key), re.I):
                 continue
             combined = f"{key} {value}"
             if _CHILLGEN_ROUND_RE.search(combined):
@@ -662,6 +665,30 @@ def build_chillgen_variants(source_id: str, preset_id: str) -> list[dict[str, An
     return variants
 
 
+CHILLGEN_BATH_REVIEW = "Thảm tắm (Bath Mat) chưa có bộ size và giá trong profile Chillgen."
+
+
+def _corroborated_rug_identity(title: str, bullets: str, candidates: set[str]) -> str | None:
+    """A use list can mention other rug types. Require independent evidence before resolving a conflict."""
+    head = re.split(r"[,;|]|\bsuitable for\b|\bideal for\b|\bfor (?:the )?(?:living room|bedroom|kitchen)\b",
+                    title, maxsplit=1, flags=re.I)[0]
+    if re.search(r"\b(?:and|with)\s+(?:a\s+)?(?:round|door|welcome|area|shaped)|[&/+]\s*(?:a\s+)?(?:round|door|welcome|area|shaped)", head, re.I):
+        return None
+    round_rug = r"\b(?:round|circular)\s+(?:area\s+)?(?:rugs?|carpets?)\b"
+    radial_sizes = re.search(r"\b(?:diameters?|sizes?)\s*(?:to|:|of)?\s*\d+(?:\s*,\s*\d+){2,}\s*(?:ft|feet)\b", bullets, re.I)
+    if (re.search(round_rug, head, re.I) and not _CHILLGEN_DOORMAT_RE.search(head)
+            and (re.search(round_rug, bullets, re.I) or radial_sizes)):
+        choice = CHILLGEN_ROUND_RUG_PRESET_ID
+    elif _CHILLGEN_DOORMAT_RE.match(head.strip()) and _CHILLGEN_DOORMAT_RE.search(bullets):
+        choice = CHILLGEN_DOORMAT_PRESET_ID
+    elif (re.search(r"\barea rugs?\b", head, re.I) and not _CHILLGEN_DOORMAT_RE.search(head)
+          and _extract_chillgen_size_signals([{"options": {"Size": bullets}}])[3]):
+        choice = CHILLGEN_RECT_RUG_PRESET_ID
+    else:
+        return None
+    return choice if choice in candidates else None
+
+
 def build_chillgen_preset_variants(
     source_id: str,
     product_type: str = "",
@@ -670,9 +697,10 @@ def build_chillgen_preset_variants(
     *,
     source_variants: list[dict[str, Any]] | None = None,
     product_details: dict[str, Any] | None = None,
+    bullet_points: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, list[str]]:
     """Resolve Chillgen DES-01..DES-05 preset from operator selection or fail-closed multi-signal evidence."""
-    explicit_preset = _chillgen_operator_preset(product_type)
+    explicit_preset = chillgen_operator_preset(product_type)
     if explicit_preset is not None:
         return build_chillgen_variants(source_id, explicit_preset), explicit_preset, []
 
@@ -731,6 +759,38 @@ def build_chillgen_preset_variants(
         is_explicit_rect = shape_value in {"rectangular", "rectangle"} or has_rect_size
         if is_explicit_rect or _CHILLGEN_AREA_RUG_RE.search(combined_text):
             evidence.add(CHILLGEN_RECT_RUG_PRESET_ID)
+
+    bullets = " ".join(str(point) for point in bullet_points or [])
+    bath_mat = r"\b(?:bath|bathroom)\s+(?:mats?|rugs?)\b"
+    bath_construction = r"\b(?:diatomaceous|absorben\w*|quick[ -]dry|shower)\b"
+    if (re.search(bath_mat, title_text, re.I) and re.search(bath_mat, bullets, re.I)
+            and re.search(bath_construction, bullets, re.I)):
+        return [], None, [CHILLGEN_BATH_REVIEW]
+
+    # Vendor shape and actual size options constrain any textual tie-break.
+    round_shape = shape_value in {"circle", "circular", "round"} or has_round_size
+    rect_shape = shape_value in {"rectangle", "rectangular"} or has_rect_size
+    if round_shape:
+        evidence.add(CHILLGEN_ROUND_RUG_PRESET_ID)
+    if rect_shape and CHILLGEN_ROUND_RUG_PRESET_ID in evidence:
+        evidence.add(CHILLGEN_RECT_RUG_PRESET_ID)
+
+    # A confirmed sold shape can disambiguate location keywords when the product name agrees.
+    if round_shape and not rect_shape and evidence == {CHILLGEN_ROUND_RUG_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID}:
+        primary = re.split(r"[,;|]|\bsuitable for\b|\bideal for\b", title_text, maxsplit=1, flags=re.I)[0]
+        if _CHILLGEN_ROUND_RE.search(primary) and not _CHILLGEN_DOORMAT_RE.search(primary):
+            evidence = {CHILLGEN_ROUND_RUG_PRESET_ID}
+
+    if len(evidence) > 1 and evidence <= {
+        CHILLGEN_RECT_RUG_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID, CHILLGEN_ROUND_RUG_PRESET_ID,
+    }:
+        choice = _corroborated_rug_identity(title_text, bullets, evidence)
+        if choice and not (
+            (choice == CHILLGEN_ROUND_RUG_PRESET_ID and rect_shape)
+            or (choice != CHILLGEN_ROUND_RUG_PRESET_ID and round_shape)
+            or (choice == CHILLGEN_RECT_RUG_PRESET_ID and square_only)
+        ):
+            evidence = {choice}
 
     if len(evidence) != 1:
         ordered_candidates = [

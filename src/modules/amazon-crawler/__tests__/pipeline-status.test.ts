@@ -48,6 +48,13 @@ test("crawler treats a durable external SEO job as the end of its responsibility
   assert.equal(crawlerSeoHandoffLabel(handedOver), "Đã bàn giao SEO Queue");
 });
 
+test("pre-SEO evidence review stays outside the delivered count", () => {
+  const held = pipeline({ status: "waiting_review", needsPreSeoReview: true });
+  assert.equal(crawlerSeoHandoffLabel(held), "Cần kiểm tra trước SEO");
+  const products = [{ pipeline: held }, { pipeline: pipeline() }] as AmazonCrawlerProduct[];
+  assert.deepEqual(summarizeCrawlerSeoHandoffs(products), { handedOver: 1, pending: 0, notHandedOver: 1, needsReview: 1 });
+});
+
 test("crawler keeps the handoff complete while SEO, images, review, and Shopify continue", () => {
   const downstreamStatuses: readonly ProductPipelineMetadata["status"][] = [
     "image_processing", "waiting_review", "sync_queued", "syncing", "shopify_writing", "completed",

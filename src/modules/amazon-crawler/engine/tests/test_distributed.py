@@ -1977,6 +1977,52 @@ class CoordinatorStoreTests(unittest.TestCase):
         self.assertEqual(complete["status"], "review_pending")
         self.assertIn("Đã bàn giao 2/2 sản phẩm sang SEO Queue", complete["progress"]["message"])
 
+    def test_repair_rug_from_saved_evidence_without_recrawl_or_duplicate_enqueue(self):
+        job_id = self.store.create_job({"urls": ["B0REVIEW01"]})["id"]
+        blocker = "Chưa xác định chắc chắn dòng thảm Chillgen (round / doormat)."
+        with self.sessions.begin() as session:
+            session.get(CrawlJob, job_id).settings = {"storeId": "rug-test", "profileSlug": "chillgen"}
+            task = session.scalar(select(CrawlTask).where(CrawlTask.job_id == job_id))
+            for key, title, bullets in [
+                ("round", "Round Rug Suitable for Kitchen Door Mat", ["Soft round area rug"]),
+                ("bath", "Kitchen Rug Bath Mat", ["Absorbent bath mat"]),
+            ]:
+                session.add(CrawlProductItem(id=key, job_id=job_id, task_id=task.id, client_id="client",
+                    lease_id="lease", source_key=key, product_id=key, checksum=key, status="waiting_review",
+                    raw_payload={"id": key, "parentAsin": "parent", "sourceTitle": title, "bulletPoints": bullets,
+                                 "syncBlockers": [blocker], "variants": [], "media": [{"url": "example"}],
+                                 "sourceVariants": [{"options": {"Color": "green"}}]},
+                    last_error={"code": "EVIDENCE_INCOMPLETE"}, shopify_result={"review": {"decision": "pending",
+                    "syncStatus": "failed", "syncBlockers": [blocker]}}))
+        manual = self.store.recover_rug_presets(job_id, "rug-test", actor="test", parent_asin="parent",
+                                               preset="Round Area Rug", sample_id="round")
+        self.assertEqual(manual["eligible"], 1)
+        self.assertEqual(self.store.recover_rug_presets(job_id, "rug-test", actor="test"),
+                         {"eligible": 1, "held": 1, "recovered": 0})
+        self.assertEqual(self.store.recover_rug_presets(job_id, "rug-test", actor="test", apply=True)["recovered"], 1)
+        self.assertEqual(self.store.recover_rug_presets(job_id, "rug-test", actor="test", apply=True)["recovered"], 0)
+        claimed = self.store.claim_product_items(worker_id="test", store_id="rug-test", limit=2)
+        self.assertEqual(len(claimed), 1)
+        self.assertEqual(claimed[0]["stage"], "prepare")
+        self.assertEqual(len(claimed[0]["product"]["variants"]), 5)
+        self.assertNotIn("syncBlockers", claimed[0]["product"])
+        with self.sessions() as session:
+            self.assertEqual(session.get(CrawlProductItem, "round").raw_payload["variants"], [])
+            self.assertIn("Thảm tắm", session.get(CrawlProductItem, "bath").last_error["message"])
+
+    def test_pre_seo_review_is_reported_separately_from_durable_handoff(self):
+        job = self.store.create_job({"urls": ["B0REVIEW01"]})
+        with self.sessions.begin() as session:
+            task = session.scalar(select(CrawlTask).where(CrawlTask.job_id == job["id"]))
+            for suffix, receipt in [("held", {}), ("delivered", {"externalSeo": {"jobId": "seo-1"}})]:
+                session.add(CrawlProductItem(id=suffix, job_id=job["id"], task_id=task.id,
+                    source_key=suffix, product_id=suffix, client_id="client", lease_id="lease", checksum=suffix,
+                    raw_payload={}, status="waiting_review", shopify_result=receipt,
+                    last_error={"code": "EVIDENCE_INCOMPLETE"}))
+        summary = self.store.get_job(job["id"])["seoQueueHandoff"]
+        self.assertEqual(summary, {"totalProducts": 2, "handedOver": 1, "pending": 0,
+                                   "notHandedOver": 1, "needsReview": 1})
+
     def test_external_seo_handoff_finishes_crawler_job_without_stopping_pipeline_claims(self) -> None:
         job = self.store.create_job({"urls": ["B0HANDOFF1", "B0HANDOFF2"]})
         with self.sessions.begin() as session:

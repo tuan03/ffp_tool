@@ -55,6 +55,7 @@ from .variant_presets import (
     PREAUREUM_HANDBAG_WALLET_PRESET_ID,
     PRESET_ID,
     build_chillgen_preset_variants,
+    CHILLGEN_BATH_REVIEW,
     build_jeminise_blanket_variants,
     build_jeminise_preset_variants,
     build_jeminise_variants,
@@ -2517,17 +2518,20 @@ class AmazonCrawler:
                         categories=categories,
                         source_variants=source_variants,
                         product_details=product_details,
+                        bullet_points=bullet_points,
                     )
                     if preset:
                         customization = remove_chillgen_variant_option_choosers(customization)
+                    elif ambiguous_candidates == [CHILLGEN_BATH_REVIEW]:
+                        sync_blockers.append(CHILLGEN_BATH_REVIEW)
                     elif ambiguous_candidates:
                         candidates_text = " / ".join(ambiguous_candidates)
                         sync_blockers.append(
-                            f"Chưa xác định chắc chắn dòng thảm Chillgen ({candidates_text}). Chọn đúng loại thảm cho lô rồi cào lại mẫu này."
+                            f"Chưa xác định chắc chắn dòng thảm Chillgen ({candidates_text}). Mở chi tiết mẫu trong Phiên & kết quả để xác nhận loại thảm."
                         )
                     else:
                         sync_blockers.append(
-                            "Chưa xác định được dòng thảm Chillgen (DES-01 → DES-05). Chọn đúng loại thảm cho lô rồi cào lại mẫu này."
+                            "Chưa xác định được dòng thảm Chillgen (DES-01 → DES-05). Mở chi tiết mẫu trong Phiên & kết quả để xác nhận loại thảm."
                         )
                 else:
                     source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()

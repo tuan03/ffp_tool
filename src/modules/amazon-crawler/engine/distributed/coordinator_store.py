@@ -22,6 +22,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import selectinload
 
 from ..crawler_core import CrawlSettings, normalize_amazon_input
+from ..customization_converter import remove_chillgen_variant_option_choosers
+from ..variant_presets import CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, build_chillgen_preset_variants, build_chillgen_variants, chillgen_operator_preset
 from ..customizer_repair import CUSTOMIZER_REPAIR_BLOCKERS, has_handbag_selector_mismatch, repair_handbag_customizer
 from ..etsy_sources import normalize_etsy_input
 from ..review_engine import normalize_review_source
@@ -1103,6 +1105,100 @@ class CoordinatorStore(CoordinatorObservability):
             and error.get("message") == "GPT SEO job cancelled: Removed from Queue by operator"
         )
 
+    @staticmethod
+    def _apply_saved_rug_preset(raw: dict[str, Any], preset: str) -> dict[str, Any]:
+        product = {**raw, "variants": build_chillgen_variants(raw["id"], preset), "preset": preset,
+                   "customization": remove_chillgen_variant_option_choosers(raw.get("customization"))}
+        product.pop("syncBlockers", None)
+        return product
+
+    def recover_rug_presets(self, job_id: str, store_id: str, *, actor: str, apply: bool = False,
+                            parent_asin: str = "", preset: str = "", sample_id: str = "") -> dict[str, int]:
+        """Rebuild pre-SEO variants only. The normal worker still owns de-duplication and enqueue."""
+        if preset:
+            preset = chillgen_operator_preset(preset) or preset
+        if preset and (preset not in CHILLGEN_PRESETS or not parent_asin or not sample_id):
+            raise ValueError("Chọn một mẫu trong nhóm và một loại thảm hợp lệ.")
+        counts = {"eligible": 0, "held": 0, "recovered": 0}
+        with self.sessions.begin() as session:
+            job = session.get(CrawlJob, job_id)
+            if not job or job.settings.get("storeId") != store_id or job.settings.get("profileSlug") != "chillgen":
+                raise ValueError("Phiên cào không dùng profile Chillgen của store đã chọn.")
+            query = select(CrawlProductItem).where(
+                CrawlProductItem.job_id == job_id, CrawlProductItem.status == "waiting_review",
+                CrawlProductItem.last_error["code"].as_string() == "EVIDENCE_INCOMPLETE",
+                CrawlProductItem.claimed_by.is_(None), CrawlProductItem.claim_expires_at.is_(None),
+            )
+            if parent_asin:
+                query = query.where(CrawlProductItem.raw_payload["parentAsin"].as_string() == parent_asin)
+            signature = None
+            if preset:
+                sample = session.scalar(query.where(CrawlProductItem.product_id == sample_id))
+                if not sample:
+                    raise ValueError("Mẫu đã đổi trạng thái. Hãy tải lại phiên cào.")
+                signature = self._rug_evidence_signature(sample.raw_payload)
+            if apply:
+                query = query.with_for_update()
+            for item in session.scalars(query.order_by(CrawlProductItem.id).execution_options(yield_per=8)):
+                raw = item.raw_payload
+                result = dict(item.shopify_result or {})
+                review = result.get("review") or {}
+                blockers = raw.get("syncBlockers") or []
+                if (len(blockers) != 1 or not isinstance(blockers[0], str)
+                        or not (blockers[0].startswith(("Chưa xác định chắc chắn dòng thảm Chillgen",
+                                                       "Chưa xác định được dòng thảm Chillgen"))
+                                or blockers == [CHILLGEN_BATH_REVIEW])
+                        or review.get("decision") != "pending" or review.get("syncStatus") != "failed"
+                        or (review.get("syncBlockers") not in (blockers, [CHILLGEN_BATH_REVIEW]))
+                        or ((item.normalized_payload or {}).get("syncBlockers", blockers) not in (blockers, [CHILLGEN_BATH_REVIEW]))
+                        or result.get("externalSeo") or result.get("productId") or raw.get("variants")
+                        or raw.get("preset") or not raw.get("sourceVariants") or not raw.get("media")
+                        or (signature and signature != self._rug_evidence_signature(raw))):
+                    continue
+                _, chosen, reasons = build_chillgen_preset_variants(
+                    raw["id"], title=raw.get("sourceTitle", ""), categories=raw.get("categories"),
+                    source_variants=raw["sourceVariants"], product_details=raw.get("productDetails"),
+                    bullet_points=raw.get("bulletPoints"), product_type=job.settings.get("productType") or "",
+                )
+                if preset:
+                    if reasons == [CHILLGEN_BATH_REVIEW] or (chosen and chosen != preset):
+                        continue
+                    if reasons and CHILLGEN_PRESETS[preset]["label"] not in reasons:
+                        continue
+                    chosen = preset
+                if not chosen:
+                    counts["held"] += 1
+                    if apply and reasons == [CHILLGEN_BATH_REVIEW] and review.get("syncBlockers") != reasons:
+                        item.last_error = {"code": "EVIDENCE_INCOMPLETE", "message": reasons[0]}
+                        item.shopify_result = {**result, "review": {**review, "syncBlockers": reasons, "syncError": reasons[0]}}
+                        item.normalized_payload = {**(item.normalized_payload or raw), "syncBlockers": reasons}
+                    continue
+                counts["eligible"] += 1
+                if not apply:
+                    continue
+                item.normalized_payload = self._apply_saved_rug_preset(raw, chosen)
+                result.pop("review")
+                item.shopify_result = {**result, "recoveredRugPreset": chosen}
+                item.status = "received"
+                item.attempt_count = 0
+                item.last_error = item.next_attempt_at = item.completed_at = None
+                self._event(session, job_id, "rug_preset_recovered", {
+                    "productItemId": item.id, "sourceKey": item.source_key, "preset": chosen, "actor": actor,
+                })
+                counts["recovered"] += 1
+                session.flush()
+            if counts["recovered"]:
+                self._refresh_job(session, job_id, serialize_handoff=True)
+        return counts
+
+    @staticmethod
+    def _rug_evidence_signature(product: dict[str, Any]) -> str:
+        sizes = {str(value) for variant in product.get("sourceVariants", [])
+                 for key, value in (variant.get("options") or {}).items()
+                 if key.casefold() in {"shape", "size", "rug shape", "product type"}}
+        return payload_checksum([product.get(key) for key in
+            ("parentAsin", "sourceTitle", "bulletPoints", "productDetails", "categories", "syncBlockers")] + [sorted(sizes)])
+
     def recover_cleared_family(
         self, store_id: str, parent_asin: str, action: str, *, actor: str, reason: str,
         verify_shopify: Callable[[str, str, set[str], set[str]], dict[str, set[str]]] | None = None,
@@ -1491,14 +1587,21 @@ class CoordinatorStore(CoordinatorObservability):
         is_text = (func.jsonb_typeof(external_id) == "string" if isinstance(session.get_bind().dialect, PGDialect)
                    else func.json_type(result, "$.externalSeo.jobId") == "text")
         has_external_job = is_text & (func.length(func.trim(external_id.as_string())) > 0)
-        handed = or_(CrawlProductItem.status.in_(SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES), has_external_job)
+        evidence_review = (
+            (CrawlProductItem.status == "waiting_review")
+            & (func.coalesce(CrawlProductItem.last_error["code"].as_string(), "") == "EVIDENCE_INCOMPLETE")
+            & ~func.coalesce(has_external_job, False)
+        )
+        handed = or_(CrawlProductItem.status.in_(SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES), has_external_job) & ~evidence_review
         failed = CrawlProductItem.status.in_(("failed", "cancelled"))
-        for key, total, delivered, undelivered in session.execute(select(
+        for key, total, delivered, undelivered, review in session.execute(select(
             CrawlProductItem.job_id, func.count(), func.count().filter(handed),
-            func.count().filter(failed, ~func.coalesce(handed, False)),
+            func.count().filter(failed, ~func.coalesce(handed, False)), func.count().filter(evidence_review),
         ).where(CrawlProductItem.job_id.in_(job_ids), *accepted).group_by(CrawlProductItem.job_id)):
-            summaries[key].update(totalProducts=total, handedOver=delivered, notHandedOver=undelivered,
-                                  pending=total - delivered - undelivered)
+            summaries[key].update(totalProducts=total, handedOver=delivered, notHandedOver=undelivered + review,
+                                  pending=total - delivered - undelivered - review)
+            if review:
+                summaries[key]["needsReview"] = review
 
         # A streamed result can repeat the same skip. An accepted item wins, then a Shopify skip.
         source = JobEvent.payload["sourceKey"].as_string()
@@ -3502,6 +3605,12 @@ class CoordinatorStore(CoordinatorObservability):
                 task = session.get(CrawlTask, item.task_id)
                 if task is None:
                     raise RuntimeError(f"Crawl task {item.task_id} is missing for product item {item.id}.")
+                if is_sync_claim or external_seo:
+                    product = item.normalized_payload or item.raw_payload
+                elif pipeline_result.get("recoveredRugPreset") in CHILLGEN_PRESETS:
+                    product = self._apply_saved_rug_preset(item.raw_payload, pipeline_result["recoveredRugPreset"])
+                else:
+                    product = item.raw_payload
                 claimed.append({
                     "id": item.id,
                     "jobId": item.job_id,
@@ -3521,7 +3630,7 @@ class CoordinatorStore(CoordinatorObservability):
                     "inputAsin": task.asin,
                     "sourcePlatform": task.source_platform,
                     "sourceProductId": task.source_product_id,
-                    "product": (item.normalized_payload or item.raw_payload) if (is_sync_claim or external_seo) else item.raw_payload,
+                    "product": product,
                     "assetsNormalized": int((pipeline_result.get("seo") or {}).get("assetsNormalized") or 0),
                     "settings": job_settings,
                     "review": review if is_sync_claim else None,
@@ -6457,6 +6566,8 @@ class CoordinatorStore(CoordinatorObservability):
         product["sourceKey"] = item.source_key
         product["pipeline"] = {
             "status": item.status,
+            "needsPreSeoReview": item.status == "waiting_review" and (item.last_error or {}).get("code") == "EVIDENCE_INCOMPLETE"
+                                 and not (pipeline_result.get("externalSeo") or {}).get("jobId"),
             "normalization": {
                 "status": "completed" if item.normalized_payload is not None else (
                     "running" if item.status == "normalizing" else "pending"

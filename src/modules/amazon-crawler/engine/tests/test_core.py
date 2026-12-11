@@ -2693,6 +2693,27 @@ class CoreTests(unittest.TestCase):
         self.assertEqual((variants, preset), ([], None))
         self.assertEqual(len(ambiguous), 2)
 
+    def test_chillgen_separates_product_identity_from_secondary_uses(self):
+        from engine.variant_presets import (
+            build_chillgen_preset_variants, CHILLGEN_ROUND_RUG_PRESET_ID,
+            CHILLGEN_RECT_RUG_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID,
+        )
+        cases = [
+            ("Round Rug Suitable for Bedroom Kitchen Door Mat", ["Soft round area rugs"], {}, CHILLGEN_ROUND_RUG_PRESET_ID),
+            ("Dragon Area Rug, Nursery Door Mat", ["Available sizes: 3x5 ft, 4x6 ft"], {}, CHILLGEN_RECT_RUG_PRESET_ID),
+            ("Doormat Custom Name Floor Door Mat Area Rug for Entrance", ["Entrance doormat"], {}, CHILLGEN_DOORMAT_PRESET_ID),
+            ("Round Rug Suitable for a Door Mat", ["Available sizes: 2, 3, 5, 7 ft"], {}, CHILLGEN_ROUND_RUG_PRESET_ID),
+            ("Round Rug Suitable for a Door Mat", [], {"Shape": "Round"}, CHILLGEN_ROUND_RUG_PRESET_ID),
+            ("Round Rug Doormat Set", ["Soft round rug"], {}, None),
+            ("Door Mat Kitchen Rug Bath Mat", ["Absorbent diatomaceous earth bath mat"], {}, None),
+            ("Round Rug Suitable for Bedroom Door Mat", ["Soft round rug"], {"Shape": "Rectangular"}, None),
+            ("Round Rug and Doormat Set", ["A soft round rug"], {}, None),
+        ]
+        for title, bullets, details, expected in cases:
+            with self.subTest(title=title):
+                _, preset, _ = build_chillgen_preset_variants("group", title=title, bullet_points=bullets, product_details=details)
+                self.assertEqual(preset, expected)
+
     def test_chillgen_profile_strips_variant_choosers_but_keeps_free_personalization(self) -> None:
         raw_customization = {
             "customizationData": {

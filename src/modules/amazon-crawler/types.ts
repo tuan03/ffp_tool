@@ -233,6 +233,7 @@ export type ProductPipelineStatus =
   | "cancelled";
 
 export interface ProductPipelineMetadata {
+  needsPreSeoReview?: boolean;
   status: ProductPipelineStatus;
   normalization: {
     status: "pending" | "running" | "completed";
@@ -562,6 +563,7 @@ export interface AmazonCrawlerSeoQueueHandoffSummary {
   handedOver: number;
   pending: number;
   notHandedOver: number;
+  needsReview?: number;
   skippedExistingShopify?: number;
   skippedExistingPipeline?: number;
   totalDetected?: number;
@@ -653,6 +655,8 @@ export interface AmazonCrawlerJobController {
   replace(jobId: string, input: AmazonCrawlerInput): Promise<AmazonCrawlerJobSnapshot>;
   archive(jobId: string): Promise<void>;
   delete(jobId: string): Promise<void>;
+  recoverRugPresets?(input: { jobId: string; storeId: string; parentAsin: string; sampleId: string; preset: string; apply: boolean }):
+    Promise<{ eligible: number; recovered: number }>;
   recoverClearedFamily?(input: {
     storeId: string;
     parentAsin: string;

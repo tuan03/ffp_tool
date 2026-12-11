@@ -1,5 +1,7 @@
 import type { AmazonCrawlerProgress, AmazonCrawlerSeoQueueHandoffSummary } from "../types";
 
+import { describeUndelivered } from "./pipeline-status";
+
 export interface CrawlStatus {
   readonly title: string;
   readonly detail: string;
@@ -50,7 +52,7 @@ export function resolveCrawlStatus(input: {
     batch?.notFound ? `${batch.notFound} link có ASIN không tồn tại (đã bỏ qua)` : null,
     summary.totalProducts > 0 ? `Đã bàn giao ${summary.handedOver}/${summary.totalProducts} sản phẩm` : `Bàn giao mới: 0 sản phẩm`,
     summary.pending > 0 ? `${summary.pending} đang chuẩn bị` : null,
-    summary.notHandedOver > 0 ? `${summary.notHandedOver} chưa bàn giao` : null,
+    summary.notHandedOver > 0 ? describeUndelivered(summary) : null,
     summary.skippedExistingShopify ? `${summary.skippedExistingShopify} sản phẩm bỏ qua: đã có Shopify` : null,
     summary.skippedExistingPipeline ? `${summary.skippedExistingPipeline} sản phẩm bỏ qua: đã có trong Queue/Review` : null,
   ].filter(Boolean).join(" · ");

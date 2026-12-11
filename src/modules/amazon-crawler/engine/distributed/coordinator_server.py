@@ -1062,6 +1062,18 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     def require_dlq_operator(request: Request) -> str:
         return require_operator_actor(request)
 
+    @app.post("/api/v1/crawl-jobs/{job_id}/recover-rug-presets")
+    async def recover_rug_presets(job_id: str, request: Request, payload: dict[str, Any]) -> dict[str, int]:
+        actor = require_operator_actor(request)
+        try:
+            return await asyncio.to_thread(
+                store.recover_rug_presets, job_id, str(payload.get("storeId") or ""), actor=actor,
+                apply=payload.get("apply") is True, parent_asin=str(payload.get("parentAsin") or ""),
+                preset=str(payload.get("preset") or ""), sample_id=str(payload.get("sampleId") or ""),
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
     @app.post("/api/v1/asin-families/recover")
     async def recover_cleared_family(request: Request, payload: dict[str, Any]) -> dict[str, int]:
         actor = require_operator_actor(request)
