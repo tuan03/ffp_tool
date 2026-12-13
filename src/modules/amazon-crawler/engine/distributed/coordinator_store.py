@@ -5244,19 +5244,54 @@ class CoordinatorStore(CoordinatorObservability):
             expired = [job.id for job in session.scalars(select(CrawlJob).where(CrawlJob.status.in_(["queued", "running"])))
                        if now >= _as_utc(job.created_at) + timedelta(seconds=float(job.settings.get("jobTimeoutSeconds", 21600)))]
         for job_id in expired:
+            should_cancel_job = False
             with self.sessions.begin() as session:
                 job = session.get(CrawlJob, job_id)
                 if job is None or job.status not in {"queued", "running"}:
                     continue
-                elapsed = (now - _as_utc(job.created_at)).total_seconds()
-                error = CrawlTimeout("job", started=time.monotonic() - elapsed).as_error("")
+                items = session.scalars(select(CrawlProductItem).where(CrawlProductItem.job_id == job_id)).all()
+                preserved_items = [
+                    item for item in items
+                    if item.status in SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES
+                    or bool(((item.shopify_result or {}).get("externalSeo") or {}).get("jobId"))
+                ]
                 tasks = session.scalars(select(CrawlTask).where(CrawlTask.job_id == job_id)).all()
                 unfinished = [task for task in tasks if task.status not in TERMINAL_TASK_STATUSES]
+                if preserved_items and not unfinished:
+                    # Crawl tasks already finished; never time out products waiting for external SEO or auto-sync.
+                    continue
+                elapsed = (now - _as_utc(job.created_at)).total_seconds()
+                error = CrawlTimeout("job", started=time.monotonic() - elapsed).as_error("")
+                if preserved_items:
+                    # Time out only unfinished crawl tasks so handed-off SEO/auto-sync items are never cancelled or purged.
+                    for task in unfinished:
+                        task.last_error = {**error, "source": task.source}
+                        task.status = "failed"
+                        task.lease_expires_at = None
+                        task.completed_at = now
+                        if task.lease_id:
+                            attempt = session.scalar(select(TaskAttempt).where(TaskAttempt.lease_id == task.lease_id))
+                            if attempt is not None:
+                                attempt.status = "failed"
+                                attempt.finished_at = now
+                    control = session.get(CrawlJobControl, job_id)
+                    if control is not None and control.state in {"pausing", "paused"}:
+                        control.state = "active"
+                        control.updated_at = now
+                    self._event(session, job_id, "job_timed_out", {
+                        **error,
+                        "preservedProducts": len(preserved_items),
+                        "timedOutTasks": len(unfinished),
+                    })
+                    self._refresh_job(session, job_id, serialize_handoff=True)
+                    continue
                 for task in unfinished or tasks[:1]:
                     task.last_error = {**error, "source": task.source}
                 self._event(session, job_id, "job_timed_out", error)
-            # Reuse Stop's handling of in-flight Shopify writes and agent acknowledgements; it preserves product caches.
-            self.cancel_job(job_id)
+                should_cancel_job = True
+            if should_cancel_job:
+                # Reuse Stop's handling of in-flight Shopify writes and agent acknowledgements; it preserves product caches.
+                self.cancel_job(job_id)
 
     def reap_expired(self) -> dict[str, int]:
         now = utc_now()
@@ -5903,7 +5938,14 @@ class CoordinatorStore(CoordinatorObservability):
         """Remove terminally stopped jobs while retaining tombstones and Shopify mappings."""
         with self.sessions.begin() as session:
             job_ids = list(session.scalars(select(CrawlJob.id).where(CrawlJob.status == "cancelled")).all())
+            purged = 0
             for job_id in job_ids:
+                has_active_products = session.scalar(select(CrawlProductItem.id).where(
+                    CrawlProductItem.job_id == job_id,
+                    CrawlProductItem.status.not_in(TERMINAL_PRODUCT_STATUSES),
+                ).limit(1)) is not None
+                if has_active_products:
+                    continue
                 control = session.get(CrawlJobControl, job_id)
                 cancellation_id = control.cancellation_id if control and control.cancellation_id else _id()
                 session.merge(DeletedCrawlJob(
@@ -5913,7 +5955,8 @@ class CoordinatorStore(CoordinatorObservability):
                     expires_at=utc_now() + timedelta(days=TOMBSTONE_RETENTION_DAYS),
                 ))
                 self._purge_job_rows(session, job_id)
-            return len(job_ids)
+                purged += 1
+            return purged
 
     def assert_job_deletable(self, job_id: str) -> bool:
         with self.sessions.begin() as session:

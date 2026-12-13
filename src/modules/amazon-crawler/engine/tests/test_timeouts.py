@@ -458,3 +458,120 @@ class CoordinatorTimeoutTests(unittest.TestCase):
             self.assertFalse(result["errors"][0]["isRetryable"])
             self.assertEqual(store.job_summary(job["id"])["errors"], 1)
             engine.dispose()
+
+    def test_job_timeout_preserves_external_seo_items_and_never_purges_them(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from engine.distributed.coordinator_models import (
+            Base, CrawlJob, CrawlProductItem, CrawlTask,
+        )
+        from engine.distributed.coordinator_store import CoordinatorStore
+        from engine.distributed.protocol import utc_now
+
+        with tempfile.TemporaryDirectory() as directory:
+            engine = create_engine(f"sqlite:///{Path(directory) / 'coord_preserve.db'}")
+            Base.metadata.create_all(engine)
+            sessions = sessionmaker(bind=engine, future=True)
+            store = CoordinatorStore(sessions)
+            now = utc_now()
+            with patch("engine.distributed.coordinator_store.utc_now", return_value=now):
+                job = store.create_job({
+                    "urls": ["B012345678", "B099999999"],
+                    "jobTimeoutSeconds": 5,
+                    "autoSyncAfterSeo": True,
+                })
+            with sessions.begin() as session:
+                tasks = session.query(CrawlTask).filter_by(job_id=job["id"]).order_by(CrawlTask.ordinal).all()
+                tasks[0].status = "completed"
+                tasks[0].completed_at = now
+                tasks[1].status = "queued"
+                session.get(CrawlJob, job["id"]).status = "running"
+                session.add(CrawlProductItem(
+                    id="cpi-handed-off",
+                    job_id=job["id"],
+                    task_id=tasks[0].id,
+                    source_key="amazon:B012345678:color:red",
+                    product_id="prod-1",
+                    client_id="client-1",
+                    lease_id="lease-1",
+                    checksum="chk-1",
+                    raw_payload={"asin": "B012345678"},
+                    normalized_payload={"asin": "B012345678"},
+                    status="retry_wait",
+                    next_attempt_at=now + timedelta(minutes=5),
+                    shopify_result={"externalSeo": {"jobId": "gpt-job-1", "provider": "codex_mcp"}},
+                    received_at=now,
+                ))
+
+            with patch("engine.distributed.coordinator_store.utc_now", return_value=now + timedelta(seconds=6)):
+                store.reap_expired()
+                purged = store.purge_stopped_jobs()
+
+            self.assertEqual(purged, 0)
+            with sessions() as session:
+                refreshed_job = session.get(CrawlJob, job["id"])
+                self.assertIsNotNone(refreshed_job)
+                self.assertEqual(refreshed_job.status, "review_pending")
+                tasks = session.query(CrawlTask).filter_by(job_id=job["id"]).order_by(CrawlTask.ordinal).all()
+                self.assertEqual(tasks[0].status, "completed")
+                self.assertEqual(tasks[1].status, "failed")
+                self.assertEqual(tasks[1].last_error["stage"], "job")
+                item = session.get(CrawlProductItem, "cpi-handed-off")
+                self.assertIsNotNone(item)
+                self.assertEqual(item.status, "retry_wait")
+            engine.dispose()
+
+    def test_job_timeout_skips_job_whose_crawl_tasks_already_finished_and_purge_guards_waiting_review(self) -> None:
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from engine.distributed.coordinator_models import (
+            Base, CrawlJob, CrawlProductItem, CrawlTask,
+        )
+        from engine.distributed.coordinator_store import CoordinatorStore
+        from engine.distributed.protocol import utc_now
+
+        with tempfile.TemporaryDirectory() as directory:
+            engine = create_engine(f"sqlite:///{Path(directory) / 'coord_wait.db'}")
+            Base.metadata.create_all(engine)
+            sessions = sessionmaker(bind=engine, future=True)
+            store = CoordinatorStore(sessions)
+            now = utc_now()
+            with patch("engine.distributed.coordinator_store.utc_now", return_value=now):
+                job = store.create_job({"urls": ["B012345678"], "jobTimeoutSeconds": 5})
+            with sessions.begin() as session:
+                task = session.query(CrawlTask).filter_by(job_id=job["id"]).one()
+                task.status = "completed"
+                task.completed_at = now
+                session.get(CrawlJob, job["id"]).status = "running"
+                session.add(CrawlProductItem(
+                    id="cpi-syncing",
+                    job_id=job["id"],
+                    task_id=task.id,
+                    source_key="amazon:B012345678:color:blue",
+                    product_id="prod-2",
+                    client_id="client-1",
+                    lease_id="lease-2",
+                    checksum="chk-2",
+                    raw_payload={"asin": "B012345678"},
+                    normalized_payload={"asin": "B012345678"},
+                    status="syncing",
+                    shopify_result={"externalSeo": {"jobId": "gpt-job-2", "provider": "codex_mcp"}},
+                    received_at=now,
+                ))
+
+            with patch("engine.distributed.coordinator_store.utc_now", return_value=now + timedelta(seconds=6)):
+                store.reap_expired()
+
+            with sessions() as session:
+                self.assertEqual(session.get(CrawlJob, job["id"]).status, "running")
+                self.assertEqual(session.get(CrawlProductItem, "cpi-syncing").status, "syncing")
+
+            # Also verify purge_stopped_jobs refuses to purge a cancelled job that still has waiting_review items
+            with sessions.begin() as session:
+                session.get(CrawlJob, job["id"]).status = "cancelled"
+                session.get(CrawlProductItem, "cpi-syncing").status = "waiting_review"
+            self.assertEqual(store.purge_stopped_jobs(), 0)
+            with sessions() as session:
+                self.assertIsNotNone(session.get(CrawlJob, job["id"]))
+                self.assertIsNotNone(session.get(CrawlProductItem, "cpi-syncing"))
+            engine.dispose()
