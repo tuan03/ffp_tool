@@ -3,7 +3,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 from bs4 import BeautifulSoup
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
-from ..retry_policy import AmazonAccessCooldown
+from ..retry_policy import AmazonAccessCooldown, FetchFailure
 from .discovery_ai import ask
 
 
@@ -56,23 +56,30 @@ def needs_photo(work, title, verdict):
             and not re.search(r"\b(tote|briefcase|backpack)s?\b", intent, re.I))
 
 
-def browser_pool(config):
-    captcha_timeout = 30 if config.limits.headless else 90
+def browser_pool(config, *, on_captcha=None, on_verified=None):
+    captcha_timeout = 30 if config.limits.headless else 180
     return PlaywrightPool(profile_root=config.data_directory / "discovery-browser", profiles=1,
-                          tabs_per_profile=1, headless=config.limits.headless, captcha_timeout=captcha_timeout, zip_code="90001")
+                          tabs_per_profile=1, headless=config.limits.headless, captcha_timeout=captcha_timeout,
+                          zip_code="90001", on_captcha=on_captcha, on_verified=on_verified)
 
 
-async def perform(work, config):
+def _is_captcha_error(error):
+    return isinstance(error, (CaptchaTimeout, AmazonAccessCooldown)) or (
+        isinstance(error, FetchFailure) and error.reason in ("captcha", "captcha_skipped")
+    )
+
+
+async def perform(work, config, *, on_captcha=None, on_verified=None):
     if work.get("products"):
         rows = [dict(row) for row in work["products"]]
         resolved = {}
         for row in rows:
             if len(row["title"].split()) >= 4:
                 continue
-            pool = browser_pool(config)
+            pool = browser_pool(config, on_captcha=on_captcha, on_verified=on_verified)
             try:
-                html = await asyncio.wait_for(pool.read_discovery_page("https://www.amazon.com/dp/" + row["asin"]), 45)
-            except CaptchaTimeout:
+                html = await asyncio.wait_for(pool.read_discovery_page("https://www.amazon.com/dp/" + row["asin"]), 240)
+            except (CaptchaTimeout, AmazonAccessCooldown, FetchFailure):
                 break
             except (TimeoutError, RuntimeError):
                 continue
@@ -99,18 +106,18 @@ async def perform(work, config):
         return {"assessments": assessments}
     if work.get("expandAsin"):
         seed_asin = str(work["expandAsin"]).strip().upper()
-        pool = browser_pool(config)
+        pool = browser_pool(config, on_captcha=on_captcha, on_verified=on_verified)
         try:
             expanded = await asyncio.wait_for(
                 pool.read_discovery_similar_items(
                     seed_asin,
-                    max_carousel_pages=int(work.get("maxCarouselPages") or 3),
+                    max_carousel_pages=int(work.get("maxCarouselPages") or 10),
                 ),
-                150,
+                300,
             )
-        except (CaptchaTimeout, AmazonAccessCooldown) as error:
-            raise ValueError("Amazon yêu cầu xác minh truy cập. Hãy hoàn tất xác minh trên trình duyệt của máy Windows rồi bấm Tiếp tục.") from error
         except Exception as error:
+            if _is_captcha_error(error):
+                raise ValueError("Hết thời gian chờ xác minh CAPTCHA trên máy Windows (3 phút). Hãy hoàn tất xác minh trên trình duyệt rồi bấm Tiếp tục.") from error
             detail = str(error).strip()[:160]
             suffix = f" ({detail})" if detail else ""
             raise ValueError(f"Chưa đọc được sản phẩm tương tự từ {seed_asin}{suffix}.") from error
@@ -124,14 +131,14 @@ async def perform(work, config):
     if work["keyword"] is None:
         plan = await ask(work)
         return {"queries": plan.get("queries"), "requestedCount": plan.get("requestedCount")}
-    pool = browser_pool(config)
+    pool = browser_pool(config, on_captcha=on_captcha, on_verified=on_verified)
     url = "https://www.amazon.com/s?" + urlencode({"k": work["keyword"], "page": work["page"],
                                                     "language": "en_US", "currency": "USD"})
     try:
-        html = await asyncio.wait_for(pool.read_discovery_page(url), 120)
-    except (CaptchaTimeout, AmazonAccessCooldown) as error:
-        raise ValueError("Amazon yêu cầu xác minh truy cập. Hãy hoàn tất xác minh trên trình duyệt của máy Windows rồi bấm Tiếp tục.") from error
+        html = await asyncio.wait_for(pool.read_discovery_page(url), 300)
     except Exception as error:
+        if _is_captcha_error(error):
+            raise ValueError("Hết thời gian chờ xác minh CAPTCHA trên máy Windows (3 phút). Hãy hoàn tất xác minh trên trình duyệt rồi bấm Tiếp tục.") from error
         raise ValueError("Chưa mở được trang Amazon hoặc chưa xác nhận được ZIP Mỹ 90001.") from error
     rows, more = parse_results(html)
     return {"rows": rows, "more": more}

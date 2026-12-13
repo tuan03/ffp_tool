@@ -13,7 +13,7 @@ ASIN_IN_URL = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.I)
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 VALID_MODES = ("keyword_expand", "keyword_only", "similar_from_seeds")
 DEFAULT_MAX_SEARCH_PAGES = 3
-DEFAULT_MAX_CAROUSEL_PAGES = 3
+DEFAULT_MAX_CAROUSEL_PAGES = 10
 DEFAULT_MAX_SEEDS_PER_QUERY = 6
 DEFAULT_MAX_EXPAND_DEPTH = 1
 
@@ -222,7 +222,7 @@ class Discovery:
                 titles = collections(store)
             except (ValueError, KeyError, TypeError) as error:
                 raise HTTPException(502, "Chưa tải được collection của store. Hãy thử lại.") from error
-        max_carousel_pages = max(1, min(5, int(getattr(body, "maxCarouselPages", None) or DEFAULT_MAX_CAROUSEL_PAGES)))
+        max_carousel_pages = max(1, min(12, int(getattr(body, "maxCarouselPages", None) or DEFAULT_MAX_CAROUSEL_PAGES)))
         raw_max_pages = getattr(body, "maxSearchPages", None)
         with self.fleet.lock, self.sessions.begin() as session:
             execution = {"runner": runner, "model": model, "effort": body.effort}
@@ -361,11 +361,19 @@ class Discovery:
         self.verify(run_id, lease=lease)
         return None, run_id
 
+    def set_captcha_waiting(self, agent, run_id, lease, waiting):
+        with self.sessions.begin() as session:
+            run = session.scalar(select(Run).where(Run.id == run_id).with_for_update())
+            if not run or run.agent != agent or run.status != "running" or run.lease != lease:
+                return False
+            run.state = {**run.state, "waitingCaptcha": bool(waiting)}
+            return True
+
     def disconnected(self, agent):
         with self.sessions.begin() as session:
             for run in session.scalars(select(Run).where(Run.agent == agent, Run.status.in_(["running", "queued"])).with_for_update()):
                 run.lease, run.status = "", "paused"
-                run.state = {**run.state, "reason": "Agent mất kết nối. Có thể tiếp tục từ trang đã lưu."}
+                run.state = {**run.state, "waitingCaptcha": False, "reason": "Agent mất kết nối. Có thể tiếp tục từ trang đã lưu."}
 
     def receive(self, agent, msg):
         with self.sessions.begin() as session:
@@ -373,6 +381,7 @@ class Discovery:
             if run.agent != agent or run.status != "running" or run.lease != msg.get("lease"):
                 return False
             state = dict(run.state)
+            state["waitingCaptcha"] = False
             run.lease = ""
             mode = state.get("mode", "keyword_only")
             try:

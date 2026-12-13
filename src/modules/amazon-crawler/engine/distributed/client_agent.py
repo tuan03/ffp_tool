@@ -1583,9 +1583,40 @@ class DistributedCrawlerAgent:
             elapsed += 2
 
     async def _discover(self, work):
+        discovery_captcha_active = False
+
+        def handle_discovery_captcha(_url: str) -> None:
+            nonlocal discovery_captcha_active
+            discovery_captcha_active = True
+            self._captcha_waiting = True
+            self._publish_status()
+            self.outbound_queue.put_nowait({
+                "type": "discovery_captcha",
+                "id": work["id"],
+                "lease": work["lease"],
+                "waiting": True,
+            })
+
+        def handle_discovery_verified(_url: str) -> None:
+            nonlocal discovery_captcha_active
+            discovery_captcha_active = False
+            self._captcha_waiting = False
+            self._publish_status()
+            self.outbound_queue.put_nowait({
+                "type": "discovery_captcha",
+                "id": work["id"],
+                "lease": work["lease"],
+                "waiting": False,
+            })
+
         try:
             self._dashboard_update("cli_activity", {**work, "kind": "discovery", "status": "running"})
-            reply = await perform_discovery(self._local_cli_work(work, "discovery"), self.config)
+            reply = await perform_discovery(
+                self._local_cli_work(work, "discovery"),
+                self.config,
+                on_captcha=handle_discovery_captcha,
+                on_verified=handle_discovery_verified,
+            )
         except CliError as error:
             reply = {"error": REASONS.get(str(error), "CLI chưa hoàn tất phân tích.")}
         except asyncio.CancelledError:
@@ -1595,6 +1626,9 @@ class DistributedCrawlerAgent:
         except Exception:
             reply = {"error": "Agent chưa hoàn thành bước tìm. Kiểm tra CLI, trình duyệt và kết nối rồi tiếp tục."}
         finally:
+            if discovery_captcha_active:
+                self._captcha_waiting = False
+                self._publish_status()
             self._discovery_lease = None
             self._discovery_runner = None
             self._discovery_task = None

@@ -25,7 +25,7 @@ class DiscoveryRequest(BaseModel):
     request: str = Field(default="", max_length=2000)
     target: int | None = Field(default=None, ge=1)
     maxSearchPages: int | None = Field(default=None, ge=1, le=10)
-    maxCarouselPages: int | None = Field(default=None, ge=1, le=5)
+    maxCarouselPages: int | None = Field(default=None, ge=1, le=12)
     seedSource: Literal["shopify", "manual"] | None = None
     seedAsins: list[str] = Field(default_factory=list, max_length=50)
     seedFilter: str = Field(default="", max_length=200)

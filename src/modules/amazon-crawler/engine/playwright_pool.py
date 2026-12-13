@@ -1127,13 +1127,13 @@ class PlaywrightPool:
         self,
         asin: str,
         *,
-        max_carousel_pages: int = 3,
+        max_carousel_pages: int = 10,
     ) -> dict[str, Any]:
         """Open /dp/{ASIN}, scroll to trigger lazy carousels, and paginate organic similar widgets."""
         from .distributed.discovery_similar import classify_carousel_heading, parse_similar_cards
 
         normalized_asin = str(asin or "").strip().upper()
-        max_pages = max(1, min(5, int(max_carousel_pages or 3)))
+        max_pages = max(1, min(12, int(max_carousel_pages or 10)))
         url = f"https://www.amazon.com/dp/{normalized_asin}?language=en_US&currency=USD"
         allow_manual = not self.headless
         try:
@@ -1166,9 +1166,12 @@ class PlaywrightPool:
 
             merged: dict[str, dict[str, str]] = {}
             carousels_read = 0
+            carousel_pages_read = 0
             containers = page.locator(".a-carousel-container")
             count = await containers.count()
             for idx in range(count):
+                if len(merged) >= 250:
+                    break
                 container = containers.nth(idx)
                 try:
                     meta = await container.evaluate(
@@ -1197,20 +1200,43 @@ class PlaywrightPool:
                 carousels_read += 1
                 try:
                     await container.scroll_into_view_if_needed(timeout=4000)
-                    await asyncio.sleep(0.35)
+                    await asyncio.sleep(0.4)
                 except Exception:
                     pass
+                seen_page_labels: set[str] = set()
+                stale_clicks = 0
                 for page_idx in range(max_pages):
-                    before_count = len(merged)
+                    if len(merged) >= 250:
+                        break
                     try:
-                        fragment = await container.evaluate("(el) => el.outerHTML")
+                        snapshot = await container.evaluate(
+                            """(el) => ({
+                                pageLabel: (el.querySelector('.a-carousel-page-count')?.innerText || '').trim(),
+                                cardCount: el.querySelectorAll('li.a-carousel-card a[href*="/dp/"], li.a-carousel-card a[href*="/gp/product/"]').length,
+                                html: el.outerHTML
+                            })"""
+                        )
                     except Exception:
                         break
-                    for item in parse_similar_cards(fragment, seed_asin=normalized_asin, carousel=kind):
-                        merged.setdefault(item["asin"], item)
-                    if page_idx > 0 and len(merged) == before_count:
+                    page_label = str(snapshot.get("pageLabel") or "").strip()
+                    if page_idx > 0 and page_label and page_label in seen_page_labels:
+                        # Carousel wrapped back to an already-visited page (e.g., Page 1 of 3).
                         break
-                    if page_idx + 1 >= max_pages:
+                    if page_label:
+                        seen_page_labels.add(page_label)
+                    before_count = len(merged)
+                    for item in parse_similar_cards(str(snapshot.get("html") or ""), seed_asin=normalized_asin, carousel=kind):
+                        if len(merged) >= 250:
+                            break
+                        merged.setdefault(item["asin"], item)
+                    carousel_pages_read += 1
+                    if page_idx > 0 and len(merged) == before_count:
+                        stale_clicks += 1
+                        if stale_clicks >= 2:
+                            break
+                    else:
+                        stale_clicks = 0
+                    if page_idx + 1 >= max_pages or len(merged) >= 250:
                         break
                     next_btn = container.locator("a.a-carousel-goto-nextpage").first
                     try:
@@ -1220,17 +1246,38 @@ class PlaywrightPool:
                         aria_disabled = str(await next_btn.get_attribute("aria-disabled") or "").lower()
                         if "a-button-disabled" in cls or aria_disabled == "true":
                             break
+                        prev_card_count = int(snapshot.get("cardCount") or 0)
                         await next_btn.click(timeout=3000)
-                        await asyncio.sleep(1.0)
+                        # Wait actively up to 5s for Amazon's AJAX pagination to hydrate the next carousel page.
+                        for _ in range(20):
+                            await asyncio.sleep(0.25)
+                            state = await container.evaluate(
+                                """(el) => ({
+                                    pageLabel: (el.querySelector('.a-carousel-page-count')?.innerText || '').trim(),
+                                    cardCount: el.querySelectorAll('li.a-carousel-card a[href*="/dp/"], li.a-carousel-card a[href*="/gp/product/"]').length,
+                                    busy: Boolean(el.querySelector('.a-carousel-transition-loading, .a-spinner'))
+                                })"""
+                            )
+                            new_label = str(state.get("pageLabel") or "").strip()
+                            new_cards = int(state.get("cardCount") or 0)
+                            label_changed = bool(new_label and new_label != page_label)
+                            cards_grew = new_cards > prev_card_count
+                            if (label_changed or cards_grew) and not state.get("busy"):
+                                await asyncio.sleep(0.3)
+                                break
                     except Exception:
                         break
 
             for selector in ("#HLCXComparisonTable", "#comparison_table"):
+                if len(merged) >= 250:
+                    break
                 table = page.locator(selector).first
                 try:
                     if await table.count():
                         fragment = await table.evaluate("(el) => el.outerHTML")
                         for item in parse_similar_cards(fragment, seed_asin=normalized_asin, carousel="compare"):
+                            if len(merged) >= 250:
+                                break
                             merged.setdefault(item["asin"], item)
                 except Exception:
                     continue
@@ -1239,6 +1286,7 @@ class PlaywrightPool:
                 "seedTitle": seed_title,
                 "rows": list(merged.values()),
                 "carouselsRead": carousels_read,
+                "carouselPagesRead": carousel_pages_read,
             }
         finally:
             await self._close_async()

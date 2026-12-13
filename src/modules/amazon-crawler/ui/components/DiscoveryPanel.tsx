@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { notifyUser } from "../../../../shared/utils";
 import type {
   DiscoveryClient,
   DiscoveryRow,
@@ -158,6 +159,23 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     ? canUseMachine && Boolean(keyword.trim())
     : canUseMachine && supportsSimilar && !shopifySeedsLoading && Boolean(shopifySeedPreview && shopifySeedPreview.availableCount > 0);
   const run = snapshot?.run;
+  const lastCaptchaNotifiedRef = useRef("");
+  useEffect(() => {
+    const captchaKey = run && run.status === "running" && run.waitingCaptcha ? `${run.id}:${run.currentSeedAsin ?? run.page}` : "";
+    if (!captchaKey) {
+      lastCaptchaNotifiedRef.current = "";
+      return;
+    }
+    if (lastCaptchaNotifiedRef.current === captchaKey) return;
+    lastCaptchaNotifiedRef.current = captchaKey;
+    notifyUser({
+      title: "⚠️ Tìm ASIN cần xác minh CAPTCHA",
+      message: "Amazon yêu cầu giải CAPTCHA trên cửa sổ trình duyệt máy Windows (chờ tối đa 3 phút). Giải xong hệ thống sẽ tự tiếp tục.",
+      type: "warning",
+      sound: "alert",
+      url: "/amazon-crawler",
+    });
+  }, [run]);
   const canResume = canUseMachine || Boolean(run?.canResumeWithSavedCli && machine?.id === run.agent && !busy && !loadError);
   const rows = snapshot?.rows ?? [];
   const resultGroup = (row: DiscoveryRow): keyof typeof groups => {
@@ -505,12 +523,14 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               <span className={`inline-flex h-7 items-center rounded-md border px-2 font-medium ${
                 run.status === "done"
                   ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                  : run.status === "paused"
+                  : run.status === "paused" || (run.status === "running" && run.waitingCaptcha)
                     ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                     : "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
               }`}>
                 <strong>{
-                  run.status === "running" && run.pending?.length
+                  run.status === "running" && run.waitingCaptcha
+                    ? "Chờ giải CAPTCHA"
+                    : run.status === "running" && run.pending?.length
                     ? "Đang đánh giá sản phẩm"
                     : run.status === "running" && run.currentSeedAsin
                       ? "Đang lấy SP tương tự"
@@ -567,6 +587,11 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
         </div>
       </div>
       {run && <>
+        {run.status === "running" && run.waitingCaptcha && (
+          <p role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200">
+            Amazon đang yêu cầu xác minh CAPTCHA trên cửa sổ trình duyệt máy Windows (hệ thống chờ tối đa 3 phút). Giải xong hệ thống sẽ tự chạy tiếp.
+          </p>
+        )}
         {!run.screening && <p className="text-xs text-slate-500 dark:text-slate-400">Lượt cũ chưa được lọc theo độ phù hợp.</p>}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Bộ lọc nhóm kết quả">

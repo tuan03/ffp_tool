@@ -610,3 +610,36 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(set(shuffled_a), set(ordered))
             self.assertNotEqual(shuffled_a, ordered)
             self.assertNotEqual(shuffled_a, shuffled_b)
+
+    def test_discovery_captcha_waiting_state_sets_and_clears(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from engine.distributed.asin_discovery import Discovery, DiscoveryProfile, Run, Candidate
+        from unittest.mock import Mock
+
+        engine = create_engine("sqlite://")
+        for model in (DiscoveryProfile, Run, Candidate):
+            model.__table__.create(engine)
+        service = Discovery(sessionmaker(engine), Mock())
+        service.register_models("agent", {"agy": ["local"]}, {})
+        with service.sessions.begin() as db:
+            db.add(Run(id="run-cap", store="store", agent="agent", status="queued", created=1, state={
+                "mode": "similar_from_seeds",
+                "seedQueue": [{"asin": "B0SEED0001", "title": "Seed", "depth": 0, "keyword": ""}],
+                "expandedSeeds": [], "seedsExpanded": 0, "expandingQuerySeeds": True,
+                "queries": [], "index": 0, "page": 1, "pages": 0, "dry": 0, "target": 10,
+                "screening": True, "runner": "agy", "model": "local",
+                "niche": "bag", "request": "Tương tự Shopify", "collections": [],
+            }))
+        work = service.claim("agent")
+        self.assertIsNotNone(work)
+        self.assertTrue(service.set_captcha_waiting("agent", "run-cap", work["lease"], True))
+        self.assertTrue(service.snapshot("store", "run-cap")["run"]["waitingCaptcha"])
+        self.assertTrue(service.set_captcha_waiting("agent", "run-cap", work["lease"], False))
+        self.assertFalse(service.snapshot("store", "run-cap")["run"]["waitingCaptcha"])
+        self.assertTrue(service.set_captcha_waiting("agent", "run-cap", work["lease"], True))
+        service.receive("agent", {
+            "id": "run-cap", "lease": work["lease"], "expandedAsin": "B0SEED0001",
+            "seedTitle": "Seed", "rows": [], "more": False,
+        })
+        self.assertFalse(service.snapshot("store", "run-cap")["run"]["waitingCaptcha"])

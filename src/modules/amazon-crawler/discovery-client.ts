@@ -32,6 +32,7 @@ interface DiscoveryRun {
   currentSeedAsin?: string | null;
   lastSeedAsin?: string | null;
   lastSourceKind?: "search" | "similar";
+  waitingCaptcha?: boolean;
   id: string;
   agent: string;
   status: string;
@@ -179,6 +180,7 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
     || (run.currentSeedAsin != null && typeof run.currentSeedAsin !== "string")
     || (run.lastSeedAsin != null && typeof run.lastSeedAsin !== "string")
     || (run.lastSourceKind !== undefined && !["search", "similar"].includes(String(run.lastSourceKind)))
+    || (run.waitingCaptcha !== undefined && typeof run.waitingCaptcha !== "boolean")
     || (run.canResumeWithSavedCli !== undefined && typeof run.canResumeWithSavedCli !== "boolean")
     || (run.assessmentLimit !== undefined && (typeof run.assessmentLimit !== "number" || !Number.isInteger(run.assessmentLimit) || run.assessmentLimit < 0 || run.assessmentLimit > 12))
     || (run.pending !== undefined && !strings(run.pending)) || (run.lastKeyword != null && typeof run.lastKeyword !== "string"))) return false;

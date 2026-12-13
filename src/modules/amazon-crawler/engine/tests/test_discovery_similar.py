@@ -29,6 +29,10 @@ class DiscoverySimilarParserTests(unittest.TestCase):
             classify_carousel_heading("4 stars and above"),
             "similar",
         )
+        self.assertEqual(
+            classify_carousel_heading("Similar affordable options"),
+            "similar",
+        )
 
     def test_classify_carousel_heading_rejects_sponsored_fbt_and_history(self):
         self.assertIsNone(classify_carousel_heading("Products related to this item"))
@@ -45,6 +49,7 @@ class DiscoverySimilarParserTests(unittest.TestCase):
         self.assertIsNone(classify_carousel_heading("Frequently bought together"))
         self.assertIsNone(classify_carousel_heading("Your Browsing History"))
         self.assertIsNone(classify_carousel_heading("Brands related to your search"))
+        self.assertIsNone(classify_carousel_heading("Similar brands on Amazon"))
         self.assertIsNone(classify_carousel_heading("Videos for this product"))
 
     def test_parse_similar_cards_skips_sponsored_and_seed_and_deduplicates(self):

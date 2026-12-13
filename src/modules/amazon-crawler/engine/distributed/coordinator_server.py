@@ -2593,6 +2593,16 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                         del seo_assignments[batch_id]
                         await manager.send_to_client(client_id, {"type": "work_available"})
                     continue
+                if message_type == "discovery_captcha":
+                    if discovery_lease and message.get("lease") == discovery_lease:
+                        await asyncio.to_thread(
+                            discovery.set_captcha_waiting,
+                            client_id,
+                            str(message.get("id", "")),
+                            message.get("lease"),
+                            bool(message.get("waiting")),
+                        )
+                    continue
                 if message_type == "discovery_result":
                     if discovery_lease and message.get("lease") == discovery_lease:
                         discovery_lease = discovery_runner = None

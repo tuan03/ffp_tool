@@ -41,6 +41,7 @@ def classify_carousel_heading(
             "recently viewed",
             "inspired by your",
             "brands related",
+            "similar brand",
             "from the brand",
             "videos",
         )
@@ -54,7 +55,15 @@ def classify_carousel_heading(
         return "compare"
     if any(
         token in heading_low
-        for token in ("similar item", "similar product", "4 stars and above", "also considered", "more items to explore")
+        for token in (
+            "similar item",
+            "similar product",
+            "similar affordable option",
+            "similar option",
+            "4 stars and above",
+            "also considered",
+            "more items to explore",
+        )
     ):
         return "similar"
     return None
