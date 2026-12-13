@@ -15,6 +15,7 @@ class NicheProfile(BaseModel):
 
 class DiscoveryRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
+    mode: Literal["keyword_expand", "keyword_only", "similar_from_seeds"] | None = None
     keyword: str | None = Field(default=None, min_length=1, max_length=160)
     niche: str | None = Field(default=None, min_length=1, max_length=200)
     agent: str | None = Field(default=None, min_length=1, max_length=64)
@@ -23,6 +24,15 @@ class DiscoveryRequest(BaseModel):
     effort: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_-]{0,23}$")
     request: str = Field(default="", max_length=2000)
     target: int | None = Field(default=None, ge=1)
+    maxSearchPages: int | None = Field(default=None, ge=1, le=10)
+    maxCarouselPages: int | None = Field(default=None, ge=1, le=5)
+    seedSource: Literal["shopify", "manual"] | None = None
+    seedAsins: list[str] = Field(default_factory=list, max_length=50)
+    seedFilter: str = Field(default="", max_length=200)
+    seedCollection: str = Field(default="", max_length=128)
+    seedStatus: Literal["ACTIVE", "ALL"] = "ALL"
+    seedLimit: int | None = Field(default=None, ge=1, le=500)
+    includePreviouslyExpanded: bool = False
 
 
 class ReviewAction(BaseModel):
@@ -44,6 +54,27 @@ def install_discovery(app, discovery, send_to_client, require_actor):
         frame = await asyncio.to_thread(discovery.activity, run_id)
         if frame and frame["agent"] == agent:
             await send_to_client(agent, frame)
+
+    @router.get("/api/v1/asin-discovery/{store}/shopify-seeds")
+    def shopify_seeds(
+        store: str,
+        collectionId: str = "",
+        query: str = "",
+        status: Literal["ACTIVE", "ALL"] = "ALL",
+        limit: int = 20,
+        includeExpanded: bool = False,
+    ):
+        try:
+            return discovery.shopify_seeds(
+                store,
+                collection_id=collectionId,
+                query=query,
+                status=status,
+                limit=max(1, min(50, limit)),
+                include_expanded=includeExpanded,
+            )
+        except (ValueError, KeyError, TypeError) as error:
+            raise HTTPException(502, "Chưa tải được danh sách ASIN mẫu từ Shopify. Hãy thử lại.") from error
 
     @router.get("/api/v1/asin-discovery/{store}")
     def read(store: str, runId: str = ""):
@@ -106,7 +137,13 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                     if body.agent != run.agent or body.runner or not discovery.can_resume_with_saved_cli(run):
                         pinned = body.agent or (run.agent if run.state.get("agentPinned") else None)
                         preferred_runner = body.runner or (None if body.agent and body.agent != run.agent else run.state["runner"])
-                        run.agent, execution = discovery.choose_machine(session, agent=pinned, runner=preferred_runner)
+                        require_similar = run.state.get("mode") in ("similar_from_seeds", "keyword_expand")
+                        run.agent, execution = discovery.choose_machine(
+                            session,
+                            agent=pinned,
+                            runner=preferred_runner,
+                            require_similar=require_similar,
+                        )
                         run.state = {**run.state, **execution}
                 run.state = {**run.state, "reason": ""}
                 run.status, run.lease = "checking", uuid.uuid4().hex

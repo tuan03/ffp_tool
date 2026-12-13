@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import type { DiscoveryClient, DiscoveryRow, DiscoverySnapshot, ReviewAction } from "../../discovery-client";
+import type {
+  DiscoveryClient,
+  DiscoveryRow,
+  DiscoverySnapshot,
+  ReviewAction,
+  ShopifySeedsResponse,
+} from "../../discovery-client";
 import { CRAWLER_BTN_ACTIVE, CRAWLER_BTN_DANGER, CRAWLER_BTN_PRIMARY, CRAWLER_BTN_SECONDARY, CRAWLER_FIELD } from "../crawler-ui-tokens";
 
 interface Props {
@@ -20,6 +26,16 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   const [revision, refresh] = useState(0);
   const [keyword, setKeyword] = useState("");
   const [target, setTarget] = useState("");
+  const [formMode, setFormMode] = useState<"keyword" | "seeds">("keyword");
+  const [expandSimilar, setExpandSimilar] = useState(true);
+  const [maxSearchPages, setMaxSearchPages] = useState(3);
+  const [seedCollection, setSeedCollection] = useState("");
+  const [seedStatus, setSeedStatus] = useState<"ACTIVE" | "ALL">("ALL");
+  const [includeExpanded, setIncludeExpanded] = useState(false);
+  const [shopifySeedPreview, setShopifySeedPreview] = useState<ShopifySeedsResponse | null>(null);
+  const [shopifySeedsLoading, setShopifySeedsLoading] = useState(false);
+  const [shopifySeedsError, setShopifySeedsError] = useState("");
+  const [seedReloadTick, setSeedReloadTick] = useState(0);
   const preferenceKey = "ffp.asin-discovery.agent." + store;
   const runnerPreferenceKey = "ffp.asin-discovery.runner." + store;
   const [agentId, setAgentId] = useState(() => {
@@ -88,12 +104,59 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   const activeRunner = lane ? lane.runner : machine?.runner;
   const activeModel = lane ? lane.model : (machine?.model ?? "");
   const activeEffort = lane ? lane.effort : (machine?.effort ?? null);
+  const supportsSimilar = Boolean(machine?.similarDiscovery);
+  useEffect(() => {
+    setSeedCollection("");
+    setShopifySeedPreview(null);
+    setShopifySeedsError("");
+  }, [store]);
+  useEffect(() => {
+    if (formMode !== "seeds") return;
+    const control = new AbortController();
+    setShopifySeedsLoading(true);
+    setShopifySeedsError("");
+    void client
+      .shopifySeeds(
+        store,
+        {
+          collectionId: seedCollection,
+          status: seedStatus,
+          limit: 20,
+          includeExpanded,
+        },
+        control.signal,
+      )
+      .then(result => {
+        if (!control.signal.aborted) {
+          setShopifySeedPreview(result);
+          setShopifySeedsError("");
+        }
+      })
+      .catch((error: unknown) => {
+        if (!control.signal.aborted) {
+          setShopifySeedsError(error instanceof Error ? error.message : "Chưa tải được ASIN mẫu từ Shopify.");
+        }
+      })
+      .finally(() => {
+        if (!control.signal.aborted) setShopifySeedsLoading(false);
+      });
+    return () => {
+      control.abort();
+    };
+  }, [formMode, store, client, seedCollection, seedStatus, includeExpanded, seedReloadTick]);
   const machineIssue = !snapshot || loadError ? ""
     : !machines ? "Server cần được cập nhật để chọn máy xử lý."
     : agentId && !machine ? "Máy bạn chọn đã ngắt kết nối. Mở lại Windows Agent hoặc chọn máy khác."
     : !machines.length ? "Chưa có Windows Agent kết nối hỗ trợ tìm ASIN."
-    : activeReason;
+    : activeReason
+    ? activeReason
+    : formMode === "seeds" && !supportsSimilar
+      ? "Máy đã chọn cần cập nhật Windows Agent để mở rộng sản phẩm tương tự."
+      : "";
   const canUseMachine = Boolean(machine && !activeReason && !loadError && !busy);
+  const canSubmitStart = formMode === "keyword"
+    ? canUseMachine && Boolean(keyword.trim())
+    : canUseMachine && supportsSimilar && !shopifySeedsLoading && Boolean(shopifySeedPreview && shopifySeedPreview.availableCount > 0);
   const run = snapshot?.run;
   const canResume = canUseMachine || Boolean(run?.canResumeWithSavedCli && machine?.id === run.agent && !busy && !loadError);
   const rows = snapshot?.rows ?? [];
@@ -114,15 +177,56 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     finally {setBusy(false);}
   }
   function handleStart(): void {
-    if (!canUseMachine || !machine || !keyword.trim()) return;
+    if (!canSubmitStart || !machine) return;
+    const runnerChoice = lanes.length > 1 && lane ? { runner: lane.runner } : {};
+    const parsedTarget = target ? Number(target) : null;
+    if (formMode === "keyword") {
+      const useExpand = expandSimilar && supportsSimilar;
+      void act(async () => {
+        const id = await client.start(store, {
+          agent: machine.id,
+          ...runnerChoice,
+          mode: useExpand ? "keyword_expand" : "keyword_only",
+          keyword: keyword.trim(),
+          target: parsedTarget,
+          ...(useExpand ? { maxSearchPages } : {}),
+        });
+        setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(84);
+      });
+      return;
+    }
     void act(async () => {
       const id = await client.start(store, {
         agent: machine.id,
-        ...(lanes.length > 1 && lane ? { runner: lane.runner } : {}),
-        keyword: keyword.trim(),
-        target: target ? Number(target) : null,
+        ...runnerChoice,
+        mode: "similar_from_seeds",
+        seedSource: "shopify",
+        seedCollection,
+        seedStatus,
+        includePreviouslyExpanded: includeExpanded,
+        target: parsedTarget,
       });
       setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(84);
+    });
+  }
+  function handleExpandSelected(): void {
+    if (!canUseMachine || !machine || !supportsSimilar || selected.length === 0) return;
+    const runnerChoice = lanes.length > 1 && lane ? { runner: lane.runner } : {};
+    const parsedTarget = target ? Number(target) : null;
+    const seedAsins = selected.slice(0, 50);
+    const contextFilter = run?.lastKeyword && !run.lastKeyword.startsWith("similar:") ? run.lastKeyword : "";
+    void act(async () => {
+      const id = await client.start(store, {
+        agent: machine.id,
+        ...runnerChoice,
+        mode: "similar_from_seeds",
+        seedSource: "manual",
+        seedAsins,
+        seedFilter: contextFilter,
+        target: parsedTarget,
+      });
+      setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(84);
+      setMessage("Đã tạo lượt mở rộng sản phẩm tương tự từ " + seedAsins.length + " ASIN đã chọn.");
     });
   }
   async function update(action: ReviewAction, asins: readonly string[] = [], agent?: string, runner?: "codex" | "agy"): Promise<void> {
@@ -235,6 +339,84 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   }
   return <div className="space-y-4">
     <form className={panel} onSubmit={event => { event.preventDefault(); handleStart(); }}>
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 pb-3 dark:border-slate-700">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chế độ tìm ASIN">
+          <button
+            type="button"
+            aria-pressed={formMode === "keyword"}
+            className={formMode === "keyword" ? CRAWLER_BTN_ACTIVE : CRAWLER_BTN_SECONDARY}
+            onClick={() => setFormMode("keyword")}
+          >
+            Theo từ khóa
+          </button>
+          <button
+            type="button"
+            aria-pressed={formMode === "seeds"}
+            className={formMode === "seeds" ? CRAWLER_BTN_ACTIVE : CRAWLER_BTN_SECONDARY}
+            onClick={() => setFormMode("seeds")}
+          >
+            Từ ASIN mẫu
+          </button>
+        </div>
+        {formMode === "keyword" ? (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+            <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                className="h-4 w-4 cursor-pointer accent-blue-600"
+                disabled={busy || !supportsSimilar}
+                checked={expandSimilar && supportsSimilar}
+                onChange={e => setExpandSimilar(e.target.checked)}
+              />
+              <span>Tự mở rộng SP tương tự</span>
+            </label>
+            {expandSimilar && supportsSimilar && (
+              <label className="inline-flex items-center gap-1.5 font-medium">
+                <span>Số trang/từ khóa</span>
+                <select
+                  aria-label="Số trang tối đa mỗi từ khóa"
+                  className="h-8 rounded-lg border border-slate-300 bg-white px-2 text-xs font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                  disabled={busy}
+                  value={maxSearchPages}
+                  onChange={e => setMaxSearchPages(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5].map(n => <option key={n} value={n}>{n} trang{n === 3 ? " (mặc định)" : ""}</option>)}
+                </select>
+              </label>
+            )}
+            {machine && !supportsSimilar && (
+              <span className="text-slate-500 dark:text-slate-400">Cập nhật Windows Agent để bật mở rộng SP tương tự</span>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+            <label className="inline-flex cursor-pointer items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                className="h-4 w-4 cursor-pointer accent-blue-600"
+                disabled={busy}
+                checked={includeExpanded}
+                onChange={e => setIncludeExpanded(e.target.checked)}
+              />
+              <span>Gồm cả ASIN đã từng mở rộng</span>
+            </label>
+            {shopifySeedsLoading ? (
+              <span className="text-slate-500 dark:text-slate-400">Đang tải ASIN mẫu từ store…</span>
+            ) : shopifySeedsError ? (
+              <span className="inline-flex items-center gap-2 font-medium text-amber-700 dark:text-amber-300">
+                <span>{shopifySeedsError}</span>
+                <button type="button" className={CRAWLER_BTN_SECONDARY} onClick={() => setSeedReloadTick(n => n + 1)}>Tải lại</button>
+              </span>
+            ) : shopifySeedPreview ? (
+              <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                {shopifySeedPreview.excludedCount > 0
+                  ? <>Còn <strong className="mx-1">{shopifySeedPreview.availableCount}</strong>/{shopifySeedPreview.totalMatched} ASIN mẫu chưa mở rộng</>
+                  : <>Sẵn sàng <strong className="mx-1">{shopifySeedPreview.availableCount}</strong> ASIN mẫu từ store</>}
+              </span>
+            ) : null}
+          </div>
+        )}
+      </div>
       <div className="flex flex-wrap items-end gap-3">
         {storeControl}
         <label className={fieldLabel}><span>Máy xử lý</span><select className={CRAWLER_FIELD} disabled={busy || !machines?.length}
@@ -261,20 +443,47 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
             ))}
           </select></label>
         )}
-        <label className={`${fieldLabel} min-w-56 flex-1`}><span>Từ khóa muốn tìm</span><input required className={CRAWLER_FIELD} maxLength={160} value={keyword} onChange={e => setKeyword(e.target.value)} placeholder="Ví dụ: leather handbag christmas" /></label>
+        {formMode === "keyword" ? (
+          <label className={`${fieldLabel} min-w-56 flex-1`}>
+            <span>Từ khóa muốn tìm</span>
+            <input required className={CRAWLER_FIELD} maxLength={160} value={keyword} onChange={e => setKeyword(e.target.value)} placeholder="Ví dụ: leather handbag christmas" />
+          </label>
+        ) : (
+          <>
+            <label className={`${fieldLabel} min-w-52 flex-1`}>
+              <span>Collection Shopify</span>
+              <select className={CRAWLER_FIELD} disabled={busy} value={seedCollection} onChange={e => setSeedCollection(e.target.value)}>
+                <option value="">Tất cả collection của store</option>
+                {(shopifySeedPreview?.collections ?? []).map(col => (
+                  <option key={col.id} value={col.id}>{col.title}</option>
+                ))}
+              </select>
+            </label>
+            <label className={`${fieldLabel} w-32`}>
+              <span>Trạng thái</span>
+              <select className={CRAWLER_FIELD} disabled={busy} value={seedStatus} onChange={e => setSeedStatus(e.target.value === "ACTIVE" ? "ACTIVE" : "ALL")}>
+                <option value="ALL">Tất cả</option>
+                <option value="ACTIVE">Đang bán</option>
+              </select>
+            </label>
+          </>
+        )}
         <label className={`${fieldLabel} w-36`}><span>Số ASIN muốn tìm</span><input className={CRAWLER_FIELD} type="number" min="1" step="1" placeholder="Không giới hạn" value={target} onChange={e => setTarget(e.target.value)} /></label>
         <div className="grid gap-1.5">
           <span aria-hidden="true" className="select-none text-xs font-medium text-transparent">Thao tác</span>
-          <button type="submit" disabled={!canUseMachine || !keyword.trim()} className={CRAWLER_BTN_PRIMARY}>Bắt đầu tìm</button>
+          <button type="submit" disabled={!canSubmitStart} className={CRAWLER_BTN_PRIMARY}>Bắt đầu tìm</button>
         </div>
       </div>
-      {(activeRunner && activeModel) || machineIssue ? (
+      {(activeRunner && activeModel) || machineIssue || formMode === "seeds" ? (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          {activeRunner && activeModel ? (
-            <p className="text-slate-500 dark:text-slate-400">
-              {lanes.length <= 1 ? activeRunner.toUpperCase() + " · " : ""}{activeModel}{activeEffort && " · " + activeEffort}
-            </p>
-          ) : <span />}
+          <p className="text-slate-500 dark:text-slate-400">
+            {activeRunner && activeModel
+              ? `${lanes.length <= 1 ? activeRunner.toUpperCase() + " · " : ""}${activeModel}${activeEffort ? " · " + activeEffort : ""}`
+              : ""}
+            {formMode === "seeds"
+              ? `${activeRunner && activeModel ? " · " : ""}Tự mở rộng lần lượt các sản phẩm của store cho đến khi đủ số ASIN muốn tìm.`
+              : ""}
+          </p>
           {machineIssue ? <p role="status" className="font-medium text-amber-700 dark:text-amber-300">{machineIssue}</p> : null}
         </div>
       ) : null}
@@ -300,11 +509,26 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                     ? "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
                     : "border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
               }`}>
-                <strong>{run.status === "running" && run.pending?.length ? "Đang đánh giá sản phẩm" : run.status === "running" && !run.queries.length ? "Đang sinh từ khóa" : states[run.status]}</strong>
+                <strong>{
+                  run.status === "running" && run.pending?.length
+                    ? "Đang đánh giá sản phẩm"
+                    : run.status === "running" && run.currentSeedAsin
+                      ? "Đang lấy SP tương tự"
+                      : run.status === "running" && !run.queries.length && run.mode !== "similar_from_seeds"
+                        ? "Đang sinh từ khóa"
+                        : states[run.status]
+                }</strong>
               </span>
               <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 {run.pages} trang · {rows.length} ASIN
               </span>
+              {((run.seedsExpanded ?? 0) > 0 || (run.seedQueueCount ?? 0) > 0) ? (
+                <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {run.target
+                    ? `Đã mở rộng ${run.seedsExpanded ?? 0} mẫu`
+                    : `Mở rộng ${run.seedsExpanded ?? 0}/${(run.seedsExpanded ?? 0) + (run.seedQueueCount ?? 0)} mẫu`}
+                </span>
+              ) : null}
               {run.target ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 font-medium text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
                   {matches.length}/{run.target} {run.screening ? "phù hợp" : "chưa có"}
@@ -315,11 +539,15 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               </span>
               {run.status !== "checking" && run.pending?.length ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {run.lastKeyword} · nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)}
+                  {run.lastSourceKind === "similar" && run.lastSeedAsin ? `Tương tự ${run.lastSeedAsin}` : run.lastKeyword} · nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)}
+                </span>
+              ) : run.status !== "done" && run.currentSeedAsin ? (
+                <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  SP tương tự · {run.currentSeedAsin}
                 </span>
               ) : run.status !== "done" && run.queries[run.index] ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {run.queries[run.index]} · trang {run.page}
+                  {run.queries[run.index]} · trang {run.page}{run.maxSearchPages ? `/${run.maxSearchPages}` : ""}
                 </span>
               ) : null}
               {run.reason ? <span className="font-medium text-amber-700 dark:text-amber-300">{run.reason}</span> : null}
@@ -355,13 +583,23 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(false))}>Sao chép ({selected.length})</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(true))}>Tải TXT</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => update("dismissed", selected))}>Đánh dấu bỏ qua</button>
+              <button
+                type="button"
+                className={CRAWLER_BTN_SECONDARY}
+                disabled={busy || !selected.length || !canUseMachine || !supportsSimilar}
+                title={supportsSimilar ? "Mở rộng sản phẩm tương tự từ các ASIN đã chọn" : "Cập nhật Windows Agent để mở rộng sản phẩm tương tự"}
+                onClick={handleExpandSelected}
+              >
+                Mở rộng tương tự ({selected.length})
+              </button>
               {selected.length > 0 && <button type="button" className={CRAWLER_BTN_DANGER} disabled={busy} onClick={() => handleRemoveResults(selected)}>Xóa đã chọn ({selected.length})</button>}
             </div>
           )}
         </div>
         {visible.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">Chưa có sản phẩm trong nhóm này.</p>}
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">{visible.slice(0, limit).map(row => {
-          const tooltip = [row.title, row.reason].filter(Boolean).join(" — ");
+          const originNote = row.foundVia === "similar" && row.seedAsin ? `SP tương tự từ ${row.seedAsin}` : "";
+          const tooltip = [row.title, originNote, row.reason].filter(Boolean).join(" — ");
           const amazonUrl = "https://www.amazon.com/dp/" + row.asin;
           const isSelected = group === "missing" && row.decision === "selected";
           const imageContent = row.image.startsWith("https://")
@@ -422,14 +660,21 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                     />
                   </span>
                 )}
-                <a
-                  href={amazonUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center truncate font-mono text-xs font-medium leading-none text-blue-700 hover:underline dark:text-blue-300"
-                >
-                  {row.asin} ↗
-                </a>
+                <div className="min-w-0">
+                  <a
+                    href={amazonUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex max-w-full items-center truncate font-mono text-xs font-medium leading-none text-blue-700 hover:underline dark:text-blue-300"
+                  >
+                    {row.asin} ↗
+                  </a>
+                  {row.foundVia === "similar" && row.seedAsin && (
+                    <p className="truncate font-mono text-[11px] leading-tight text-slate-500 dark:text-slate-400">
+                      ≈ {row.seedAsin}
+                    </p>
+                  )}
+                </div>
               </div>
               {group === "review" && <button
                 type="button"

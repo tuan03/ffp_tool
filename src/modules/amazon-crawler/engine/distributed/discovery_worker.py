@@ -3,6 +3,7 @@ import re
 from urllib.parse import urlencode, urlsplit
 from bs4 import BeautifulSoup
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
+from ..retry_policy import AmazonAccessCooldown
 from .discovery_ai import ask
 
 
@@ -48,7 +49,7 @@ def needs_photo(work, title, verdict):
         return False
     if verdict.get("fit") == "visual":
         return True
-    intent = work.get("seed") or (work.get("niche", "") + " " + work.get("request", ""))
+    intent = work.get("seed") or work.get("seedTitle") or (work.get("niche", "") + " " + work.get("request", ""))
     # Marketplace titles sometimes advertise two incompatible silhouettes for the same bag.
     return (verdict.get("fit") == "match" and re.search(r"\bhand\s?bags?\b", intent, re.I) is not None
             and re.search(r"\b(tote|briefcase|backpack)s?\b", title, re.I) is not None
@@ -56,8 +57,9 @@ def needs_photo(work, title, verdict):
 
 
 def browser_pool(config):
+    captcha_timeout = 30 if config.limits.headless else 90
     return PlaywrightPool(profile_root=config.data_directory / "discovery-browser", profiles=1,
-                          tabs_per_profile=1, headless=config.limits.headless, captcha_timeout=30, zip_code="90001")
+                          tabs_per_profile=1, headless=config.limits.headless, captcha_timeout=captcha_timeout, zip_code="90001")
 
 
 async def perform(work, config):
@@ -95,6 +97,30 @@ async def perform(work, config):
             if isinstance(assessments.get(asin), dict):
                 assessments[asin]["resolvedTitle"] = title
         return {"assessments": assessments}
+    if work.get("expandAsin"):
+        seed_asin = str(work["expandAsin"]).strip().upper()
+        pool = browser_pool(config)
+        try:
+            expanded = await asyncio.wait_for(
+                pool.read_discovery_similar_items(
+                    seed_asin,
+                    max_carousel_pages=int(work.get("maxCarouselPages") or 3),
+                ),
+                150,
+            )
+        except (CaptchaTimeout, AmazonAccessCooldown) as error:
+            raise ValueError("Amazon yêu cầu xác minh truy cập. Hãy hoàn tất xác minh trên trình duyệt của máy Windows rồi bấm Tiếp tục.") from error
+        except Exception as error:
+            detail = str(error).strip()[:160]
+            suffix = f" ({detail})" if detail else ""
+            raise ValueError(f"Chưa đọc được sản phẩm tương tự từ {seed_asin}{suffix}.") from error
+        return {
+            "expandedAsin": seed_asin,
+            "seedTitle": str(expanded.get("seedTitle") or "")[:600],
+            "rows": expanded.get("rows") or [],
+            "carouselsRead": int(expanded.get("carouselsRead") or 0),
+            "more": False,
+        }
     if work["keyword"] is None:
         plan = await ask(work)
         return {"queries": plan.get("queries"), "requestedCount": plan.get("requestedCount")}
@@ -103,8 +129,8 @@ async def perform(work, config):
                                                     "language": "en_US", "currency": "USD"})
     try:
         html = await asyncio.wait_for(pool.read_discovery_page(url), 120)
-    except CaptchaTimeout as error:
-        raise ValueError("Amazon yêu cầu xác minh. Hãy kiểm tra trên máy Windows rồi tiếp tục.") from error
+    except (CaptchaTimeout, AmazonAccessCooldown) as error:
+        raise ValueError("Amazon yêu cầu xác minh truy cập. Hãy hoàn tất xác minh trên trình duyệt của máy Windows rồi bấm Tiếp tục.") from error
     except Exception as error:
         raise ValueError("Chưa mở được trang Amazon hoặc chưa xác nhận được ZIP Mỹ 90001.") from error
     rows, more = parse_results(html)

@@ -80,3 +80,29 @@ test("Gateway dispatches metafieldPage as a store-scoped read without apply mode
     (error: unknown) => error instanceof GatewayError && error.code === "SHOPIFY_NOT_FOUND");
   assert.equal(reads, 1);
 });
+
+test("product metafield page scopes reads to a collection when collectionId is provided", async () => {
+  const collectionId = "gid://shopify/Collection/555";
+  const client = {
+    async query<T>(targetStore: StoreConfig, query: string, variables?: Record<string, unknown>): Promise<T> {
+      assert.equal(targetStore, store);
+      assert.ok(query.includes("collection(id: $collectionId)"));
+      assert.deepEqual(variables, { collectionId, namespace: "custom", key: "amazon_asin", first: 100, after: null });
+      return { collection: { products: { nodes: [product], pageInfo: { hasNextPage: false, endCursor: null } } } } as T;
+    },
+  };
+  const page = await executeProductMetafieldPage(store, client, {
+    collectionId, namespace: "custom", key: "amazon_asin", first: 100,
+  });
+  assert.deepEqual(page.products, [{ id: product.id, title: product.title, status: "DRAFT", value: "B0EXIST001" }]);
+  await assert.rejects(
+    executeProductMetafieldPage(store, { async query<T>(): Promise<T> { return { collection: null } as T; } }, {
+      collectionId, namespace: "custom", key: "amazon_asin",
+    }),
+    (error: unknown) => error instanceof GatewayError && error.code === "SHOPIFY_NOT_FOUND",
+  );
+  await assert.rejects(
+    executeProductMetafieldPage(store, client, { collectionId: "bad-id", namespace: "custom", key: "amazon_asin" }),
+    (error: unknown) => error instanceof GatewayError && error.code === "SHOPIFY_INVALID_INPUT",
+  );
+});

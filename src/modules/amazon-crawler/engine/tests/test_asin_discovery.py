@@ -379,3 +379,234 @@ class DiscoveryTests(unittest.TestCase):
                 client.post(uri, json={"action": "select", "asins": ["B000000011"]}).raise_for_status()
                 selected_by_asin = {r["asin"]: r for r in client.get("/api/v1/asin-discovery/jeminise", params={"runId": "run-legacy"}).json()["rows"]}
                 self.assertEqual(selected_by_asin["B000000011"]["decision"], "selected")
+
+    def test_keyword_expand_caps_search_pages_and_expands_matched_seeds(self):
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from engine.distributed.asin_discovery import Discovery, Run, Candidate
+        from unittest.mock import Mock
+
+        engine = create_engine("sqlite://")
+        for model in (Run, Candidate):
+            model.__table__.create(engine)
+        service = Discovery(sessionmaker(engine), Mock())
+        service.register_models("agent", {"agy": ["local"]}, {})
+        service.store.filter_asin_activity.side_effect = lambda store, ids: {
+            "entries": [{"asin": asin, "status": "unknown"} for asin in ids]
+        }
+        with service.sessions.begin() as db:
+            db.add(Run(id="run-exp", store="store", agent="agent", status="queued", created=1, state={
+                "mode": "keyword_expand",
+                "queries": ["kw1", "kw2"],
+                "index": 0, "page": 1, "pages": 0, "dry": 0, "target": 4,
+                "maxSearchPages": 2, "maxCarouselPages": 3, "maxSeedsPerQuery": 6, "maxExpandDepth": 1,
+                "seedQueue": [], "expandedSeeds": [], "seedsExpanded": 0,
+                "querySeedsQueued": 0, "querySearchDone": False, "expandingQuerySeeds": False,
+                "lastSourceKind": "search", "lastSeedAsin": None, "lastSeedTitle": "",
+                "screening": True, "runner": "agy", "model": "local",
+                "niche": "handbag", "request": "leather handbag", "collections": ["Handbags"],
+            }))
+
+        steps = []
+        with patch("engine.distributed.asin_discovery.exact_index", return_value={"B0EXIST001": {"title": "Live"}}):
+            while (work := service.claim("agent")):
+                if work.get("products"):
+                    ids = [r["asin"] for r in work["products"]]
+                    steps.append(("assess", work.get("sourceKind"), work.get("seedAsin"), ids))
+                    reply = {"assessments": {
+                        asin: {"fit": "match", "reason": "good leather handbag", "collection": "Handbags"}
+                        for asin in ids
+                    }}
+                elif work.get("expandAsin"):
+                    seed = work["expandAsin"]
+                    steps.append(("expand", seed))
+                    reply = {
+                        "expandedAsin": seed,
+                        "seedTitle": f"Detail title of {seed}",
+                        "rows": [
+                            {"asin": "B0EXIST001", "title": "Already on Shopify", "image": "", "carousel": "also_viewed"},
+                            {"asin": "B0SIM00001", "title": "Similar Handbag 1", "image": "https://m.media-amazon.com/s1.jpg", "carousel": "also_viewed"},
+                            {"asin": "B0SIM00002", "title": "Similar Handbag 2", "image": "https://m.media-amazon.com/s2.jpg", "carousel": "compare"},
+                        ],
+                        "carouselsRead": 2,
+                        "more": False,
+                    }
+                else:
+                    steps.append(("search", work["keyword"], work["page"]))
+                    asin = f"B0SRCH000{work['page']}"
+                    reply = {"rows": [{"asin": asin, "title": f"Search Handbag {work['page']}", "image": ""}], "more": True}
+                lease = service.receive("agent", {**reply, "id": "run-exp", "lease": work["lease"]})
+                if lease:
+                    service.verify("run-exp", lease=lease)
+
+        # Should search only 2 pages of kw1 (capped at maxSearchPages=2), then expand B0SRCH0001 and hit target=4 without touching kw2!
+        self.assertEqual(steps[0], ("search", "kw1", 1))
+        self.assertEqual(steps[1], ("assess", "search", None, ["B0SRCH0001"]))
+        self.assertEqual(steps[2], ("search", "kw1", 2))
+        self.assertEqual(steps[3], ("assess", "search", None, ["B0SRCH0002"]))
+        self.assertEqual(steps[4], ("expand", "B0SRCH0001"))
+        self.assertEqual(steps[5], ("assess", "similar", "B0SRCH0001", ["B0SIM00001", "B0SIM00002"]))
+        self.assertEqual(len(steps), 6)
+        with service.sessions() as db:
+            run = db.get(Run, "run-exp")
+            self.assertEqual(run.status, "done")
+            self.assertEqual(run.state["seedsExpanded"], 1)
+            self.assertEqual(run.state["expandedSeeds"], ["B0SRCH0001"])
+            sim_row = db.query(Candidate).filter_by(asin="B0SIM00001").one()
+            self.assertEqual(sim_row.details["foundVia"], "similar")
+            self.assertEqual(sim_row.details["seedAsin"], "B0SRCH0001")
+            self.assertEqual(sim_row.details["carousel"], "also_viewed")
+
+    def test_similar_from_seeds_shopify_excludes_previously_expanded_and_legacy_agent_downgrades(self):
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "engine.distributed.asin_discovery.collections", return_value=["Christmas Handbags"]
+        ), patch(
+            "engine.distributed.discovery_shopify.collection_entries",
+            return_value=[{"id": "gid://shopify/Collection/11", "title": "Christmas Handbags"}],
+        ), patch(
+            "engine.distributed.discovery_shopify.collection_asin_index",
+            return_value={
+                "B0SHOP0001": {"title": "Christmas Leather Handbag Red", "status": "ACTIVE", "adminUrl": "https://s.myshopify.com/admin/products/1"},
+                "B0SHOP0002": {"title": "Christmas Leather Handbag Blue", "status": "ACTIVE", "adminUrl": "https://s.myshopify.com/admin/products/2"},
+                "B0SHOP0003": {"title": "Christmas Draft Bag", "status": "DRAFT", "adminUrl": "https://s.myshopify.com/admin/products/3"},
+            },
+        ), patch(
+            "engine.distributed.asin_discovery.exact_index",
+            return_value={
+                "B0SHOP0001": {"title": "Christmas Leather Handbag Red", "status": "ACTIVE", "adminUrl": "https://s.myshopify.com/admin/products/1"},
+            },
+        ):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(directory) / "sim.db"), operator_auth_disabled=True)
+            with TestClient(app) as client:
+                with client.websocket_connect("/api/v1/worker/connect") as ws_old, client.websocket_connect("/api/v1/worker/connect") as ws_new:
+                    ws_old.send_json(hello_message(client_id="old-agent", display_name="Old PC", available_slots=2,
+                        max_concurrent_inputs=2, limits=AgentLimits()))
+                    self.assertEqual(ws_old.receive_json()["type"], "hello_ack")
+                    hb_old = {
+                        "type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True,
+                        "discoveryModels": {"agy": ["local"]}, "availableSlots": 2, "status": "online",
+                        "appliedExecutionState": "RUNNING", "running": [],
+                        "machineCli": {"version": 1, "seoDefault": "agy", "maxSeoRunners": 1,
+                                       "runners": {"agy": {"model": "local", "effort": None, "discovery": "", "seo": ""}}},
+                    }
+                    ws_old.send_json(hb_old)
+
+                    ws_new.send_json(hello_message(client_id="new-agent", display_name="New PC", available_slots=2,
+                        max_concurrent_inputs=2, limits=AgentLimits()))
+                    self.assertEqual(ws_new.receive_json()["type"], "hello_ack")
+                    hb_new = {
+                        "type": "heartbeat", "capabilities": {"amazon": True}, "discoveryRelevance": True,
+                        "discoveryModels": {"agy": ["local"]}, "availableSlots": 2, "status": "online",
+                        "appliedExecutionState": "RUNNING", "running": [],
+                        "machineCli": {"version": 1, "seoDefault": "agy", "maxSeoRunners": 1, "similarDiscovery": True,
+                                       "runners": {"agy": {"model": "local", "effort": None, "discovery": "", "seo": ""}}},
+                    }
+                    ws_new.send_json(hb_new)
+
+                    import time
+                    for _ in range(80):
+                        machines = {m["id"]: m for m in client.get("/api/v1/asin-discovery/preaureum").json()["machines"]}
+                        if "old-agent" in machines and "new-agent" in machines:
+                            break
+                        time.sleep(0.025)
+                    self.assertFalse(machines["old-agent"]["similarDiscovery"])
+                    self.assertTrue(machines["new-agent"]["similarDiscovery"])
+
+                    # Preview Shopify seeds filtered by collection and ACTIVE status
+                    preview = client.get(
+                        "/api/v1/asin-discovery/preaureum/shopify-seeds",
+                        params={"collectionId": "gid://shopify/Collection/11", "status": "ACTIVE", "limit": 10},
+                    )
+                    self.assertEqual(preview.status_code, 200)
+                    preview_data = preview.json()
+                    self.assertEqual([s["asin"] for s in preview_data["seeds"]], ["B0SHOP0002", "B0SHOP0001"])
+                    self.assertEqual(preview_data["excludedCount"], 0)
+
+                    # Old agent cannot run similar_from_seeds (409)
+                    rejected = client.post("/api/v1/asin-discovery/preaureum", json={
+                        "mode": "similar_from_seeds", "seedSource": "manual", "seedAsins": ["B0SHOP0001"],
+                        "agent": "old-agent",
+                    })
+                    self.assertEqual(rejected.status_code, 409)
+
+                    # Old agent gracefully downgrades keyword_expand -> keyword_only
+                    downgraded = client.post("/api/v1/asin-discovery/preaureum", json={
+                        "mode": "keyword_expand", "keyword": "leather handbag", "agent": "old-agent",
+                    })
+                    self.assertEqual(downgraded.status_code, 200)
+                    snap_old = client.get("/api/v1/asin-discovery/preaureum", params={"runId": downgraded.json()["id"]}).json()
+                    self.assertEqual(snap_old["run"]["mode"], "keyword_only")
+
+                    # New agent runs similar_from_seeds from Shopify (limit=1 -> expands B0SHOP0002)
+                    created = client.post("/api/v1/asin-discovery/preaureum", json={
+                        "mode": "similar_from_seeds",
+                        "seedSource": "shopify",
+                        "seedCollection": "gid://shopify/Collection/11",
+                        "seedStatus": "ACTIVE",
+                        "seedLimit": 1,
+                        "agent": "new-agent",
+                    })
+                    self.assertEqual(created.status_code, 200)
+                    run_id = created.json()["id"]
+                    def next_new_assignment():
+                        ws_new.send_json(hb_new)
+                        frame = ws_new.receive_json()
+                        while frame["type"] != "discovery_assignment":
+                            if frame["type"] == "work_available":
+                                ws_new.send_json(hb_new)
+                            frame = ws_new.receive_json()
+                        return frame
+                    frame = next_new_assignment()
+                    chosen_seed = frame["expandAsin"]
+                    self.assertIn(chosen_seed, {"B0SHOP0001", "B0SHOP0002"})
+                    other_seed = "B0SHOP0001" if chosen_seed == "B0SHOP0002" else "B0SHOP0002"
+                    ws_new.send_json({
+                        "type": "discovery_result", "id": run_id, "lease": frame["lease"],
+                        "expandedAsin": chosen_seed, "seedTitle": "Christmas Leather Handbag",
+                        "rows": [{"asin": "B0NEW00001", "title": "New Organic Handbag", "image": "", "carousel": "also_viewed"}],
+                        "more": False,
+                    })
+                    # Next assignment should be CLI assessment of B0NEW00001
+                    frame2 = next_new_assignment()
+                    self.assertEqual([p["asin"] for p in frame2["products"]], ["B0NEW00001"])
+                    self.assertEqual(frame2["sourceKind"], "similar")
+                    self.assertEqual(frame2["seedAsin"], chosen_seed)
+                    ws_new.send_json({
+                        "type": "discovery_result", "id": run_id, "lease": frame2["lease"],
+                        "assessments": {"B0NEW00001": {"fit": "match", "reason": "matching leather handbag", "collection": "Christmas Handbags"}},
+                    })
+
+                    for _ in range(80):
+                        final_snap = client.get("/api/v1/asin-discovery/preaureum", params={"runId": run_id}).json()
+                        if final_snap["run"]["status"] == "done":
+                            break
+                        time.sleep(0.025)
+                    self.assertEqual(final_snap["run"]["status"], "done")
+                    self.assertEqual(final_snap["run"]["seedsExpanded"], 1)
+
+                    # Subsequent Shopify seed preview automatically excludes the expanded seed!
+                    preview_after = client.get(
+                        "/api/v1/asin-discovery/preaureum/shopify-seeds",
+                        params={"collectionId": "gid://shopify/Collection/11", "status": "ACTIVE", "limit": 10},
+                    ).json()
+                    self.assertEqual([s["asin"] for s in preview_after["seeds"]], [other_seed])
+                    self.assertEqual(preview_after["excludedCount"], 1)
+
+    def test_shopify_seed_candidates_shuffle_randomizes_order_without_duplicates(self):
+        import random
+        from engine.distributed.discovery_shopify import shopify_seed_candidates
+
+        index = {
+            f"B0RAND00{i:02d}": {"title": f"Product {i:02d}", "status": "ACTIVE", "adminUrl": f"https://s.myshopify.com/admin/products/{i}"}
+            for i in range(12)
+        }
+        with patch("engine.distributed.discovery_shopify.collection_entries", return_value=[]), patch(
+            "engine.distributed.discovery_shopify.exact_index", return_value=index
+        ):
+            ordered = [s["asin"] for s in shopify_seed_candidates("preaureum", shuffle=False)["seeds"]]
+            shuffled_a = [s["asin"] for s in shopify_seed_candidates("preaureum", shuffle=True, rng=random.Random(1))["seeds"]]
+            shuffled_b = [s["asin"] for s in shopify_seed_candidates("preaureum", shuffle=True, rng=random.Random(2))["seeds"]]
+            self.assertEqual(len(shuffled_a), 12)
+            self.assertEqual(set(shuffled_a), set(ordered))
+            self.assertNotEqual(shuffled_a, ordered)
+            self.assertNotEqual(shuffled_a, shuffled_b)

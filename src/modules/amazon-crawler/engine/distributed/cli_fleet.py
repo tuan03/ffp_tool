@@ -61,6 +61,7 @@ class CliFleet:
         self.machines[agent] = {"name": name, "runners": runners, "seoDefault": report.get("seoDefault") if report.get("seoDefault") in RUNNERS else None,
                                 "dual": report.get("maxSeoRunners") == 2,
                                 "parallelDiscovery": bool(report.get("parallelDiscovery")),
+                                "similarDiscovery": bool(report.get("similarDiscovery")),
                                 "slots": slots if accepting else 0, "expires": time.monotonic() + ttl}
 
     @staticmethod
@@ -145,16 +146,21 @@ class CliFleet:
                 )
                 primary = {"runner": fallback_runner, "model": spec.get("model", ""), "effort": spec.get("effort"), "reason": fallback_reason}
             choices.append({"id": agent, "name": machine["name"], "runner": primary["runner"], "model": primary["model"],
-                            "effort": primary["effort"], "reason": primary["reason"], "lanes": lanes})
+                            "effort": primary["effort"], "reason": primary["reason"], "lanes": lanes,
+                            "similarDiscovery": bool(machine.get("similarDiscovery"))})
         return sorted(choices, key=lambda choice: (choice["name"].casefold(), choice["id"]))
 
-    def choose(self, db, kind, runner=None, agent=None, expected=None, exclude=None):
+    def choose(self, db, kind, runner=None, agent=None, expected=None, exclude=None, require_similar=False):
         machines = dict(self.machines)
         candidates = [(key, m) for key, m in machines.items() if (not agent or key == agent) and m["expires"] > time.monotonic()]
         if not candidates:
             if agent:
                 raise HTTPException(409, "Máy đã chọn chưa kết nối hoặc chưa báo cấu hình CLI.")
             raise HTTPException(409, "Chưa có máy kết nối hỗ trợ cấu hình CLI. Hãy cập nhật và mở Windows Agent.")
+        if require_similar:
+            candidates = [(key, m) for key, m in candidates if m.get("similarDiscovery")]
+            if not candidates:
+                raise HTTPException(409, "Hãy cập nhật Windows Agent để mở rộng sản phẩm tương tự từ trang Amazon.")
         gate = db.get(GlobalAdmissionGate, GLOBAL_ADMISSION_GATE_ID, with_for_update={"read": True})
         if gate is None or gate.state != "OPEN":
             raise HTTPException(409, "Hệ thống đang tạm ngừng giao việc.")

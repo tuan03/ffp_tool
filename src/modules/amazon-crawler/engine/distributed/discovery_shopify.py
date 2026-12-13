@@ -1,10 +1,12 @@
 """Read the same exact metafield and collection pages used by the crawler UI."""
+import random
 import re
 import time
 from threading import Lock
 from .shopify_family_verification import gateway_read
 
 _cache = {}
+_collection_cache = {}
 _lock = Lock()
 
 
@@ -28,16 +30,19 @@ def collections(store):
             for entry in page["collections"]]
 
 
-def exact_index(store, fresh=False):
-    with _lock:
-        saved = _cache.get(store)
-        if not fresh and saved and saved[0] > time.monotonic():
-            return saved[1]
+def collection_entries(store):
+    return [
+        {"id": entry["id"], "title": entry["title"]}
+        for page in pages(store, "collections.list", {"limit": 250}, "cursor")
+        for entry in page["collections"]
+        if isinstance(entry.get("id"), str) and isinstance(entry.get("title"), str)
+    ]
+
+
+def _parse_metafield_pages(page_iter):
     index = {}
     domain = None
-    for page in pages(store, "products.metafieldPage", {
-        "namespace": "custom", "key": "amazon_asin", "first": 200
-    }, "after"):
+    for page in page_iter:
         host = page["shopDomain"]
         if (not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com", host)
                 or domain not in (None, host) or page["key"] != "amazon_asin" or page["namespace"] != "custom"):
@@ -50,9 +55,90 @@ def exact_index(store, fresh=False):
             asin = (product["value"] or "").strip().upper()
             if asin:
                 index.setdefault(asin, {"title": product["title"], "status": product["status"],
-                                       "adminUrl": f"https://{host}/admin/products/{gid[1]}"})
+                                        "adminUrl": f"https://{host}/admin/products/{gid[1]}"})
+    return index
+
+
+def exact_index(store, fresh=False):
+    with _lock:
+        saved = _cache.get(store)
+        if not fresh and saved and saved[0] > time.monotonic():
+            return saved[1]
+    index = _parse_metafield_pages(pages(store, "products.metafieldPage", {
+        "namespace": "custom", "key": "amazon_asin", "first": 200
+    }, "after"))
     with _lock:
         if len(_cache) >= 8:
             _cache.pop(min(_cache, key=lambda key: _cache[key][0]))
         _cache[store] = (time.monotonic() + 180, index)
     return index
+
+
+def collection_asin_index(store, collection_id, fresh=False):
+    if not re.fullmatch(r"gid://shopify/Collection/\d+", collection_id or ""):
+        raise ValueError("Collection Shopify không hợp lệ.")
+    cache_key = (store, collection_id)
+    with _lock:
+        saved = _collection_cache.get(cache_key)
+        if not fresh and saved and saved[0] > time.monotonic():
+            return saved[1]
+    index = _parse_metafield_pages(pages(store, "products.metafieldPage", {
+        "namespace": "custom", "key": "amazon_asin", "first": 100, "collectionId": collection_id
+    }, "after"))
+    with _lock:
+        if len(_collection_cache) >= 16:
+            _collection_cache.pop(min(_collection_cache, key=lambda key: _collection_cache[key][0]))
+        _collection_cache[cache_key] = (time.monotonic() + 180, index)
+    return index
+
+
+def shopify_seed_candidates(
+    store,
+    *,
+    collection_id="",
+    title_query="",
+    status="ALL",
+    limit=None,
+    exclude_asins=(),
+    fresh=False,
+    shuffle=False,
+    rng=None,
+):
+    cols = collection_entries(store)
+    clean_collection = (collection_id or "").strip()
+    index = collection_asin_index(store, clean_collection, fresh=fresh) if clean_collection else exact_index(store, fresh=fresh)
+    status_filter = (status or "ALL").strip().upper()
+    terms = [term for term in (title_query or "").strip().lower().split() if term]
+    matched = []
+    for asin, info in index.items():
+        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+            continue
+        if status_filter in ("ACTIVE", "DRAFT", "ARCHIVED") and info.get("status") != status_filter:
+            continue
+        if terms:
+            haystack = f"{info.get('title', '')} {asin}".lower()
+            if not all(term in haystack for term in terms):
+                continue
+        matched.append((asin, info))
+    excluded_set = {a.strip().upper() for a in exclude_asins if isinstance(a, str) and a.strip()}
+    available = [(asin, info) for asin, info in matched if asin not in excluded_set]
+    available.sort(key=lambda pair: (str(pair[1].get("title") or "").casefold(), pair[0]))
+    if shuffle:
+        shuffler = rng if rng is not None else random
+        shuffler.shuffle(available)
+    capped_limit = max(1, min(500, int(limit))) if limit is not None else 500
+    return {
+        "collections": cols,
+        "totalMatched": len(matched),
+        "excludedCount": len(matched) - len(available),
+        "availableCount": len(available),
+        "seeds": [
+            {
+                "asin": asin,
+                "title": info["title"],
+                "status": info["status"],
+                "adminUrl": info["adminUrl"],
+            }
+            for asin, info in available[:capped_limit]
+        ],
+    }

@@ -5,11 +5,41 @@ import uuid
 from sqlalchemy import delete, func, select
 from fastapi import HTTPException
 from .discovery_models import DiscoveryCandidate as Candidate, DiscoveryProfile, DiscoveryRun as Run
-from .discovery_shopify import collections, exact_index
+from .discovery_shopify import collections, exact_index, shopify_seed_candidates
 from .cli_fleet import CliFleet
 
 ASIN = re.compile(r"[A-Z0-9]{10}")
+ASIN_IN_URL = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.I)
 MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+VALID_MODES = ("keyword_expand", "keyword_only", "similar_from_seeds")
+DEFAULT_MAX_SEARCH_PAGES = 3
+DEFAULT_MAX_CAROUSEL_PAGES = 3
+DEFAULT_MAX_SEEDS_PER_QUERY = 6
+DEFAULT_MAX_EXPAND_DEPTH = 1
+
+
+def parse_seed_asins(values, *, max_count=50):
+    seen = []
+    for raw in values or []:
+        if not isinstance(raw, str):
+            continue
+        for chunk in re.split(r"[\s,;]+", raw.strip()):
+            if not chunk:
+                continue
+            url_match = ASIN_IN_URL.search(chunk)
+            if url_match:
+                asin = url_match.group(1).upper()
+            elif chunk.lower().startswith(("http://", "https://")):
+                continue
+            elif ASIN.fullmatch(chunk.upper()):
+                asin = chunk.upper()
+            else:
+                continue
+            if asin not in seen:
+                seen.append(asin)
+                if len(seen) >= max_count:
+                    return seen
+    return seen
 
 
 def catalog(value):
@@ -40,15 +70,23 @@ def model_catalog(models, capabilities):
     return models, details
 
 
-def apply_page(rows, page, keyword):
+def apply_page(rows, page, keyword, *, found_via="search", seed_asin=None):
     for item in page:
         asin = item.get("asin")
         if not isinstance(asin, str) or not ASIN.fullmatch(asin) or not isinstance(item.get("title"), str):
             raise ValueError("Dòng sản phẩm Amazon không hợp lệ.")
         if asin not in rows:
-            rows[asin] = {"asin": asin, "title": item["title"][:600], "image": str(item.get("image") or "")[:1500],
-                          "collection": "", "fit": "pending", "keywords": [], "status": "unknown"}
-        if keyword not in rows[asin]["keywords"]:
+            entry = {"asin": asin, "title": item["title"][:600], "image": str(item.get("image") or "")[:1500],
+                     "collection": "", "fit": "pending", "keywords": [], "status": "unknown"}
+            if found_via == "similar":
+                entry["foundVia"] = "similar"
+                if seed_asin:
+                    entry["seedAsin"] = seed_asin
+                carousel = item.get("carousel")
+                if isinstance(carousel, str) and carousel:
+                    entry["carousel"] = carousel[:40]
+            rows[asin] = entry
+        if keyword and keyword not in rows[asin]["keywords"]:
             rows[asin]["keywords"] = [*rows[asin]["keywords"], keyword]
 
 
@@ -79,9 +117,9 @@ class Discovery:
         return (run.status == "paused" and not run.state.get("managedCli") and run.agent not in self.fleet.machines
                 and self.supports(run.agent, run.state["runner"], run.state["model"], run.state.get("effort")))
 
-    def choose_machine(self, db, *, agent, runner=None):
+    def choose_machine(self, db, *, agent, runner=None, require_similar=False):
         # A selected machine uses its local CLI configuration; an optional runner selects a specific CLI lane.
-        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=runner)
+        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=runner, require_similar=require_similar)
         if agent:
             if not self.supports(chosen, execution["runner"], execution["model"], execution["effort"]):
                 raise HTTPException(409, "Máy đã chọn chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN.")
@@ -89,31 +127,146 @@ class Discovery:
         execution["managedCli"] = True
         return chosen, execution
 
+    def previously_expanded_asins(self, store):
+        expanded = set()
+        with self.sessions() as session:
+            for state in session.scalars(select(Run.state).where(Run.store == store, Run.status != "deleted")):
+                if isinstance(state, dict):
+                    for asin in state.get("expandedSeeds") or []:
+                        if isinstance(asin, str) and ASIN.fullmatch(asin):
+                            expanded.add(asin)
+        return expanded
+
+    def shopify_seeds(self, store, *, collection_id="", query="", status="ALL", limit=None, include_expanded=False, shuffle=False):
+        excluded = () if include_expanded else self.previously_expanded_asins(store)
+        return shopify_seed_candidates(
+            store,
+            collection_id=collection_id,
+            title_query=query,
+            status=status,
+            limit=limit,
+            exclude_asins=excluded,
+            shuffle=shuffle,
+        )
+
     def start(self, store, body):
         agent, runner, model = body.agent, body.runner, body.model
-        if not body.keyword and not body.niche:
-            raise HTTPException(422, "Hãy nhập từ khóa muốn tìm.")
+        requested_mode = getattr(body, "mode", None)
+        if requested_mode is not None and requested_mode not in VALID_MODES:
+            raise HTTPException(422, "Chế độ tìm ASIN không hợp lệ.")
         if not agent and not runner:
             raise HTTPException(422, "Hãy chọn máy xử lý để bắt đầu tìm ASIN.")
         legacy = bool(agent and runner and model and agent not in self.fleet.machines)
+        mode = requested_mode or ("keyword_only" if legacy else "keyword_expand")
+        if mode == "similar_from_seeds" and legacy:
+            raise HTTPException(409, "Hãy cập nhật Windows Agent để mở rộng sản phẩm tương tự từ trang Amazon.")
+        if mode != "similar_from_seeds" and not body.keyword and not body.niche:
+            raise HTTPException(422, "Hãy nhập từ khóa muốn tìm.")
         if legacy and not self.supports(agent, runner, model, body.effort):
             raise HTTPException(409, "Agent, model hoặc mức suy luận đã chọn chưa khả dụng.")
+        require_similar = mode == "similar_from_seeds"
         if not legacy:
             # Report unavailable machines before contacting Shopify. Recheck under lock when reserving.
             with self.sessions() as db:
-                self.choose_machine(db, agent=agent, runner=runner)
-        try:
-            titles = collections(store)
-        except (ValueError, KeyError, TypeError) as error:
-            raise HTTPException(502, "Chưa tải được collection của store. Hãy thử lại.") from error
+                self.choose_machine(db, agent=agent, runner=runner, require_similar=require_similar)
+        seed_queue = []
+        request_label = body.keyword or body.request
+        seed_context = body.keyword
+        if mode == "similar_from_seeds":
+            seed_source = getattr(body, "seedSource", None) or ("manual" if getattr(body, "seedAsins", None) else "shopify")
+            seed_filter = (getattr(body, "seedFilter", None) or "").strip()
+            if seed_source == "manual":
+                asins = parse_seed_asins(getattr(body, "seedAsins", None) or [])
+                if not asins:
+                    raise HTTPException(422, "Hãy nhập ít nhất 1 ASIN mẫu hợp lệ.")
+                try:
+                    titles = collections(store)
+                except (ValueError, KeyError, TypeError) as error:
+                    raise HTTPException(502, "Chưa tải được collection của store. Hãy thử lại.") from error
+                seed_queue = [{"asin": asin, "title": "", "depth": 0, "keyword": ""} for asin in asins]
+                request_label = seed_filter or f"Tương tự từ {len(asins)} ASIN mẫu ({asins[0]}{'...' if len(asins) > 1 else ''})"
+                seed_context = seed_filter or None
+            else:
+                seed_collection = (getattr(body, "seedCollection", None) or "").strip()
+                seed_status = (getattr(body, "seedStatus", None) or "ALL").strip().upper()
+                raw_seed_limit = getattr(body, "seedLimit", None)
+                seed_limit = max(1, min(500, int(raw_seed_limit))) if raw_seed_limit is not None else None
+                include_expanded = bool(getattr(body, "includePreviouslyExpanded", False))
+                try:
+                    seed_data = self.shopify_seeds(
+                        store,
+                        collection_id=seed_collection,
+                        query=seed_filter,
+                        status=seed_status,
+                        limit=seed_limit,
+                        include_expanded=include_expanded,
+                        shuffle=True,
+                    )
+                except (ValueError, KeyError, TypeError) as error:
+                    raise HTTPException(502, "Chưa tải được danh sách ASIN mẫu từ Shopify. Hãy thử lại.") from error
+                titles = [entry["title"] for entry in seed_data["collections"]]
+                seeds = seed_data["seeds"]
+                if not seeds:
+                    raise HTTPException(422, "Không có ASIN mẫu Shopify phù hợp (hoặc các ASIN đã được mở rộng trước đó).")
+                col_title = next((c["title"] for c in seed_data["collections"] if c["id"] == seed_collection), "")
+                parts = [part for part in (col_title, seed_filter) if part]
+                request_label = (
+                    f"Tương tự Shopify · {' · '.join(parts)}"
+                    if parts
+                    else (f"Tương tự Shopify ({len(seeds)} mẫu)" if seed_limit is not None else "Tương tự Shopify")
+                )
+                seed_queue = [{"asin": item["asin"], "title": item["title"], "depth": 0, "keyword": ""} for item in seeds]
+                seed_context = seed_filter or col_title or None
+        else:
+            try:
+                titles = collections(store)
+            except (ValueError, KeyError, TypeError) as error:
+                raise HTTPException(502, "Chưa tải được collection của store. Hãy thử lại.") from error
+        max_carousel_pages = max(1, min(5, int(getattr(body, "maxCarouselPages", None) or DEFAULT_MAX_CAROUSEL_PAGES)))
+        raw_max_pages = getattr(body, "maxSearchPages", None)
         with self.fleet.lock, self.sessions.begin() as session:
             execution = {"runner": runner, "model": model, "effort": body.effort}
             if not legacy:
-                agent, execution = self.choose_machine(session, agent=body.agent, runner=runner)
-            run = Run(id=uuid.uuid4().hex, created=int(time.time()), store=store, agent=agent, status="queued",
-                      state={"screening": True, "seed": body.keyword, **execution, "niche": body.niche or "", "request": body.keyword or body.request,
-                             "target": body.target, "collections": titles, "queries": [], "index": 0,
-                             "page": 1, "pages": 0, "dry": 0, "reason": ""})
+                agent, execution = self.choose_machine(session, agent=body.agent, runner=runner, require_similar=require_similar)
+            effective_mode = mode
+            if effective_mode == "keyword_expand" and not self.fleet.machines.get(agent, {}).get("similarDiscovery"):
+                effective_mode = "keyword_only"
+            if effective_mode == "keyword_expand":
+                max_search_pages = max(1, min(10, int(raw_max_pages or DEFAULT_MAX_SEARCH_PAGES)))
+            elif effective_mode == "keyword_only":
+                max_search_pages = max(1, min(10, int(raw_max_pages))) if raw_max_pages else None
+            else:
+                max_search_pages = None
+            state = {
+                "screening": True,
+                "mode": effective_mode,
+                "seed": seed_context,
+                **execution,
+                "niche": body.niche or "",
+                "request": (request_label or "")[:2000],
+                "target": body.target,
+                "collections": titles,
+                "queries": [],
+                "index": 0,
+                "page": 1,
+                "pages": 0,
+                "dry": 0,
+                "reason": "",
+                "maxSearchPages": max_search_pages,
+                "maxCarouselPages": max_carousel_pages,
+                "maxSeedsPerQuery": DEFAULT_MAX_SEEDS_PER_QUERY if effective_mode == "keyword_expand" else 0,
+                "maxExpandDepth": DEFAULT_MAX_EXPAND_DEPTH,
+                "seedQueue": seed_queue,
+                "expandedSeeds": [],
+                "seedsExpanded": 0,
+                "querySeedsQueued": 0,
+                "querySearchDone": False,
+                "expandingQuerySeeds": effective_mode == "similar_from_seeds",
+                "lastSourceKind": "similar" if effective_mode == "similar_from_seeds" else "search",
+                "lastSeedAsin": None,
+                "lastSeedTitle": "",
+            }
+            run = Run(id=uuid.uuid4().hex, created=int(time.time()), store=store, agent=agent, status="queued", state=state)
             session.add(run)
             return run.id
 
@@ -127,10 +280,13 @@ class Discovery:
             if run is None:
                 return None
             s = run.state
+            expanding = bool(s.get("expandingQuerySeeds") and s.get("seedQueue"))
+            current_seed = s["seedQueue"][0]["asin"] if expanding else s.get("lastSeedAsin")
             return {"type": "cli_activity", "kind": "discovery", "id": run.id, "store": run.store, "agent": run.agent,
                     "status": run.status, "reason": s.get("reason", ""), "runner": s["runner"],
                     "model": s["model"], "matched": s.get("matched", 0), "target": s.get("target"),
-                    "keyword": s.get("lastKeyword") or s.get("seed"), "displayPage": s.get("lastPage", s["page"])}
+                    "keyword": (f"Tương tự {current_seed}" if expanding and current_seed else (s.get("lastKeyword") or s.get("seed"))),
+                    "displayPage": s.get("seedsExpanded", 0) + 1 if expanding else s.get("lastPage", s["page"])}
 
     def claim(self, agent):
         return self.claim_and_report(agent)[0]
@@ -153,19 +309,55 @@ class Discovery:
                 run.status, run.lease = "checking", uuid.uuid4().hex
                 run_id, lease = run.id, run.lease
             else:
+                mode = state.get("mode", "keyword_only")
                 run.status, run.lease = "running", uuid.uuid4().hex
                 products = []
                 keyword = None
+                expand_asin = None
+                seed_title = ""
+                source_kind = state.get("lastSourceKind", "search")
+                seed_asin = state.get("lastSeedAsin")
                 if state.get("pending"):
                     records = session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(state["pending"][:state["assessmentLimit"]])).order_by(Candidate.asin))
                     products = [{"asin": r.asin, "title": r.details["title"], "image": r.details.get("image", "")} for r in records]
-                    keyword = state["lastKeyword"]
-                elif state["queries"]:
+                    keyword = state.get("lastKeyword")
+                    seed_title = state.get("lastSeedTitle", "")
+                elif mode != "similar_from_seeds" and not state["queries"]:
+                    keyword = None
+                elif state.get("expandingQuerySeeds") and state.get("seedQueue"):
+                    current_seed = state["seedQueue"][0]
+                    expand_asin = current_seed["asin"]
+                    seed_title = current_seed.get("title", "")
+                    keyword = current_seed.get("keyword") or state.get("lastKeyword")
+                elif state["queries"] and state["index"] < len(state["queries"]):
                     keyword = state["queries"][state["index"]]
-                return {"type": "discovery_assignment", "id": run.id, "lease": run.lease, "store": run.store, "matched": state.get("matched", 0),
-                        "displayPage": state.get("lastPage", state["page"]) if products else state["page"], "products": products,
-                        **{k: state[k] for k in ("niche", "request", "target", "collections", "runner", "model", "page")},
-                        "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort")}, run.id
+                else:
+                    run.status, run.lease = "done", ""
+                    run.state = {**state, "reason": "Đã hoàn tất tìm kiếm."}
+                    return None, run.id
+                assignment = {
+                    "type": "discovery_assignment", "id": run.id, "lease": run.lease, "store": run.store,
+                    "matched": state.get("matched", 0),
+                    "displayPage": (
+                        state.get("seedsExpanded", 0) + 1
+                        if expand_asin
+                        else (state.get("lastPage", state["page"]) if products else state["page"])
+                    ),
+                    "products": products,
+                    **{k: state[k] for k in ("niche", "request", "target", "collections", "runner", "model", "page")},
+                    "seed": state.get("seed"), "keyword": keyword, "effort": state.get("effort"),
+                }
+                if expand_asin:
+                    assignment["expandAsin"] = expand_asin
+                    assignment["seedTitle"] = seed_title
+                    assignment["maxCarouselPages"] = state.get("maxCarouselPages", DEFAULT_MAX_CAROUSEL_PAGES)
+                elif products:
+                    assignment["sourceKind"] = source_kind
+                    if seed_asin:
+                        assignment["seedAsin"] = seed_asin
+                    if seed_title:
+                        assignment["seedTitle"] = seed_title
+                return assignment, run.id
         self.verify(run_id, lease=lease)
         return None, run_id
 
@@ -182,10 +374,54 @@ class Discovery:
                 return False
             state = dict(run.state)
             run.lease = ""
+            mode = state.get("mode", "keyword_only")
             try:
                 if msg.get("error"):
                     raise ValueError(str(msg["error"])[:300])
-                if not state["queries"]:
+                if state.get("pending"):
+                    batch = state["pending"][:state["assessmentLimit"]]
+                    assessments = msg.get("assessments")
+                    if not isinstance(assessments, dict) or set(assessments) != set(batch):
+                        raise ValueError("Chưa nhận đủ đánh giá theo ASIN. Có thể tiếp tục từ nhóm đã lưu.")
+                    for asin in batch:
+                        verdict = assessments[asin]
+                        if (not isinstance(verdict, dict) or verdict.get("fit") not in ("match", "reject", "review")
+                                or not isinstance(verdict.get("reason"), str) or not verdict["reason"].strip()
+                                or not isinstance(verdict.get("collection", ""), str)):
+                            raise ValueError("Model trả đánh giá không hợp lệ.")
+                    queued_seeds = list(state.get("seedQueue") or [])
+                    expanded_set = set(state.get("expandedSeeds") or [])
+                    queued_set = {item["asin"] for item in queued_seeds if isinstance(item, dict) and item.get("asin")}
+                    max_seeds = int(state.get("maxSeedsPerQuery", DEFAULT_MAX_SEEDS_PER_QUERY))
+                    seeds_queued = int(state.get("querySeedsQueued", 0))
+                    can_enqueue_seeds = (
+                        mode == "keyword_expand"
+                        and state.get("lastSourceKind", "search") == "search"
+                        and int(state.get("maxExpandDepth", DEFAULT_MAX_EXPAND_DEPTH)) >= 1
+                    )
+                    for row in session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(batch)).order_by(Candidate.asin)):
+                        verdict = assessments[row.asin]
+                        row.details = {**row.details, "fit": verdict["fit"], "reason": verdict["reason"].strip()[:350],
+                                       "collection": verdict.get("collection", "").strip()[:200] if verdict["fit"] == "match" else ""}
+                        title = verdict.get("resolvedTitle")
+                        if isinstance(title, str) and title.strip():
+                            row.details = {**row.details, "title": title.strip()[:600]}
+                        if (can_enqueue_seeds and verdict["fit"] == "match" and seeds_queued < max_seeds
+                                and row.asin not in expanded_set and row.asin not in queued_set):
+                            queued_seeds.append({
+                                "asin": row.asin,
+                                "title": row.details.get("title", ""),
+                                "depth": 0,
+                                "keyword": state.get("lastKeyword") or "",
+                            })
+                            queued_set.add(row.asin)
+                            seeds_queued += 1
+                    if can_enqueue_seeds:
+                        state["seedQueue"] = queued_seeds
+                        state["querySeedsQueued"] = seeds_queued
+                    state["pending"] = state["pending"][len(batch):]
+                    self._advance_verified_page(session, run, state)
+                elif mode != "similar_from_seeds" and not state["queries"]:
                     queries = msg.get("queries")
                     if not isinstance(queries, list):
                         raise ValueError("Model chưa trả từ khóa.")
@@ -201,26 +437,41 @@ class Discovery:
                             rf"(?<!\d){count}(?!\d)", state["request"]):
                         state["target"] = count
                     run.status = "queued"
-                elif state.get("pending"):
-                    batch = state["pending"][:state["assessmentLimit"]]
-                    assessments = msg.get("assessments")
-                    if not isinstance(assessments, dict) or set(assessments) != set(batch):
-                        raise ValueError("Chưa nhận đủ đánh giá theo ASIN. Có thể tiếp tục từ nhóm đã lưu.")
-                    for asin in batch:
-                        verdict = assessments[asin]
-                        if (not isinstance(verdict, dict) or verdict.get("fit") not in ("match", "reject", "review")
-                                or not isinstance(verdict.get("reason"), str) or not verdict["reason"].strip()
-                                or not isinstance(verdict.get("collection", ""), str)):
-                            raise ValueError("Model trả đánh giá không hợp lệ.")
-                    for row in session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(batch))):
-                        verdict = assessments[row.asin]
-                        row.details = {**row.details, "fit": verdict["fit"], "reason": verdict["reason"].strip()[:350],
-                                       "collection": verdict.get("collection", "").strip()[:200] if verdict["fit"] == "match" else ""}
-                        title = verdict.get("resolvedTitle")
-                        if isinstance(title, str) and title.strip():
-                            row.details = {**row.details, "title": title.strip()[:600]}
-                    state["pending"] = state["pending"][len(batch):]
-                    self._advance_verified_page(session, run, state)
+                elif msg.get("expandedAsin") or (state.get("expandingQuerySeeds") and state.get("seedQueue")):
+                    seed_queue = list(state.get("seedQueue") or [])
+                    if not seed_queue:
+                        raise ValueError("Không còn ASIN mẫu cần mở rộng.")
+                    expected_seed = seed_queue[0]
+                    expanded_asin = str(msg.get("expandedAsin") or "").strip().upper()
+                    if expanded_asin != expected_seed["asin"]:
+                        raise ValueError("Kết quả mở rộng không khớp ASIN mẫu đang chờ.")
+                    items = msg.get("rows")
+                    if not isinstance(items, list) or len(items) > 250:
+                        raise ValueError("Danh sách sản phẩm tương tự Amazon không hợp lệ.")
+                    label_keyword = expected_seed.get("keyword") or f"similar:{expanded_asin}"
+                    candidates = {}
+                    apply_page(candidates, items, label_keyword, found_via="similar", seed_asin=expanded_asin)
+                    stored = {r.asin: r for r in session.scalars(select(Candidate).where(
+                        Candidate.run_id == run.id, Candidate.asin.in_(candidates)))} if candidates else {}
+                    for asin, details in candidates.items():
+                        record = stored.get(asin)
+                        if record:
+                            record.details = {**record.details, "keywords": list(dict.fromkeys(record.details["keywords"] + details["keywords"]))}
+                        else:
+                            session.add(Candidate(run_id=run.id, store=run.store, asin=asin, details=details))
+                    state["seedQueue"] = seed_queue[1:]
+                    expanded_seeds = list(state.get("expandedSeeds") or [])
+                    if expanded_asin not in expanded_seeds:
+                        expanded_seeds.append(expanded_asin)
+                    state["expandedSeeds"] = expanded_seeds
+                    state["seedsExpanded"] = int(state.get("seedsExpanded", 0)) + 1
+                    state["pending"] = [a for a in candidates if a not in stored]
+                    state["lastSourceKind"] = "similar"
+                    state["lastSeedAsin"] = expanded_asin
+                    state["lastSeedTitle"] = str(msg.get("seedTitle") or expected_seed.get("title") or "")[:600]
+                    state["lastKeyword"] = label_keyword
+                    state["pages"] = int(state.get("pages", 0)) + 1
+                    run.status, run.lease = "checking", uuid.uuid4().hex
                 else:
                     items = msg.get("rows")
                     if not isinstance(items, list) or len(items) > 150 or not isinstance(msg.get("more"), bool):
@@ -239,12 +490,19 @@ class Discovery:
                             session.add(Candidate(run_id=run.id, store=run.store, asin=asin, details=details))
                             added += 1
                     state["pending"] = [a for a in candidates if a not in stored]
+                    state["lastSourceKind"] = "search"
+                    state["lastSeedAsin"] = None
+                    state["lastSeedTitle"] = ""
                     state["lastPage"] = state["page"]
                     state["lastKeyword"] = state["queries"][state["index"]]
                     state["pages"] += 1
                     state["dry"] = 0 if added else state["dry"] + 1
-                    if msg["more"] and state["dry"] < 3:
+                    max_pages = state.get("maxSearchPages")
+                    reached_page_cap = bool(max_pages and state["page"] >= max_pages)
+                    if msg["more"] and state["dry"] < 3 and not reached_page_cap:
                         state["page"] += 1
+                    elif mode == "keyword_expand":
+                        state["querySearchDone"] = True
                     else:
                         state.update(index=state["index"] + 1, page=1, dry=0)
                     run.status, run.lease = "checking", uuid.uuid4().hex
@@ -316,12 +574,35 @@ class Discovery:
         eligible = set(session.scalars(select(Candidate.asin).where(*missing, Candidate.asin.in_(pending))))
         state["pending"] = [asin for asin in pending if asin in eligible]
         state["assessmentLimit"] = min(12, max(0, state["target"] - count)) if state["target"] else 12
+        mode = state.get("mode", "keyword_only")
         if state["target"] and count >= state["target"]:
             session.execute(delete(Candidate).where(*missing, Candidate.asin.in_(state["pending"]),
                 Candidate.details["fit"].as_string() == "pending"))
             state["pending"] = []
             state["reason"], run.status = "Đã đạt số ASIN chưa có theo yêu cầu.", "done"
-        elif not state["pending"] and state["queries"] and state["index"] >= len(state["queries"]):
+            return
+        if not state["pending"]:
+            if mode == "keyword_expand":
+                if state.get("querySearchDone"):
+                    state["querySearchDone"] = False
+                    if state.get("seedQueue"):
+                        state["expandingQuerySeeds"] = True
+                    else:
+                        state.update(index=state["index"] + 1, page=1, dry=0, querySeedsQueued=0,
+                                     expandingQuerySeeds=False, lastSourceKind="search", lastSeedAsin=None, lastSeedTitle="")
+                elif state.get("expandingQuerySeeds") and not state.get("seedQueue"):
+                    state.update(index=state["index"] + 1, page=1, dry=0, querySeedsQueued=0,
+                                 expandingQuerySeeds=False, lastSourceKind="search", lastSeedAsin=None, lastSeedTitle="")
+        if mode == "similar_from_seeds" and not state["pending"] and not state.get("seedQueue"):
+            run.status = "done"
+            expanded_count = int(state.get("seedsExpanded", 0))
+            state["reason"] = (
+                f"Đã mở rộng xong {expanded_count} ASIN mẫu, đạt {count}/{state['target']} ASIN phù hợp chưa có."
+                if state["target"]
+                else f"Đã mở rộng xong {expanded_count} ASIN mẫu, tìm thấy {count} ASIN phù hợp chưa có."
+            )
+        elif (mode != "similar_from_seeds" and not state["pending"] and not state.get("expandingQuerySeeds")
+              and state["queries"] and state["index"] >= len(state["queries"])):
             run.status = "done"
             state["reason"] = (f"Đã tìm hết từ khóa, đạt {count}/{state['target']} ASIN phù hợp chưa có."
                                if state["target"] else "Đã tìm hết các từ khóa và trang còn kết quả mới.")
@@ -362,11 +643,24 @@ class Discovery:
             for agent in agents_snapshot:
                 if agent not in machine_ids:
                     machines.append({"id": agent, "name": agent_names_snapshot.get(agent, agent),
-                                     "runner": None, "model": "", "effort": None,
+                                     "runner": None, "model": "", "effort": None, "similarDiscovery": False,
                                      "reason": "Cập nhật Windows Agent để bắt đầu lượt tìm mới trên máy này."})
+            run_payload = None
+            if run:
+                run_seed_queue = run.state.get("seedQueue") or []
+                current_seed_asin = (
+                    run_seed_queue[0]["asin"]
+                    if run.state.get("expandingQuerySeeds") and run_seed_queue and isinstance(run_seed_queue[0], dict)
+                    else None
+                )
+                run_payload = {
+                    "id": run.id, "agent": run.agent, "status": run.status, **run.state,
+                    "seedQueueCount": len(run_seed_queue),
+                    "currentSeedAsin": current_seed_asin,
+                    "canResumeWithSavedCli": self.can_resume_with_saved_cli(run),
+                }
             return {"niche": profile.niche if profile else "", "machines": machines,
                     "agents": agents_snapshot, "agentNames": agent_names_snapshot,
                     "efforts": efforts_snapshot, "runs": [dict(r) for r in runs],
-                    "run": ({"id": run.id, "agent": run.agent, "status": run.status, **run.state,
-                             "canResumeWithSavedCli": self.can_resume_with_saved_cli(run)} if run else None),
+                    "run": run_payload,
                     "rows": rows}

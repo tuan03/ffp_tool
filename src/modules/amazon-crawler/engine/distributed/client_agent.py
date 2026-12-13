@@ -1620,7 +1620,7 @@ class DistributedCrawlerAgent:
                 "type": "heartbeat",
                 "discoveryRelevance": True,
                 "seoCliVersion": 1,
-                "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True},
+                "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True, "similarDiscovery": True},
                 "cliOccupied": bool(self._cli_task_count()),
                 "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,

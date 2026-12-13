@@ -1110,15 +1110,136 @@ class PlaywrightPool:
 
     async def read_discovery_page(self, url: str) -> str:
         """Use a dedicated pool and require a confirmed US location before reading search results."""
+        allow_manual = not self.headless
         try:
-            context = await self._ensure_context(0, allow_manual_captcha=False)
-            await self._ensure_us_profile(0, context, None, False)
+            context = await self._ensure_context(0, allow_manual_captcha=allow_manual)
+            await self._ensure_us_profile(0, context, None, allow_manual)
             page = await context.new_page()
             response = await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-            await self._wait_for_captcha(page, url, None, allow_manual=False)
+            await self._wait_for_captcha(page, url, None, allow_manual=allow_manual)
             if response is None or response.status >= 400:
                 raise RuntimeError("Amazon chưa trả trang kết quả tìm kiếm.")
             return await page.content()
+        finally:
+            await self._close_async()
+
+    async def read_discovery_similar_items(
+        self,
+        asin: str,
+        *,
+        max_carousel_pages: int = 3,
+    ) -> dict[str, Any]:
+        """Open /dp/{ASIN}, scroll to trigger lazy carousels, and paginate organic similar widgets."""
+        from .distributed.discovery_similar import classify_carousel_heading, parse_similar_cards
+
+        normalized_asin = str(asin or "").strip().upper()
+        max_pages = max(1, min(5, int(max_carousel_pages or 3)))
+        url = f"https://www.amazon.com/dp/{normalized_asin}?language=en_US&currency=USD"
+        allow_manual = not self.headless
+        try:
+            context = await self._ensure_context(0, allow_manual_captcha=allow_manual)
+            await self._ensure_us_profile(0, context, None, allow_manual)
+            page = await context.new_page()
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            await self._wait_for_captcha(page, url, None, allow_manual=allow_manual)
+            if response is None or response.status >= 400:
+                raise RuntimeError("Amazon chưa trả trang chi tiết sản phẩm.")
+
+            seed_title = ""
+            try:
+                title_el = page.locator("#productTitle").first
+                if await title_el.count():
+                    seed_title = (await title_el.inner_text(timeout=3000)).strip()[:600]
+            except Exception:
+                seed_title = ""
+
+            # Progressive scroll triggers Amazon's lazy-loaded recommendation carousels.
+            for ratio in (0.25, 0.5, 0.72, 0.92):
+                try:
+                    await page.evaluate(
+                        "(r) => window.scrollTo(0, Math.floor((document.body?.scrollHeight || 0) * r))",
+                        ratio,
+                    )
+                    await asyncio.sleep(0.75)
+                except Exception:
+                    break
+
+            merged: dict[str, dict[str, str]] = {}
+            carousels_read = 0
+            containers = page.locator(".a-carousel-container")
+            count = await containers.count()
+            for idx in range(count):
+                container = containers.nth(idx)
+                try:
+                    meta = await container.evaluate(
+                        """(el) => {
+                            const parent = el.closest('[id]');
+                            const ids = [el.id || '', parent ? parent.id : ''].join(' ').trim();
+                            const h = el.querySelector('h2, h3, .a-carousel-heading')
+                                || (parent ? parent.querySelector('h2, h3, .a-carousel-heading') : null);
+                            const heading = h ? (h.innerText || h.textContent || '').trim() : '';
+                            const sponsored = Boolean(
+                                el.querySelector('.sp_desktop_sponsored_label, [data-adfeedbackdetails]')
+                                || (parent && parent.querySelector('.sp_desktop_sponsored_label'))
+                            );
+                            return { ids, heading, sponsored };
+                        }"""
+                    )
+                except Exception:
+                    continue
+                kind = classify_carousel_heading(
+                    str(meta.get("heading") or ""),
+                    element_id=str(meta.get("ids") or ""),
+                    is_sponsored=bool(meta.get("sponsored")),
+                )
+                if not kind:
+                    continue
+                carousels_read += 1
+                try:
+                    await container.scroll_into_view_if_needed(timeout=4000)
+                    await asyncio.sleep(0.35)
+                except Exception:
+                    pass
+                for page_idx in range(max_pages):
+                    before_count = len(merged)
+                    try:
+                        fragment = await container.evaluate("(el) => el.outerHTML")
+                    except Exception:
+                        break
+                    for item in parse_similar_cards(fragment, seed_asin=normalized_asin, carousel=kind):
+                        merged.setdefault(item["asin"], item)
+                    if page_idx > 0 and len(merged) == before_count:
+                        break
+                    if page_idx + 1 >= max_pages:
+                        break
+                    next_btn = container.locator("a.a-carousel-goto-nextpage").first
+                    try:
+                        if not await next_btn.count() or not await next_btn.is_visible():
+                            break
+                        cls = str(await next_btn.get_attribute("class") or "")
+                        aria_disabled = str(await next_btn.get_attribute("aria-disabled") or "").lower()
+                        if "a-button-disabled" in cls or aria_disabled == "true":
+                            break
+                        await next_btn.click(timeout=3000)
+                        await asyncio.sleep(1.0)
+                    except Exception:
+                        break
+
+            for selector in ("#HLCXComparisonTable", "#comparison_table"):
+                table = page.locator(selector).first
+                try:
+                    if await table.count():
+                        fragment = await table.evaluate("(el) => el.outerHTML")
+                        for item in parse_similar_cards(fragment, seed_asin=normalized_asin, carousel="compare"):
+                            merged.setdefault(item["asin"], item)
+                except Exception:
+                    continue
+
+            return {
+                "seedTitle": seed_title,
+                "rows": list(merged.values()),
+                "carouselsRead": carousels_read,
+            }
         finally:
             await self._close_async()
 

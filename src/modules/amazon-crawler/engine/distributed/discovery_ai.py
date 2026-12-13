@@ -160,7 +160,16 @@ def context_server(context):
 async def ask(work, rows=None, image_sheet=None):
     runner, model = work["runner"], work["model"]
     context = {k: work[k] for k in ("niche", "request", "collections", "keyword", "target")}
-    context["searchIntent"] = work.get("seed") or " ".join(filter(None, (work["niche"], work["request"])))
+    if work.get("seedAsin"):
+        context["seedAsin"] = work["seedAsin"]
+    if work.get("seedTitle"):
+        context["seedTitle"] = work["seedTitle"]
+    if work.get("sourceKind"):
+        context["sourceKind"] = work["sourceKind"]
+    context["searchIntent"] = (
+        work.get("seed")
+        or " ".join(filter(None, (work.get("request"), work.get("seedTitle"), work.get("niche"))))
+    )
     if rows is not None:
         context["products"] = [{"asin": r["asin"], "title": r["title"]} for r in rows]
     constraints = (
@@ -170,6 +179,12 @@ async def ask(work, rows=None, image_sheet=None):
         "A handbag-shaped purse qualifies; an actual tote, backpack, briefcase, wallet alone or charm does not. "
         "An incidental SEO synonym does not establish shape. A holiday gifting phrase does not establish a holiday design. "
     )
+    if work.get("sourceKind") == "similar" and work.get("seedAsin"):
+        constraints += (
+            "These candidates were collected from organic Amazon similar-item carousels of seedAsin (seedTitle). "
+            "Match ONLY items sharing the same core product type, silhouette and compatible theme/material as searchIntent and seedTitle; "
+            "reject adjacent categories or mismatched silhouettes. "
+        )
     if rows is None:
         instruction = (constraints + "Generate up to 8 distinct English Amazon queries expressing this exact intent. "
                        "Use close synonyms and concrete motifs. Do not broaden to adjacent product types, seasons or gift recipients. "

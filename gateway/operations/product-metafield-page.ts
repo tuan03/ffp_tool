@@ -9,6 +9,15 @@ const PRODUCT_METAFIELD_PAGE_QUERY = `query ProductMetafieldPage($first: Int!, $
   }
 }`;
 
+const COLLECTION_PRODUCT_METAFIELD_PAGE_QUERY = `query CollectionProductMetafieldPage($collectionId: ID!, $first: Int!, $after: String, $namespace: String!, $key: String!) {
+  collection(id: $collectionId) {
+    products(first: $first, after: $after, sortKey: ID) {
+      nodes { id title status metafield(namespace: $namespace, key: $key) { value } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`;
+
 interface ProductMetafieldPage {
   readonly shopDomain: string;
   readonly namespace: string;
@@ -35,20 +44,37 @@ export async function executeProductMetafieldPage(
   const key = input.key;
   const first = input.first ?? 200;
   const after = input.after ?? null;
+  const collectionId = input.collectionId ?? null;
   if (typeof namespace !== "string" || !/^[a-zA-Z0-9_-]{3,255}$/.test(namespace) ||
     typeof key !== "string" || !/^[a-zA-Z0-9_-]{3,64}$/.test(key) ||
     typeof first !== "number" || !Number.isInteger(first) || first < 1 || first > 250 ||
-    (after !== null && (typeof after !== "string" || after.trim() === "" || after.length > 4096))) {
+    (after !== null && (typeof after !== "string" || after.trim() === "" || after.length > 4096)) ||
+    (collectionId !== null && (typeof collectionId !== "string" || !/^gid:\/\/shopify\/Collection\/\d+$/.test(collectionId)))) {
     throw new GatewayError("A valid metafield namespace, key, page size and cursor are required.", "SHOPIFY_INVALID_INPUT", 400);
   }
 
   // No search index or status filter: callers compare actual values, including draft/archived products.
-  const response = await client.query<unknown>(store, PRODUCT_METAFIELD_PAGE_QUERY, { namespace, key, first, after });
-  if (!isRecord(response) || !isRecord(response.products) || !Array.isArray(response.products.nodes) || !isRecord(response.products.pageInfo)) invalidResponse();
-  const pageInfo = response.products.pageInfo;
+  let productConnection: unknown;
+  if (collectionId !== null) {
+    const response = await client.query<unknown>(store, COLLECTION_PRODUCT_METAFIELD_PAGE_QUERY, {
+      collectionId, namespace, key, first, after,
+    });
+    if (!isRecord(response)) invalidResponse();
+    if (response.collection === null) {
+      throw new GatewayError("Shopify collection was not found.", "SHOPIFY_NOT_FOUND", 404);
+    }
+    if (!isRecord(response.collection)) invalidResponse();
+    productConnection = response.collection.products;
+  } else {
+    const response = await client.query<unknown>(store, PRODUCT_METAFIELD_PAGE_QUERY, { namespace, key, first, after });
+    if (!isRecord(response)) invalidResponse();
+    productConnection = response.products;
+  }
+  if (!isRecord(productConnection) || !Array.isArray(productConnection.nodes) || !isRecord(productConnection.pageInfo)) invalidResponse();
+  const pageInfo = productConnection.pageInfo;
   if (typeof pageInfo.hasNextPage !== "boolean" || (pageInfo.endCursor !== null && typeof pageInfo.endCursor !== "string") ||
-    (pageInfo.hasNextPage && (!pageInfo.endCursor || pageInfo.endCursor === after || response.products.nodes.length === 0))) invalidResponse();
-  const products = response.products.nodes.map((product: unknown) => {
+    (pageInfo.hasNextPage && (!pageInfo.endCursor || pageInfo.endCursor === after || productConnection.nodes.length === 0))) invalidResponse();
+  const products = productConnection.nodes.map((product: unknown) => {
     if (!isRecord(product) || typeof product.id !== "string" || !/^gid:\/\/shopify\/Product\/\d+$/.test(product.id) ||
       typeof product.title !== "string" || typeof product.status !== "string" || !["ACTIVE", "DRAFT", "ARCHIVED"].includes(product.status) ||
       (product.metafield !== null && (!isRecord(product.metafield) || typeof product.metafield.value !== "string"))) invalidResponse();
