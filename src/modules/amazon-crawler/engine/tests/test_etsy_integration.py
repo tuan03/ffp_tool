@@ -446,6 +446,64 @@ class EtsyAuthStoreTests(unittest.TestCase):
             vault.request_json("openapi-ping", oauth=False)
         self.assertEqual(calls, 1)
 
+    def test_encryption_key_mismatch_reports_unconfigured_and_allows_public_api_recovery(self):
+        old_vault = EtsyAuthStore(self.sessions, encryption_secret="old-encryption-key-2026-11-01")
+        old_vault.update_credentials(
+            keystring="old_key_12345678",
+            shared_secret="old_secret_1234",
+            access_token="88776655.old_access",
+            refresh_token="88776655.old_refresh",
+            token_expires_at=(utc_now() + timedelta(hours=1)).isoformat(),
+        )
+
+        # Simulate rotated FFP_ETSY_TOKEN_ENCRYPTION_KEY on VPS: status must flag key mismatch
+        new_vault = EtsyAuthStore(self.sessions, encryption_secret="new-encryption-key-2026-12-14")
+        broken_status = new_vault.get_status()
+        self.assertFalse(broken_status["configured"])
+        self.assertFalse(broken_status["hasApiKey"])
+        self.assertFalse(broken_status["hasSharedSecret"])
+        self.assertIn("FFP_ETSY_TOKEN_ENCRYPTION_KEY", broken_status["lastError"] or "")
+
+        # Re-saving only API Key + Shared Secret must clear undecryptable stale OAuth columns
+        recovered_status = new_vault.update_credentials(
+            keystring="fresh_key_99887766",
+            shared_secret="fresh_secret_5544",
+        )
+        self.assertTrue(recovered_status["configured"])
+        self.assertFalse(recovered_status["hasAccessToken"])
+        self.assertFalse(recovered_status["hasRefreshToken"])
+        self.assertIsNone(recovered_status["lastError"])
+
+        creds = new_vault.get_valid_credentials(require_oauth=False)
+        self.assertEqual(creds.keystring, "fresh_key_99887766")
+        self.assertEqual(creds.shared_secret, "fresh_secret_5544")
+        self.assertIsNone(creds.access_token)
+        self.assertIsNone(creds.refresh_token)
+
+    def test_public_credentials_ignore_stale_undecryptable_oauth_tokens(self):
+        old_vault = EtsyAuthStore(self.sessions, encryption_secret="old-key-only-for-oauth")
+        old_vault.update_credentials(
+            keystring="old_key_11112222",
+            shared_secret="old_secret_1111",
+            access_token="88776655.stale_access",
+            refresh_token="88776655.stale_refresh",
+        )
+        new_vault = EtsyAuthStore(self.sessions, encryption_secret="new-key-for-public-api")
+        # Manually overwrite only keystring + shared_secret with the new key, leaving stale OAuth ciphertexts
+        with self.sessions.begin() as session:
+            row = session.get(EtsyOAuthCredential, PRIMARY_CREDENTIAL_ID)
+            assert row is not None
+            row.keystring_ciphertext = new_vault._encrypt("valid_public_key_1234")
+            row.shared_secret_ciphertext = new_vault._encrypt("valid_public_secret")
+
+        public_creds = new_vault.get_valid_credentials(require_oauth=False)
+        self.assertEqual(public_creds.api_key_header, "valid_public_key_1234:valid_public_secret")
+        self.assertIsNone(public_creds.access_token)
+        self.assertIsNone(public_creds.refresh_token)
+
+        with self.assertRaises(EtsyAuthError):
+            new_vault.get_valid_credentials(require_oauth=True)
+
 
 class EtsyProductAndPersonalizationTests(unittest.TestCase):
     def test_missing_browser_selectors_cannot_erase_api_variations(self):

@@ -14,6 +14,7 @@ export interface EtsyConnectionStatus {
   readonly hasRefreshToken: boolean;
   readonly refreshEnabled: boolean;
   readonly environmentOwner: string;
+  readonly lastError?: string | null;
 }
 
 export interface EtsyCredentialsInput {

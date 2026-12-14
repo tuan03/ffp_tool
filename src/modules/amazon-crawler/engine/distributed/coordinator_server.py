@@ -357,8 +357,9 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 reply.update(expandedAsin=seed, seedTitle=work["seedTitle"], etsyKeyword=query)
         except EtsyRateLimitError as error:
             reply["error"] = str(error)
-        except EtsyAuthError:
-            reply["error"] = "Không đọc được khóa API Etsy. Kiểm tra kết nối Etsy trên server."
+        except EtsyAuthError as error:
+            detail = str(error).strip()
+            reply["error"] = detail or "Không đọc được khóa API Etsy. Kiểm tra kết nối Etsy trên server."
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
             reply["error"] = "Không tải được trang kết quả Etsy. Hãy thử tiếp tục từ trang đã lưu."
         lease = await asyncio.to_thread(discovery.receive, client_id, reply)

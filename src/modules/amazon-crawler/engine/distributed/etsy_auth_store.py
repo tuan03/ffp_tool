@@ -376,11 +376,23 @@ class EtsyAuthStore:
                     existing.updated_at = now
                 return True
 
-    def _decrypt_row(self, row: EtsyOAuthCredential) -> DecryptedEtsyCredentials:
+    def _try_decrypt(self, ciphertext: str | None) -> tuple[str | None, bool]:
+        if not ciphertext:
+            return None, True
+        try:
+            return self._decrypt(ciphertext), True
+        except EtsyAuthError:
+            return None, False
+
+    def _decrypt_row(self, row: EtsyOAuthCredential, *, require_oauth: bool = True) -> DecryptedEtsyCredentials:
         keystring = self._decrypt(row.keystring_ciphertext) or ""
         shared_secret = self._decrypt(row.shared_secret_ciphertext) or ""
-        access_token = self._decrypt(row.access_token_ciphertext)
-        refresh_token = self._decrypt(row.refresh_token_ciphertext)
+        if require_oauth:
+            access_token = self._decrypt(row.access_token_ciphertext)
+            refresh_token = self._decrypt(row.refresh_token_ciphertext)
+        else:
+            access_token, _ = self._try_decrypt(row.access_token_ciphertext)
+            refresh_token, _ = self._try_decrypt(row.refresh_token_ciphertext)
         return DecryptedEtsyCredentials(
             keystring=keystring,
             shared_secret=shared_secret,
@@ -528,6 +540,24 @@ class EtsyAuthStore:
             has_secret = bool(row.shared_secret_ciphertext)
             has_access = bool(row.access_token_ciphertext)
             has_refresh = bool(row.refresh_token_ciphertext)
+            last_error = row.last_error
+            if has_api_key or has_secret:
+                try:
+                    if has_api_key:
+                        self._decrypt(row.keystring_ciphertext)
+                    if has_secret:
+                        self._decrypt(row.shared_secret_ciphertext)
+                except EtsyAuthError as exc:
+                    has_api_key = False
+                    has_secret = False
+                    has_access = False
+                    has_refresh = False
+                    last_error = str(exc)
+                else:
+                    if has_access:
+                        _, has_access = self._try_decrypt(row.access_token_ciphertext)
+                    if has_refresh:
+                        _, has_refresh = self._try_decrypt(row.refresh_token_ciphertext)
             return {
                 "configured": bool(has_api_key and has_secret),
                 "hasApiKey": has_api_key,
@@ -546,7 +576,7 @@ class EtsyAuthStore:
                 "tokenGeneration": int(row.token_generation or 0),
                 "lastRefreshedAt": iso_utc(_ensure_utc(row.last_refreshed_at)),
                 "lastVerifiedAt": iso_utc(_ensure_utc(row.last_verified_at)),
-                "lastError": row.last_error,
+                "lastError": last_error,
                 "rateLimit": self.get_rate_limit_snapshot(session, now=now),
             }
 
@@ -591,22 +621,35 @@ class EtsyAuthStore:
                     session.add(row)
 
                 token_changed = False
+                api_key_changed = False
                 if keystring is not None and keystring.strip():
                     clean_key = keystring.strip()
                     row.keystring_ciphertext = self._encrypt(clean_key)
                     row.keystring_hint = _mask_keystring(clean_key)
+                    api_key_changed = True
                 if shared_secret is not None and shared_secret.strip():
                     row.shared_secret_ciphertext = self._encrypt(shared_secret.strip())
+                    api_key_changed = True
                 if access_token is not None and access_token.strip():
                     clean_access = access_token.strip()
                     row.access_token_ciphertext = self._encrypt(clean_access)
                     row.etsy_user_id = _extract_etsy_user_id(clean_access) or row.etsy_user_id
                     token_changed = True
+                elif api_key_changed and row.access_token_ciphertext:
+                    _, access_ok = self._try_decrypt(row.access_token_ciphertext)
+                    if not access_ok:
+                        row.access_token_ciphertext = None
+                        row.token_expires_at = None
                 if refresh_token is not None and refresh_token.strip():
                     clean_refresh = refresh_token.strip()
                     row.refresh_token_ciphertext = self._encrypt(clean_refresh)
                     row.etsy_user_id = _extract_etsy_user_id(clean_refresh) or row.etsy_user_id
                     token_changed = True
+                elif api_key_changed and row.refresh_token_ciphertext:
+                    _, refresh_ok = self._try_decrypt(row.refresh_token_ciphertext)
+                    if not refresh_ok:
+                        row.refresh_token_ciphertext = None
+                        row.token_expires_at = None
                 if parsed_expiry is not None:
                     row.token_expires_at = parsed_expiry
                 if refresh_enabled is not None:
@@ -615,6 +658,8 @@ class EtsyAuthStore:
                     row.environment_owner = environment_owner.strip()
                 if token_changed:
                     row.token_generation = int(row.token_generation or 0) + 1
+                    row.last_error = None
+                elif api_key_changed:
                     row.last_error = None
                 row.updated_at = now
 
@@ -629,7 +674,7 @@ class EtsyAuthStore:
                     code="ETSY_NOT_CONFIGURED",
                     status_code=400,
                 )
-            creds = self._decrypt_row(row)
+            creds = self._decrypt_row(row, require_oauth=require_oauth)
 
         if not creds.keystring or not creds.shared_secret:
             raise EtsyAuthError(

@@ -15,7 +15,8 @@ function readStatus(body: Record<string, unknown>): EtsyConnectionStatus {
   if (typeof body.configured !== "boolean") throw new Error("Trạng thái kết nối Etsy không hợp lệ.");
   return { configured: body.configured, tokenExpired: body.tokenExpired === true, hasAccessToken: body.hasAccessToken === true,
     hasRefreshToken: body.hasRefreshToken === true, refreshEnabled: body.refreshEnabled === true,
-    environmentOwner: typeof body.environmentOwner === "string" ? body.environmentOwner : "" };
+    environmentOwner: typeof body.environmentOwner === "string" ? body.environmentOwner : "",
+    lastError: typeof body.lastError === "string" && body.lastError.trim() ? body.lastError.trim() : null };
 }
 
 const STATUSES: readonly string[] = ["available", "existing", "processing", "queue_cleared", "crawled_pending_sync", "reconciliation_required"];

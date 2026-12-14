@@ -132,3 +132,52 @@ class EtsyFlowTests(unittest.TestCase):
         self.assertIsNone(service.snapshot("test", "")["run"])
         latest = service.snapshot("test", "", "etsy")["run"]
         self.assertEqual((latest["status"], latest["matched"]), ("done", 1))
+
+    def test_coordinator_surfaces_specific_etsy_auth_error_message(self):
+        from engine.distributed.etsy_auth_store import EtsyAuthError
+
+        api = "/api/v1/asin-discovery/preaureum"
+        auth_error = EtsyAuthError(
+            "Không thể giải mã thông tin xác thực Etsy (FFP_ETSY_TOKEN_ENCRYPTION_KEY không khớp).",
+            code="ETSY_DECRYPT_FAILED",
+            status_code=500,
+        )
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("engine.distributed.asin_discovery.collections", return_value=[]), \
+                patch("engine.distributed.asin_discovery.exact_index", return_value={}), \
+                patch("engine.distributed.etsy_discovery.search_page", side_effect=auth_error):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(folder) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, client.websocket_connect("/api/v1/worker/connect") as ws:
+                ws.send_json(hello_message(client_id="alpha", display_name="Alpha", available_slots=1,
+                                           max_concurrent_inputs=1, limits=AgentLimits()))
+                self.assertEqual("hello_ack", ws.receive_json()["type"])
+                heartbeat = {"type": "heartbeat", "capabilities": {"amazon": True, "etsy": True},
+                             "discoveryRelevance": True, "discoveryModels": {"codex": ["test"]},
+                             "availableSlots": 1, "status": "online", "appliedExecutionState": "RUNNING", "running": [],
+                             "machineCli": {"version": 1, "etsyDiscovery": True, "seoDefault": "codex",
+                                "runners": {"codex": {"model": "test", "effort": None, "discovery": "", "seo": ""}}}}
+
+                def wait_for(check):
+                    for _ in range(100):
+                        snapshot = client.get(api + "?sourcePlatform=etsy").json()
+                        if check(snapshot):
+                            return snapshot
+                        time.sleep(.03)
+                    self.fail(str(snapshot.get("run")))
+
+                ws.send_json(heartbeat)
+                wait_for(lambda s: s["machines"])
+                run = client.post(api, json={"sourcePlatform": "etsy", "agent": "alpha",
+                                              "keyword": "custom leather handbag", "target": 1})
+                run.raise_for_status()
+                ws.send_json(heartbeat)
+                for _ in range(16):
+                    frame = ws.receive_json()
+                    if frame["type"] == "discovery_assignment":
+                        break
+                ws.send_json({"type": "discovery_result", "id": frame["id"], "lease": frame["lease"],
+                              "queries": ["handbag"]})
+                wait_for(lambda s: s["run"]["status"] == "queued")
+                ws.send_json(heartbeat)
+                paused = wait_for(lambda s: s["run"] and s["run"]["status"] == "paused")
+                self.assertIn("FFP_ETSY_TOKEN_ENCRYPTION_KEY", paused["run"]["reason"])

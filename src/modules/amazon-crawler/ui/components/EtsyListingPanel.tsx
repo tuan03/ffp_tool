@@ -115,8 +115,9 @@ function EtsyConnectionPanel({ client, source }: { readonly client: EtsyCrawlerC
     finally { setIsBusy(false); }
   }
   return <details className="border-t border-slate-200 pt-3 dark:border-slate-700">
-    <summary className="cursor-pointer text-sm font-medium">Kết nối Etsy · {status?.configured ? "Đã cấu hình API công khai" : "Chưa cấu hình"}</summary>
+    <summary className="cursor-pointer text-sm font-medium">Kết nối Etsy · {status?.configured ? "Đã cấu hình API công khai" : status?.lastError ? "Cần nhập lại khóa API" : "Chưa cấu hình"}</summary>
     <div className="mt-3 space-y-2">
+      {status?.lastError ? <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-200">{status.lastError}</p> : null}
       <p className="text-xs text-slate-500">Cào từ shop khác chỉ cần API Key và Shared Secret. Agent đọc biến thể trên trang bán hàng. Để trống để giữ giá trị cũ.</p>
       {([ ["keystring", "API Key"], ["sharedSecret", "Shared Secret"], ["accessToken", "Access Token"], ["refreshToken", "Refresh Token"] ] as const).map(([field, label]) =>
         <label key={field} className="grid gap-1 text-xs">{label}<input type="password" autoComplete="off" className={fieldClass} value={credentials[field]} onChange={event => setCredentials(current => ({ ...current, [field]: event.target.value }))} /></label>)}
