@@ -21,7 +21,7 @@ DELIVERY_LABELS = {
     "none": "—", "pending": "Chờ gửi", "uploading": "Đang gửi", "sent": "Đã gửi",
     "retry": "Chờ thử lại", "quarantined": "Đã cách ly", "cancelled": "Đã hủy",
 }
-CHANNELS = {"amazon": "Cào Amazon", "etsy": "Cào Etsy", "pinterest": "Pinterest", "discovery": "Tìm ASIN", "seo": "SEO Queue"}
+CHANNELS = {"amazon": "Cào Amazon", "etsy": "Cào Etsy", "pinterest": "Pinterest", "discovery": "Tìm ASIN", "etsy_discovery": "Tìm Etsy", "seo": "SEO Queue"}
 PHASE_LABELS = {
     "keywords": "Sinh từ khóa", "searching": "Tìm trên Amazon", "classifying": "Phân loại",
     "checking": "Đối chiếu Shopify", "seo": "Xử lý SEO", "paused": "Tạm dừng",

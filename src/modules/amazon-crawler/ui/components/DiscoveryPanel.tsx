@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { normalizeEtsyListingId } from "../../etsy-input";
 import { notifyUser } from "../../../../shared/utils";
 import type {
   DiscoveryClient,
@@ -14,14 +15,21 @@ interface Props {
   store: string;
   client: DiscoveryClient;
   storeControl?: ReactNode;
+  source?: "amazon" | "etsy";
+  onSourceChange?: (source: "amazon" | "etsy") => void;
+  onTransfer?: (ids: string[]) => void;
 }
 
 const panel = "space-y-3.5 rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-700 dark:bg-slate-900";
 const fieldLabel = "grid gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300";
-const groups = {missing: "Chưa có trên Shopify", existing: "Đã có trên Shopify", unknown: "Chờ kiểm tra", review: "Cần xem lại", reject: "Không phù hợp"};
+const groupLabels = {missing: "Chưa có trên Shopify", existing: "Đã có trên Shopify", unknown: "Chờ kiểm tra", review: "Cần xem lại", reject: "Không phù hợp"};
 const states: Record<string, string> = {queued: "Chờ Agent nhận việc", running: "Đang tìm trên Amazon", checking: "Đang đối chiếu Shopify", paused: "Đã tạm dừng", done: "Hoàn tất"};
 
-export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.Element {
+export function DiscoveryPanel({store, client, storeControl, source = "amazon", onSourceChange, onTransfer}: Props): React.JSX.Element {
+  const isEtsy = source === "etsy";
+  const groups = isEtsy ? {...groupLabels, existing: "Đã có trên Shopify hoặc FFP"} : groupLabels;
+  const idLabel = isEtsy ? "Listing ID" : "ASIN";
+  const [manualSeeds, setManualSeeds] = useState("");
   const [snapshot, setSnapshot] = useState<DiscoverySnapshot | null>(null);
   const [runId, setRunId] = useState("");
   const [revision, refresh] = useState(0);
@@ -63,7 +71,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     async function load(): Promise<void> {
       const versionBeforeRead = mutationVersionRef.current;
       try {
-        const next = await client.read(store, runId, control.signal);
+        const next = await client.read(store, runId, control.signal, source);
         if (
           !control.signal.aborted
           && inFlightMutationsRef.current === 0
@@ -80,7 +88,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     }
     void load();
     return () => {control.abort(); clearTimeout(timer);};
-  }, [store, client, runId, revision]);
+  }, [store, client, runId, revision, source]);
   const machines = snapshot?.machines;
   const machine = machines?.find(choice => choice.id === agentId);
   const lanes = machine?.lanes ?? [];
@@ -105,7 +113,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   const activeRunner = lane ? lane.runner : machine?.runner;
   const activeModel = lane ? lane.model : (machine?.model ?? "");
   const activeEffort = lane ? lane.effort : (machine?.effort ?? null);
-  const supportsSimilar = Boolean(machine?.similarDiscovery);
+  const supportsSimilar = Boolean(isEtsy ? machine?.etsyDiscovery : machine?.similarDiscovery);
   useEffect(() => {
     setSeedCollection("");
     setShopifySeedPreview(null);
@@ -120,6 +128,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
       .shopifySeeds(
         store,
         {
+          sourcePlatform: source,
           collectionId: seedCollection,
           status: seedStatus,
           limit: 20,
@@ -148,7 +157,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   const machineIssue = !snapshot || loadError ? ""
     : !machines ? "Server cần được cập nhật để chọn máy xử lý."
     : agentId && !machine ? "Máy bạn chọn đã ngắt kết nối. Mở lại Windows Agent hoặc chọn máy khác."
-    : !machines.length ? "Chưa có Windows Agent kết nối hỗ trợ tìm ASIN."
+    : !machines.length ? "Chưa có Windows Agent hỗ trợ tìm " + idLabel + ". Hãy cập nhật Agent."
     : activeReason
     ? activeReason
     : formMode === "seeds" && !supportsSimilar
@@ -157,7 +166,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   const canUseMachine = Boolean(machine && !activeReason && !loadError && !busy);
   const canSubmitStart = formMode === "keyword"
     ? canUseMachine && Boolean(keyword.trim())
-    : canUseMachine && supportsSimilar && !shopifySeedsLoading && Boolean(shopifySeedPreview && shopifySeedPreview.availableCount > 0);
+    : canUseMachine && supportsSimilar && (Boolean(manualSeeds.trim()) || (!shopifySeedsLoading && Boolean(shopifySeedPreview && shopifySeedPreview.availableCount > 0)));
   const run = snapshot?.run;
   const lastCaptchaNotifiedRef = useRef("");
   useEffect(() => {
@@ -196,7 +205,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   }
   function handleStart(): void {
     if (!canSubmitStart || !machine) return;
-    const runnerChoice = lanes.length > 1 && lane ? { runner: lane.runner } : {};
+    const runnerChoice = { sourcePlatform: source, ...(lanes.length > 1 && lane ? { runner: lane.runner } : {}) };
     const parsedTarget = target ? Number(target) : null;
     if (formMode === "keyword") {
       const useExpand = expandSimilar && supportsSimilar;
@@ -218,7 +227,10 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
         agent: machine.id,
         ...runnerChoice,
         mode: "similar_from_seeds",
-        seedSource: "shopify",
+        ...(manualSeeds.trim() ? {
+          seedSource: "manual" as const,
+          seedListingIds: [...new Set(manualSeeds.trim().split(/\s+/).map(normalizeEtsyListingId))],
+        } : { seedSource: "shopify" as const }),
         seedCollection,
         seedStatus,
         includePreviouslyExpanded: includeExpanded,
@@ -229,7 +241,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   }
   function handleExpandSelected(): void {
     if (!canUseMachine || !machine || !supportsSimilar || selected.length === 0) return;
-    const runnerChoice = lanes.length > 1 && lane ? { runner: lane.runner } : {};
+    const runnerChoice = { sourcePlatform: source, ...(lanes.length > 1 && lane ? { runner: lane.runner } : {}) };
     const parsedTarget = target ? Number(target) : null;
     const seedAsins = selected.slice(0, 50);
     const contextFilter = run?.lastKeyword && !run.lastKeyword.startsWith("similar:") ? run.lastKeyword : "";
@@ -239,19 +251,19 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
         ...runnerChoice,
         mode: "similar_from_seeds",
         seedSource: "manual",
-        seedAsins,
+        ...(isEtsy ? { seedListingIds: seedAsins } : { seedAsins }),
         seedFilter: contextFilter,
         target: parsedTarget,
       });
       setSnapshot(null); setRunId(id); setGroup("missing"); setLimit(84);
-      setMessage("Đã tạo lượt mở rộng sản phẩm tương tự từ " + seedAsins.length + " ASIN đã chọn.");
+      setMessage("Đã tạo lượt mở rộng sản phẩm tương tự từ " + seedAsins.length + " " + idLabel + " đã chọn.");
     });
   }
   async function update(action: ReviewAction, asins: readonly string[] = [], agent?: string, runner?: "codex" | "agy"): Promise<void> {
     if (!run) return;
     mutationVersionRef.current += 1;
     await client.update(store, run.id, action, asins, agent, runner);
-    const next = await client.read(store, run.id, new AbortController().signal);
+    const next = await client.read(store, run.id, new AbortController().signal, source);
     setSnapshot(next);
   }
   function handleToggleSelection(asins: readonly string[], shouldSelect: boolean): void {
@@ -296,12 +308,12 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     void client.update(store, run.id, "approve_review", [asin])
       .then(async () => {
         if (!wasUnknown) return;
-        const next = await client.read(store, run.id, new AbortController().signal);
+        const next = await client.read(store, run.id, new AbortController().signal, source);
         if (mutationVersionRef.current === version) {
           setSnapshot(next);
           const resolved = next.rows.find(row => row.asin === asin);
           if (resolved?.status === "existing") {
-            setMessage(asin + " đã có trên Shopify nên đã chuyển sang Đã có trên Shopify.");
+            setMessage(asin + " đã được chuyển sang nhóm " + groups.existing + ".");
           }
         }
       })
@@ -317,15 +329,15 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
     const text = selected.join("\n");
     if (file) {
       const url = URL.createObjectURL(new Blob([text], {type: "text/plain;charset=utf-8"}));
-      const a = document.createElement("a"); a.href = url; a.download = store + "-asins.txt"; a.click();
+      const a = document.createElement("a"); a.href = url; a.download = store + (isEtsy ? "-etsy.txt" : "-asins.txt"); a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } else await navigator.clipboard.writeText(text);
     await update("exported", selected);
-    setMessage("Đã xuất " + selected.length + " ASIN.");
+    setMessage("Đã xuất " + selected.length + " " + idLabel + ".");
   }
   function handleRemoveResults(asins: string[], skipConfirm = false): void {
     if (!run || asins.length === 0) return;
-    const description = asins.length === 1 ? asins[0] : asins.length + " ASIN";
+    const description = asins.length === 1 ? asins[0] : asins.length + " " + idLabel;
     if (!skipConfirm && !window.confirm("Xóa " + description + " khỏi kết quả của lượt tìm này?")) return;
     const removed = new Set(asins);
     mutationVersionRef.current += 1;
@@ -358,7 +370,14 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
   return <div className="space-y-4">
     <form className={panel} onSubmit={event => { event.preventDefault(); handleStart(); }}>
       <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 pb-3 dark:border-slate-700">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chế độ tìm ASIN">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chế độ tìm sản phẩm">
+          {onSourceChange && <label className="flex items-center gap-2 text-sm font-medium">
+            Nguồn tìm kiếm
+            <select className={CRAWLER_FIELD} value={source} disabled={busy}
+              onChange={event => onSourceChange(event.target.value === "etsy" ? "etsy" : "amazon")}>
+              <option value="amazon">Amazon</option><option value="etsy">Etsy</option>
+            </select>
+          </label>}
           <button
             type="button"
             aria-pressed={formMode === "keyword"}
@@ -373,7 +392,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
             className={formMode === "seeds" ? CRAWLER_BTN_ACTIVE : CRAWLER_BTN_SECONDARY}
             onClick={() => setFormMode("seeds")}
           >
-            Từ ASIN mẫu
+            Từ {idLabel} mẫu
           </button>
         </div>
         {formMode === "keyword" ? (
@@ -416,10 +435,10 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                 checked={includeExpanded}
                 onChange={e => setIncludeExpanded(e.target.checked)}
               />
-              <span>Gồm cả ASIN đã từng mở rộng</span>
+              <span>Gồm cả {idLabel} đã từng mở rộng</span>
             </label>
             {shopifySeedsLoading ? (
-              <span className="text-slate-500 dark:text-slate-400">Đang tải ASIN mẫu từ store…</span>
+              <span className="text-slate-500 dark:text-slate-400">Đang tải {idLabel} mẫu từ store…</span>
             ) : shopifySeedsError ? (
               <span className="inline-flex items-center gap-2 font-medium text-amber-700 dark:text-amber-300">
                 <span>{shopifySeedsError}</span>
@@ -428,8 +447,8 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
             ) : shopifySeedPreview ? (
               <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                 {shopifySeedPreview.excludedCount > 0
-                  ? <>Còn <strong className="mx-1">{shopifySeedPreview.availableCount}</strong>/{shopifySeedPreview.totalMatched} ASIN mẫu chưa mở rộng</>
-                  : <>Sẵn sàng <strong className="mx-1">{shopifySeedPreview.availableCount}</strong> ASIN mẫu từ store</>}
+                  ? <>Còn <strong className="mx-1">{shopifySeedPreview.availableCount}</strong>/{shopifySeedPreview.totalMatched} {idLabel} mẫu chưa mở rộng</>
+                  : <>Sẵn sàng <strong className="mx-1">{shopifySeedPreview.availableCount}</strong> {idLabel} mẫu từ store</>}
               </span>
             ) : null}
           </div>
@@ -468,9 +487,15 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
           </label>
         ) : (
           <>
+            {isEtsy && <label className={`${fieldLabel} min-w-52 flex-1`}>
+              <span>Listing mẫu Etsy</span>
+              <textarea className={CRAWLER_FIELD} rows={2} value={manualSeeds}
+                placeholder="Tối đa 50 ID hoặc URL. Để trống để lấy mẫu từ Shopify."
+                onChange={event => setManualSeeds(event.target.value)} />
+            </label>}
             <label className={`${fieldLabel} min-w-52 flex-1`}>
               <span>Collection Shopify</span>
-              <select className={CRAWLER_FIELD} disabled={busy} value={seedCollection} onChange={e => setSeedCollection(e.target.value)}>
+              <select className={CRAWLER_FIELD} disabled={busy || Boolean(manualSeeds.trim())} value={seedCollection} onChange={e => setSeedCollection(e.target.value)}>
                 <option value="">Tất cả collection của store</option>
                 {(shopifySeedPreview?.collections ?? []).map(col => (
                   <option key={col.id} value={col.id}>{col.title}</option>
@@ -479,14 +504,14 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
             </label>
             <label className={`${fieldLabel} w-32`}>
               <span>Trạng thái</span>
-              <select className={CRAWLER_FIELD} disabled={busy} value={seedStatus} onChange={e => setSeedStatus(e.target.value === "ACTIVE" ? "ACTIVE" : "ALL")}>
+              <select className={CRAWLER_FIELD} disabled={busy || Boolean(manualSeeds.trim())} value={seedStatus} onChange={e => setSeedStatus(e.target.value === "ACTIVE" ? "ACTIVE" : "ALL")}>
                 <option value="ALL">Tất cả</option>
                 <option value="ACTIVE">Đang bán</option>
               </select>
             </label>
           </>
         )}
-        <label className={`${fieldLabel} w-36`}><span>Số ASIN muốn tìm</span><input className={CRAWLER_FIELD} type="number" min="1" step="1" placeholder="Không giới hạn" value={target} onChange={e => setTarget(e.target.value)} /></label>
+        <label className={`${fieldLabel} w-36`}><span>Số {idLabel} muốn tìm</span><input className={CRAWLER_FIELD} type="number" min="1" step="1" placeholder="Không giới hạn" value={target} onChange={e => setTarget(e.target.value)} /></label>
         <div className="grid gap-1.5">
           <span aria-hidden="true" className="select-none text-xs font-medium text-transparent">Thao tác</span>
           <button type="submit" disabled={!canSubmitStart} className={CRAWLER_BTN_PRIMARY}>Bắt đầu tìm</button>
@@ -499,7 +524,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               ? `${lanes.length <= 1 ? activeRunner.toUpperCase() + " · " : ""}${activeModel}${activeEffort ? " · " + activeEffort : ""}`
               : ""}
             {formMode === "seeds"
-              ? `${activeRunner && activeModel ? " · " : ""}Tự mở rộng lần lượt các sản phẩm của store cho đến khi đủ số ASIN muốn tìm.`
+              ? `${activeRunner && activeModel ? " · " : ""}Tự mở rộng lần lượt các sản phẩm của store cho đến khi đủ số ${idLabel} muốn tìm.`
               : ""}
           </p>
           {machineIssue ? <p role="status" className="font-medium text-amber-700 dark:text-amber-300">{machineIssue}</p> : null}
@@ -536,11 +561,11 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                       ? "Đang lấy SP tương tự"
                       : run.status === "running" && !run.queries.length && run.mode !== "similar_from_seeds"
                         ? "Đang sinh từ khóa"
-                        : states[run.status]
+                        : isEtsy && run.status === "running" ? "Đang tìm trên Etsy" : states[run.status]
                 }</strong>
               </span>
               <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                {run.pages} trang · {rows.length} ASIN
+                {run.pages} trang · {rows.length} {idLabel}
               </span>
               {((run.seedsExpanded ?? 0) > 0 || (run.seedQueueCount ?? 0) > 0) ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -606,13 +631,16 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !visible.length} onClick={() => handleToggleSelection(visible.map(r => r.asin), true)}>Chọn tất cả</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => handleToggleSelection(selected, false)}>Bỏ chọn</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(false))}>Sao chép ({selected.length})</button>
+              <button type="button" className={CRAWLER_BTN_PRIMARY} disabled={busy || !onTransfer || !selected.length || selected.length > 200}
+                title="Chuyển tối đa 200 sản phẩm sang tab cào để kiểm tra trước khi chạy"
+                onClick={() => onTransfer?.(selected)}>Chuyển sang cào ({selected.length})</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => handleExport(true))}>Tải TXT</button>
               <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={busy || !selected.length} onClick={() => void act(() => update("dismissed", selected))}>Đánh dấu bỏ qua</button>
               <button
                 type="button"
                 className={CRAWLER_BTN_SECONDARY}
                 disabled={busy || !selected.length || !canUseMachine || !supportsSimilar}
-                title={supportsSimilar ? "Mở rộng sản phẩm tương tự từ các ASIN đã chọn" : "Cập nhật Windows Agent để mở rộng sản phẩm tương tự"}
+                title={supportsSimilar ? "Mở rộng sản phẩm tương tự từ các sản phẩm đã chọn" : "Cập nhật Windows Agent để mở rộng sản phẩm tương tự"}
                 onClick={handleExpandSelected}
               >
                 Mở rộng tương tự ({selected.length})
@@ -624,8 +652,17 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
         {visible.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">Chưa có sản phẩm trong nhóm này.</p>}
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">{visible.slice(0, limit).map(row => {
           const originNote = row.foundVia === "similar" && row.seedAsin ? `SP tương tự từ ${row.seedAsin}` : "";
-          const tooltip = [row.title, originNote, row.reason].filter(Boolean).join(" — ");
-          const amazonUrl = "https://www.amazon.com/dp/" + row.asin;
+          const tooltip = isEtsy
+            ? [
+                row.title,
+                [row.priceUsd != null && "$" + row.priceUsd.toFixed(2),
+                  row.personalizable ? "Có cá nhân hóa" : "Chưa thấy cá nhân hóa"].filter(Boolean).join(" · "),
+                row.collection, originNote, row.reason,
+                row.activity && row.activity !== "available" && "FFP · " + row.activity,
+                row.shopify && "Shopify · " + row.shopify.status,
+              ].filter(Boolean).join("\n")
+            : [row.title, originNote, row.reason].filter(Boolean).join(" — ");
+          const listingUrl = (isEtsy ? "https://www.etsy.com/listing/" : "https://www.amazon.com/dp/") + row.asin;
           const isSelected = group === "missing" && row.decision === "selected";
           const imageContent = row.image.startsWith("https://")
             ? <img src={row.image} alt={row.asin} loading="lazy" referrerPolicy="no-referrer" className="h-full w-full object-contain" />
@@ -643,8 +680,8 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
             <button
               type="button"
               disabled={busy}
-              aria-label={"Xóa ASIN " + row.asin}
-              title="Xóa ASIN"
+              aria-label={"Xóa " + idLabel + " " + row.asin}
+              title={"Xóa " + idLabel}
               className="absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full border border-slate-300 bg-white/95 text-sm font-medium text-slate-700 shadow-xs transition-colors hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-900/95 dark:text-slate-200 dark:hover:text-rose-300"
               onClick={() => handleRemoveResults([row.asin], true)}
             >
@@ -663,7 +700,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
               </button>
             ) : (
               <a
-                href={amazonUrl}
+                href={listingUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="flex aspect-square w-full items-center justify-center overflow-hidden rounded bg-white p-1.5 dark:bg-slate-900"
@@ -687,7 +724,7 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                 )}
                 <div className="min-w-0">
                   <a
-                    href={amazonUrl}
+                    href={listingUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex max-w-full items-center truncate font-mono text-xs font-medium leading-none text-blue-700 hover:underline dark:text-blue-300"
@@ -701,6 +738,11 @@ export function DiscoveryPanel({store, client, storeControl}: Props): React.JSX.
                   )}
                 </div>
               </div>
+              {isEtsy && row.shopify && (
+                <a href={row.shopify.adminUrl} target="_blank" rel="noreferrer"
+                  aria-label={"Mở Shopify " + row.asin}
+                  className="shrink-0 text-xs text-blue-700 hover:underline dark:text-blue-300">Shopify ↗</a>
+              )}
               {group === "review" && <button
                 type="button"
                 disabled={busy}

@@ -16,14 +16,13 @@ function blocked(reason: string): never {
 /** Pure projection; crawl evidence is retained unchanged for future syncs. */
 export function projectEtsyPersonalizationVariants(product: ShopifySyncProductInput): ShopifySyncProductInput {
   if (product.sourcePlatform !== "etsy" && !product.sourceKey?.startsWith("etsy:")) return product;
-  if (product.etsyVariantProjection) return product;
+  // Store catalogs own every Shopify option. Keep buyer choices in the Customizer form.
+  if (product.etsyVariantProjection || product.etsyCatalogOnly) return product;
   const variants = product.variants ?? [];
   const baseAxes = [...new Set(variants.flatMap(v => (v.optionValues ?? []).map(o => o.optionName)))];
   const config = product.customization;
   const groups = config?.optionGroups ?? [];
-  if (baseAxes.length + groups.length > 3) {
-    blocked(`Có ${baseAxes.length + groups.length} nhóm lựa chọn; Shopify chỉ hỗ trợ tối đa 3 nhóm. Giữ sản phẩm ở SEO Review để xử lý.`);
-  }
+  if (baseAxes.length > 3) blocked("Biến thể nguồn có hơn 3 nhóm lựa chọn.");
   if (!groups.length) return product;
   if (!variants.length) blocked("Không có biến thể nguồn hợp lệ để chuyển personalization.");
   if (Array.isArray(config?.conditionalRules) && config.conditionalRules.length) {
@@ -72,6 +71,14 @@ export function projectEtsyPersonalizationVariants(product: ShopifySyncProductIn
     }
     return { id, label, values };
   });
+  // Only known, free, independent Customizer controls can stay on the form.
+  if (baseAxes.length + groups.length > 3) {
+    if (groups.every(group => group.type === "OptionChooserComponent" && Array.isArray(group.options)
+      && group.options.every(option => record(option) && record(option.price) && option.price.amount === 0))) {
+      return product;
+    }
+    blocked("Vượt 3 nhóm lựa chọn và chưa xác minh được khả năng hiển thị trong Customize.");
+  }
   let count = variants.length;
   for (const group of choices) {
     count *= group.values.length;

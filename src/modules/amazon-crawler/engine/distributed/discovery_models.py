@@ -24,7 +24,7 @@ class DiscoveryRun(Base):
 class DiscoveryCandidate(Base):
     __tablename__ = "crawler_discovery_candidates"
     run_id: Mapped[str] = mapped_column(String(32), primary_key=True)
-    asin: Mapped[str] = mapped_column(String(10), primary_key=True)
+    asin: Mapped[str] = mapped_column(String(20), primary_key=True)
     store: Mapped[str] = mapped_column(String(120), index=True)
     decision: Mapped[str] = mapped_column(String(12), default="")
     details: Mapped[dict] = mapped_column(JSON_VALUE)

@@ -12,7 +12,7 @@ test("discovery shows the selected machine's CLI and submits only its ID with th
     let submitted: unknown;
     const machines = [
       {id: "a", name: "Windows A", runner: "codex", model: "local-a", effort: "low", reason: ""},
-      {id: "b", name: "Windows B", runner: "agy", model: "local-b", effort: "high", reason: ""},
+      {id: "b", name: "Windows B", runner: "agy", model: "local-b", etsyDiscovery: true, effort: "high", reason: ""},
     ];
     await page.route("**/api/v1/asin-discovery/**", async route => {
       if (route.request().method() === "POST") {
@@ -23,7 +23,7 @@ test("discovery shows the selected machine's CLI and submits only its ID with th
     });
     await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
     await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     assert.equal(await page.getByRole("combobox", {name: /^Model/}).count(), 0);
     assert.equal(await page.getByRole("combobox", {name: /^Mức suy luận/}).count(), 0);
     assert.equal(await page.getByRole("combobox", {name: "Công cụ phân tích"}).count(), 0);
@@ -34,10 +34,17 @@ test("discovery shows the selected machine's CLI and submits only its ID with th
     await page.getByLabel("Số ASIN muốn tìm", {exact: true}).fill("5");
     await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/asin-discovery/")),
       page.getByRole("button", {name: "Bắt đầu tìm", exact: true}).click()]);
-    assert.deepEqual(submitted, {agent: "b", keyword: "leather handbag christmas", target: 5});
+    assert.deepEqual(submitted, {agent: "b", sourcePlatform: "amazon", mode: "keyword_only", keyword: "leather handbag christmas", target: 5});
+    await page.getByLabel("Nguồn tìm kiếm").selectOption("etsy");
+    await picker.selectOption("b");
+    await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("custom leather handbag");
+    await page.getByLabel("Số Listing ID muốn tìm", {exact: true}).fill("10");
+    await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().includes("/asin-discovery/")),
+      page.getByRole("button", {name: "Bắt đầu tìm", exact: true}).click()]);
+    assert.deepEqual(submitted, {agent: "b", sourcePlatform: "etsy", mode: "keyword_expand", keyword: "custom leather handbag", target: 10, maxSearchPages: 3});
     machines.pop();
     await page.reload();
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     await page.getByText(/Máy bạn chọn đã ngắt kết nối/).waitFor();
     await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("winter rugs");
     const start = page.getByRole("button", {name: "Bắt đầu tìm", exact: true});
@@ -46,7 +53,7 @@ test("discovery shows the selected machine's CLI and submits only its ID with th
     assert.equal(await start.isEnabled(), true);
     machines[0].reason = "Máy đang xử lý một lô khác.";
     await page.reload();
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     await page.getByText("Máy đang xử lý một lô khác.", {exact: true}).waitFor();
     await page.getByLabel("Từ khóa muốn tìm", {exact: true}).fill("winter rugs");
     assert.equal(await start.isDisabled(), true);
@@ -98,7 +105,7 @@ test("crawler discovery keeps existing matches available and exports only select
     });
     await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
     await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     await page.getByRole("button", {name: "Không phù hợp (1)", exact: true}).click();
     await page.getByRole("link", {name: "B000000003 ↗", exact: true}).waitFor();
     assert.equal(await page.getByRole("button", {name: "Chọn tất cả", exact: true}).count(), 0);
@@ -125,7 +132,7 @@ test("crawler discovery keeps existing matches available and exports only select
     await page.getByRole("button", {name: "Xóa lượt tìm", exact: true}).click();
     await page.getByText("Đã xóa lượt tìm.", {exact: true}).waitFor();
     await page.reload();
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     await page.getByLabel("Từ khóa muốn tìm").waitFor();
     assert.equal(await page.getByRole("button", {name: "Xóa lượt tìm", exact: true}).count(), 0);
   } finally { await browser.close(); }
@@ -150,11 +157,52 @@ test("resuming a saved search names the destination and sends the operator's sel
     });
     await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
     await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
-    await page.getByRole("button", {name: /Tìm ASIN tự động/}).click();
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
     await page.getByRole("combobox", {name: "Máy xử lý", exact: true}).selectOption("two");
     assert.equal(command, undefined);
     await Promise.all([page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/saved")),
       page.getByRole("button", {name: "Tiếp tục trên Windows two"}).click()]);
     assert.deepEqual(command, {action: "resume", asins: [], agent: "two"});
+  } finally { await browser.close(); }
+});
+
+test("Etsy discovery transfers only eligible listing IDs and leaves the Amazon input intact", {skip: !base, timeout: 30000}, async () => {
+  assert.ok(base && ["127.0.0.1", "localhost"].includes(new URL(base).hostname));
+  const browser = await chromium.launch({headless: true, channel: process.env.FFP_CRAWLER_UI_BROWSER_CHANNEL || undefined});
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(6000);
+    await page.route("**/api/v1/operator/security", route => route.fulfill({json: {authRequired: false, authProtocol: 1}}));
+    await page.route("**/api/v1/asin-discovery/**", route => {
+      if (!route.request().url().includes("sourcePlatform=etsy")) {
+        return route.fulfill({json: {niche: "bag", agents: {}, runs: [], run: null, rows: []}});
+      }
+      const row = {asin: "12345678", listingId: "12345678", title: "Blue custom leather handbag", personalizable: true,
+        image: "", priceUsd: 27.99, collection: "Blue bags", reason: "Matches the selected design",
+        fit: "match", decision: "selected", keywords: ["bag"], history: [], status: "missing"};
+      return route.fulfill({json: {
+        niche: "bag", agents: {}, runs: [{id: "job", created: 1, request: "bag"}],
+        run: {id: "job", screening: true, agent: "Windows", status: "done", runner: "codex", model: "model", niche: "bag",
+          request: "bag", pages: 1, page: 1, index: 1, queries: ["bag"], collections: [], reason: ""},
+        rows: [row, {...row, asin: "12345679", listingId: "12345679", status: "existing", activity: "processing"}],
+      }});
+    });
+    await page.goto(base + "/amazon-crawler", {waitUntil: "domcontentloaded"});
+    const amazon = page.getByLabel("Amazon URLs hoặc ASIN, mỗi dòng một giá trị");
+    await amazon.fill("B0MOCK1234");
+    await page.getByRole("button", {name: /Tìm sản phẩm tự động/}).click();
+    await page.getByLabel("Nguồn tìm kiếm").selectOption("etsy");
+    await page.getByRole("button", {name: "Đã có trên Shopify hoặc FFP (1)"}).waitFor();
+    const card = page.getByRole("listitem").filter({has: page.getByRole("checkbox", {name: "Chọn 12345678"})});
+    const details = await card.getAttribute("title");
+    assert.doesNotMatch(await card.innerText(), /custom leather|27\.99|cá nhân hóa|Blue bags|Matches the selected/);
+    for (const detail of ["Blue custom leather handbag", "$27.99", "Có cá nhân hóa", "Blue bags", "Matches the selected design"]) {
+      assert.ok(details?.includes(detail));
+    }
+    assert.equal(await card.getByRole("link").getAttribute("href"), "https://www.etsy.com/listing/12345678");
+    await page.getByRole("button", {name: "Chuyển sang cào (1)"}).click();
+    assert.equal(await page.getByLabel("URL Etsy hoặc listing ID, mỗi dòng một giá trị").inputValue(), "12345678");
+    await page.getByLabel("Nguồn cào", {exact: true}).selectOption("amazon");
+    assert.equal(await amazon.inputValue(), "B0MOCK1234");
   } finally { await browser.close(); }
 });

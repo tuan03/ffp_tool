@@ -378,6 +378,7 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(snapshot["run"]["matched"], 1)
                 client.post(uri, json={"action": "select", "asins": ["B000000011"]}).raise_for_status()
                 selected_by_asin = {r["asin"]: r for r in client.get("/api/v1/asin-discovery/jeminise", params={"runId": "run-legacy"}).json()["rows"]}
+                engine.dispose()
                 self.assertEqual(selected_by_asin["B000000011"]["decision"], "selected")
 
     def test_keyword_expand_caps_search_pages_and_expands_matched_seeds(self):

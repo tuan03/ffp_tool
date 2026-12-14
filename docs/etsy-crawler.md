@@ -8,15 +8,41 @@ against Shopify and the current Queue/Review state before creating work. The
 separate filter panel keeps its input/results per store; **Crawl** replaces the
 main input without starting work. Etsy listings do not use Amazon family logic.
 
-Coordinator obtains the API baseline. Windows Agent 5.3.10 or newer advertises
-the `etsy` capability and verifies missing inventory/displayed USD prices in a
-separate Etsy browser context. Old Agents remain eligible for Amazon only.
-Credentials stay on the Coordinator; they never appear in tasks or Agent ZIPs.
+The coordinator reads public listing data for any Etsy shop. The crawler
+does not request seller inventory or require shop ownership. When evidence
+is missing, the Windows Agent checks the visible options and displayed prices
+in a separate Etsy browser context. During human verification, use the visible
+Agent browser to finish the check. A timeout or incomplete selection keeps
+the product out of automatic sync. Credentials stay on the coordinator.
 
-One Etsy listing produces one product with the observed purchasable combinations.
-Sold-out/digital choices are excluded. Amazon/Jeminise/Preaureum replacement
-variants never apply to Etsy, including when using those stores' saved defaults.
-Vendor, image processing and explicit pricing settings still apply.
+One Etsy listing produces one product. Default stores retain verified Etsy
+combinations. For Preaureum, Jeminise and Chillgen, the configured fulfillment
+catalog supplies all Shopify options and prices. Source materials, colors,
+designs and sizes remain evidence only. The Agent can skip selecting each
+combination when the public API confirms an active physical listing, positive
+quantity, gallery images, sufficient personalization data and a recognized
+catalog. It records listing-level evidence separately from verified inventory.
+Missing evidence falls back to the browser. Digital and unavailable listings
+are excluded. An unresolved catalog or required form still blocks handoff.
+
+Preaureum starts with three handbag sizes. During SEO the worker reports
+`matchingWallet` on each image observation. Only `visible` for an image in the
+current gallery selects the six-row size and wallet catalog. If all observations
+say `absent`, keep the three sizes. Uncertain or missing evidence also keeps
+three sizes and adds a warning. The worker cannot supply prices or SKUs. The
+Amazon wallet detection flow remains independent.
+
+### Product discovery
+
+Select Etsy under automatic product discovery. Keyword search, expansion and
+manual or Shopify seeds reuse the discovery route with `sourcePlatform=etsy`.
+Omitting the parameter selects Amazon. Search history and duplicate checks are
+scoped by store and source. The coordinator uses the Etsy public API for search
+and batched listing details. Only a machine reporting `etsyDiscovery` can be
+assigned keyword generation and image-based screening. No OAuth token is passed
+to the machine. Each assessment contains at most 12 listings and never more
+than the remaining target. Selected IDs can be transferred to the Etsy input
+without starting a crawl. PostgreSQL migration 22 widens discovery IDs.
 
 The pipeline uses `etsy:<listingId>`, distinct Etsy product/variant metafields,
 and `ETSY-` SKUs. Amazon ASIN/parent fields are not filled with Etsy IDs.
@@ -27,7 +53,8 @@ personalization blocks sync; it must not publish guessed data.
 
 ### Etsy personalization variants
 
-At sync preparation, independent dropdown questions are expanded into native
+Store catalogs retain the buyer's personalization choices in Customizer.
+For stores without a catalog, independent dropdown questions expand into native
 Shopify options on each purchasable source variant. Text and upload fields remain
 in Customizer. Raw crawl/SEO snapshots stay unchanged. New product syncs use the
 new shape; completed historical syncs remain protected by their existing write
@@ -39,8 +66,8 @@ The projection is idempotent and included in the sync checksum.
 
 The read operation `products.variantLimits` returns the selected store's
 `maxProductOptions` and `maxProductVariants`. Over-limit combinations, duplicate
-axes, dependent questions, missing values and dropdown surcharges block sync;
-they do not silently revert to Customizer. Optional dropdowns include a
+axes, dependent questions, missing values and dropdown surcharges block sync.
+Verified free dropdowns can stay in Customizer when native axes are full. Optional dropdowns include a
 `No personalization` choice. The current projector supports up to 3 axes and
 2048 combinations, then checks the shop's actual limits before any write.
 
@@ -73,11 +100,10 @@ Only the credential's owning environment may refresh its OAuth grant.
 
 Open **Etsy > Connection** in the crawler (uses the existing Coordinator operator
 authorization policy; explicitly public local mode remains public),
-enter API keystring, shared secret, access token and refresh token once, and
-save. Empty fields retain existing values. The connection check verifies the
-API key and can refresh an expired token; listing inventory access is also
-checked when crawling. A successful public API ping alone does not prove
-inventory permission for every listing.
+enter the API keystring and shared secret and save. Empty fields retain
+existing values. The public check verifies the API key and can check a
+listing. OAuth refresh requires an explicit request on the owning node.
+Testing the API connection does not verify browser selections or prices.
 
 Optional first-start import variables are documented in `.env.example`.
 Import only runs when the database vault is empty, so an old deployment secret

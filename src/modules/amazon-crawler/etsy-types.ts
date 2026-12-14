@@ -9,6 +9,7 @@ export interface EtsyPreflightResult {
 
 export interface EtsyConnectionStatus {
   readonly configured: boolean;
+  readonly tokenExpired?: boolean;
   readonly hasAccessToken: boolean;
   readonly hasRefreshToken: boolean;
   readonly refreshEnabled: boolean;
@@ -27,5 +28,5 @@ export interface EtsyCrawlerClient {
   check(storeId: string, listingIds: readonly string[], signal?: AbortSignal): Promise<EtsyPreflightResult>;
   status(): Promise<EtsyConnectionStatus>;
   save(credentials: EtsyCredentialsInput): Promise<EtsyConnectionStatus>;
-  test(): Promise<boolean>;
+  test(listingId?: string): Promise<boolean>;
 }

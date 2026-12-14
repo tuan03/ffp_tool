@@ -1,9 +1,13 @@
+type DiscoverySource = "amazon" | "etsy";
 export type ReviewAction = "stop" | "resume" | "retry" | "select" | "clear" | "exported" | "dismissed" | "approve_review" | "remove_results" | "delete_run";
 
 export type DiscoveryMode = "keyword_expand" | "keyword_only" | "similar_from_seeds";
 export type DiscoverySeedSource = "shopify" | "manual";
 
 export interface DiscoveryRow {
+  listingId?: string;
+  personalizable?: boolean;
+  priceUsd?: number | null;
   asin: string;
   title: string;
   fit?: "pending" | "match" | "review" | "reject";
@@ -73,6 +77,7 @@ interface DiscoveryMachine {
   readonly effort: string | null;
   readonly reason: string;
   readonly lanes?: readonly DiscoveryLane[];
+  readonly etsyDiscovery?: boolean;
   readonly similarDiscovery?: boolean;
 }
 
@@ -108,6 +113,7 @@ export interface ShopifySeedsResponse {
 }
 
 export interface ShopifySeedsQuery {
+  readonly sourcePlatform?: DiscoverySource;
   readonly collectionId?: string;
   readonly query?: string;
   readonly status?: "ACTIVE" | "ALL";
@@ -117,7 +123,7 @@ export interface ShopifySeedsQuery {
 
 type DiscoveryTargetMachine = { agent: string; runner?: "codex" | "agy" } | { runner: string };
 
-export type DiscoveryStart = DiscoveryTargetMachine & (
+export type DiscoveryStart = DiscoveryTargetMachine & {sourcePlatform?: DiscoverySource} & (
   | {
       mode?: "keyword_expand" | "keyword_only";
       keyword: string;
@@ -128,6 +134,7 @@ export type DiscoveryStart = DiscoveryTargetMachine & (
   | {
       mode: "similar_from_seeds";
       seedSource?: DiscoverySeedSource;
+      seedListingIds?: readonly string[];
       seedAsins?: readonly string[];
       seedFilter?: string;
       seedCollection?: string;
@@ -140,7 +147,7 @@ export type DiscoveryStart = DiscoveryTargetMachine & (
 );
 
 export interface DiscoveryClient {
-  read(store: string, id: string, signal: AbortSignal): Promise<DiscoverySnapshot>;
+  read(store: string, id: string, signal: AbortSignal, sourcePlatform?: DiscoverySource): Promise<DiscoverySnapshot>;
   shopifySeeds(store: string, query: ShopifySeedsQuery, signal: AbortSignal): Promise<ShopifySeedsResponse>;
   start(store: string, input: DiscoveryStart): Promise<string>;
   update(store: string, id: string, action: ReviewAction, asins: readonly string[], agent?: string, runner?: "codex" | "agy"): Promise<void>;
@@ -152,7 +159,7 @@ function record(value: unknown): value is Record<string, unknown> {
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(v => typeof v === "string");
 }
-function validSnapshot(v: unknown): v is DiscoverySnapshot {
+function validSnapshot(v: unknown, isEtsy: boolean): v is DiscoverySnapshot {
   if (!record(v) || typeof v.niche !== "string" || !record(v.agents) ||
     !Object.values(v.agents).every(a => record(a) && Object.values(a).every(strings)) ||
     !Array.isArray(v.runs) || !v.runs.every(r => record(r) && typeof r.id === "string" &&
@@ -162,6 +169,7 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
     && typeof m.id === "string" && m.id.length > 0 && typeof m.name === "string"
     && (m.runner === "codex" || m.runner === "agy" || m.runner === null) && typeof m.model === "string"
     && (typeof m.effort === "string" || m.effort === null) && typeof m.reason === "string"
+    && (m.etsyDiscovery === undefined || typeof m.etsyDiscovery === "boolean")
     && (m.similarDiscovery === undefined || typeof m.similarDiscovery === "boolean")
     && (m.lanes === undefined || (Array.isArray(m.lanes) && m.lanes.every(lane => record(lane)
       && (lane.runner === "codex" || lane.runner === "agy") && typeof lane.model === "string"
@@ -184,7 +192,10 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
     || (run.canResumeWithSavedCli !== undefined && typeof run.canResumeWithSavedCli !== "boolean")
     || (run.assessmentLimit !== undefined && (typeof run.assessmentLimit !== "number" || !Number.isInteger(run.assessmentLimit) || run.assessmentLimit < 0 || run.assessmentLimit > 12))
     || (run.pending !== undefined && !strings(run.pending)) || (run.lastKeyword != null && typeof run.lastKeyword !== "string"))) return false;
-  return Array.isArray(v.rows) && v.rows.every(r => record(r) && typeof r.asin === "string" && /^[A-Z0-9]{10}$/.test(r.asin)
+  return Array.isArray(v.rows) && v.rows.every(r => record(r) && typeof r.asin === "string" && (isEtsy
+    ? /^[0-9]{6,20}$/.test(r.asin) && r.listingId === r.asin && (r.priceUsd == null || typeof r.priceUsd === "number")
+      && typeof r.personalizable === "boolean"
+    : /^[A-Z0-9]{10}$/.test(r.asin))
     && ["title", "image", "collection", "decision"].every(k => typeof r[k] === "string") && strings(r.keywords)
     && (r.fit === undefined || ["pending","match","review","reject"].includes(String(r.fit)))
     && (r.foundVia === undefined || ["search", "similar"].includes(String(r.foundVia)))
@@ -196,7 +207,7 @@ function validSnapshot(v: unknown): v is DiscoverySnapshot {
       && typeof r.shopify.title === "string" && typeof r.shopify.status === "string")));
 }
 
-function validShopifySeeds(v: unknown): v is ShopifySeedsResponse {
+function validShopifySeeds(v: unknown, isEtsy: boolean): v is ShopifySeedsResponse {
   if (!record(v) || typeof v.totalMatched !== "number" || typeof v.excludedCount !== "number" || typeof v.availableCount !== "number") {
     return false;
   }
@@ -204,7 +215,7 @@ function validShopifySeeds(v: unknown): v is ShopifySeedsResponse {
     return false;
   }
   return Array.isArray(v.seeds) && v.seeds.every(s => record(s)
-    && typeof s.asin === "string" && /^[A-Z0-9]{10}$/.test(s.asin)
+    && typeof s.asin === "string" && (isEtsy ? /^[0-9]{6,20}$/ : /^[A-Z0-9]{10}$/).test(s.asin)
     && typeof s.title === "string" && typeof s.status === "string" && typeof s.adminUrl === "string");
 }
 
@@ -219,13 +230,15 @@ export function createDiscoveryClient(engineUrl: string, transport: typeof fetch
     return value;
   }
   return {
-    async read(store, id, signal) {
-      const value = await request(encodeURIComponent(store) + "?runId=" + encodeURIComponent(id), undefined, signal);
-      if (!validSnapshot(value)) throw new Error("Server trả danh sách tìm ASIN không hợp lệ.");
+    async read(store, id, signal, sourcePlatform = "amazon") {
+      const isEtsy = sourcePlatform === "etsy";
+      const value = await request(encodeURIComponent(store) + "?runId=" + encodeURIComponent(id) + (isEtsy ? "&sourcePlatform=etsy" : ""), undefined, signal);
+      if (!validSnapshot(value, isEtsy)) throw new Error(isEtsy ? "Server trả danh sách Etsy không hợp lệ." : "Server trả danh sách tìm ASIN không hợp lệ.");
       return value;
     },
     async shopifySeeds(store, query, signal) {
       const params = new URLSearchParams();
+      if (query.sourcePlatform === "etsy") params.set("sourcePlatform", "etsy");
       if (query.collectionId) params.set("collectionId", query.collectionId);
       if (query.query) params.set("query", query.query);
       if (query.status) params.set("status", query.status);
@@ -233,7 +246,7 @@ export function createDiscoveryClient(engineUrl: string, transport: typeof fetch
       if (query.includeExpanded) params.set("includeExpanded", "true");
       const suffix = params.toString();
       const value = await request(encodeURIComponent(store) + "/shopify-seeds" + (suffix ? "?" + suffix : ""), undefined, signal);
-      if (!validShopifySeeds(value)) throw new Error("Server trả danh sách ASIN mẫu Shopify không hợp lệ.");
+      if (!validShopifySeeds(value, query.sourcePlatform === "etsy")) throw new Error("Server trả danh sách ASIN mẫu Shopify không hợp lệ.");
       return value;
     },
     async start(store, input) {

@@ -941,24 +941,10 @@ class EtsyAuthStore:
         application_id = ping_payload.get("application_id") if isinstance(ping_payload, dict) else None
 
         oauth_verified = False
-        creds = self.get_valid_credentials(require_oauth=False)
-        if creds.refresh_token or creds.access_token:
-            now = utc_now()
-            should_refresh = refresh_oauth or not creds.access_token or (
-                creds.token_expires_at is None
-                or creds.token_expires_at <= now + timedelta(seconds=ETSY_TOKEN_REFRESH_MARGIN_SECONDS)
-            )
-            if should_refresh and creds.refresh_token:
-                allowed_status = self.get_status()
-                if allowed_status.get("refreshAllowedOnCurrentNode"):
-                    creds = self.refresh_access_token(
-                        stale_access_token=creds.access_token if not refresh_oauth else None,
-                        seen_generation=creds.token_generation if not refresh_oauth else None,
-                        reason="connection_test",
-                        force=refresh_oauth,
-                    )
-                    oauth_verified = bool(creds.access_token)
-            else:
+        if refresh_oauth:
+            creds = self.get_valid_credentials(require_oauth=False)
+            if creds.refresh_token and self.get_status().get("refreshAllowedOnCurrentNode"):
+                creds = self.refresh_access_token(reason="connection_test", force=True)
                 oauth_verified = bool(creds.access_token)
 
         now = utc_now()

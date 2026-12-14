@@ -207,3 +207,16 @@ test("discovery client loads shopify seeds and starts similar_from_seeds runs", 
   assert.equal(snap.rows[0]?.foundVia, "similar");
   assert.equal(snap.rows[0]?.seedAsin, "B09V1829G2");
 });
+
+test("Etsy discovery keeps long listing IDs as strings and scopes reads by source", async () => {
+  const listingId = "12345678901234567890";
+  const client = createDiscoveryClient("", async input => {
+    assert.match(String(input), /sourcePlatform=etsy/);
+    return Response.json({ niche: "", agents: {}, runs: [], run: null, rows: [{
+      listingId, asin: listingId, title: "Handbag", collection: "", decision: "", image: "",
+      history: [], keywords: [], status: "missing", priceUsd: 20, personalizable: true,
+    }] });
+  });
+  const snapshot = await client.read("test", "", new AbortController().signal, "etsy");
+  assert.equal(snapshot.rows[0].listingId, listingId);
+});

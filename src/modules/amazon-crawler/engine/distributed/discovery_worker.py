@@ -70,11 +70,20 @@ def _is_captcha_error(error):
 
 
 async def perform(work, config, *, on_captcha=None, on_verified=None):
+    etsy = work.get("sourcePlatform") == "etsy"
+    if etsy and work.get("etsySeed"):
+        from .discovery_images import evidence_sheet
+        seed = work["etsySeed"]
+        sheet, _ = await asyncio.to_thread(evidence_sheet, [seed])
+        queries = (await ask(work, image_sheet=sheet)).get("queries")
+        if not isinstance(queries, list) or not queries or not isinstance(queries[0], str) or not queries[0].strip():
+            raise ValueError("Chưa tạo được từ khóa từ listing mẫu.")
+        return {"etsyKeyword": queries[0].strip()[:160]}
     if work.get("products"):
         rows = [dict(row) for row in work["products"]]
         resolved = {}
         for row in rows:
-            if len(row["title"].split()) >= 4:
+            if etsy or len(row["title"].split()) >= 4:
                 continue
             pool = browser_pool(config, on_captcha=on_captcha, on_verified=on_verified)
             try:
@@ -104,6 +113,8 @@ async def perform(work, config, *, on_captcha=None, on_verified=None):
             if isinstance(assessments.get(asin), dict):
                 assessments[asin]["resolvedTitle"] = title
         return {"assessments": assessments}
+    if etsy and (work.get("expandAsin") or work.get("keyword")):
+        raise ValueError("Thiếu dữ liệu trang Etsy từ server.")
     if work.get("expandAsin"):
         seed_asin = str(work["expandAsin"]).strip().upper()
         pool = browser_pool(config, on_captcha=on_captcha, on_verified=on_verified)

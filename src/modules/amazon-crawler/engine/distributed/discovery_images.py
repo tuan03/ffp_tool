@@ -1,4 +1,4 @@
-"""Build a labelled sheet of Amazon thumbnails only for ambiguous search results."""
+"""Build a labelled sheet of marketplace thumbnails only for ambiguous search results."""
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from urllib.parse import urlsplit
@@ -10,7 +10,7 @@ import requests
 def thumbnail(row):
     url = row.get("image", "")
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.netloc not in ("m.media-amazon.com", "images-na.ssl-images-amazon.com"):
+    if parts.scheme != "https" or parts.netloc not in ("m.media-amazon.com", "images-na.ssl-images-amazon.com", "i.etsystatic.com"):
         return None
     try:
         with requests.get(url, timeout=(4, 8), stream=True, allow_redirects=False) as response:

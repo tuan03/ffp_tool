@@ -302,6 +302,8 @@ export function AmazonCrawlerPage({
   } = session;
   const sourcePlatform = settings.sourcePlatform ?? "amazon";
   const isEtsy = sourcePlatform === "etsy";
+  const [searchSource, setSearchSource] = useState<"amazon" | "etsy" | null>(null);
+  const discoverySource = searchSource ?? sourcePlatform;
   const sourceIdLabel = isEtsy ? "listing" : "ASIN";
   const inputDrafts = useRef<Partial<Record<"amazon" | "etsy", string>>>({});
   const [isRetryingSync, setIsRetryingSync] = useState(false);
@@ -1208,9 +1210,9 @@ export function AmazonCrawlerPage({
   }, [activeStoreId]);
   const hasSavedStoreConfig = storeConfig?.storeId === activeStoreId && Boolean(storeConfig.defaults && storeConfig.vendor?.trim()
     && imageProfiles.some((profile) => profile.slug === storeConfig.defaults?.imageProfileSlug));
-  const usesJeminisePreset = !isEtsy && storeConfig?.storeId === activeStoreId
+  const usesJeminisePreset = storeConfig?.storeId === activeStoreId
     && storeConfig.defaults?.profileSlug === "jeminise" && storeConfig.defaults.applyJeminisePreset;
-  const usesChillgenPreset = !isEtsy && storeConfig?.storeId === activeStoreId
+  const usesChillgenPreset = storeConfig?.storeId === activeStoreId
     && storeConfig.defaults?.profileSlug === "chillgen";
   const activeShopDomain = selectedStoreProfile?.shopDomain || `${activeStoreId}.myshopify.com`;
 
@@ -2617,12 +2619,25 @@ export function AmazonCrawlerPage({
       <CrawlerWorkspace
         section={workspaceSection}
         discovery={<DiscoveryPanel
-          key={activeStoreId}
+          key={activeStoreId + ":" + discoverySource}
+          source={discoverySource}
+          onSourceChange={setSearchSource}
+          onTransfer={isRunning || isCheckingAsins || coordinatorActiveJob ? undefined : ids => {
+            const draft = inputDrafts.current[discoverySource] ?? "";
+            const previous = sourcePlatform === discoverySource ? urlText : draft;
+            if (previous.trim() && !window.confirm("Thay danh sách đang nhập bằng các sản phẩm đã chọn?")) return;
+            inputDrafts.current[sourcePlatform] = urlText;
+            updateCrawlerSession({ urlText: ids.join("\n"), settings: { ...settings, sourcePlatform: discoverySource } });
+            setAsinPreflightError(null);
+            setAsinPreflightMatches([]);
+            setAsinPreflightFamilies([]);
+            setWorkspaceSection("crawl");
+          }}
           store={activeStoreId}
           client={discoveryClient}
           storeControl={
             <label className="grid gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-              <span>Store tìm ASIN</span>
+              <span>Store tìm sản phẩm</span>
               <select className={CRAWLER_FIELD} value={activeStoreId} disabled={isRunning || isCheckingAsins} onChange={e => handleStoreChange(e.target.value)}>
                 {availableStores.map(s => <option key={s.storeId}>{s.storeId}</option>)}
               </select>
@@ -2669,10 +2684,11 @@ export function AmazonCrawlerPage({
                       onChange={event => {
                         const next = event.target.value === "etsy" ? "etsy" : "amazon";
                         inputDrafts.current[sourcePlatform] = urlText;
+                        setSearchSource(next);
                         updateCrawlerSession({ urlText: inputDrafts.current[next] ?? "", settings: { ...settings, sourcePlatform: next } });
                         setAsinPreflightError(null); setAsinPreflightMatches([]); setAsinPreflightFamilies([]);
                       }}><option value="amazon">Amazon</option><option value="etsy">Etsy</option></select>
-                    <span aria-hidden="true" title={isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review; giữ biến thể gốc Etsy." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN trùng."} className="inline-flex h-4 w-4 items-center justify-center text-slate-500 dark:text-slate-400">
+                    <span aria-hidden="true" title={isEtsy ? "Tối đa 200 listing. Tự lọc Shopify và Queue/Review. Giữ màu và họa tiết, áp bảng giá theo cấu hình store." : "Dán tối đa 200 ASIN/link rồi bắt đầu một lần. Tự lọc Shopify, cào lần lượt và bỏ qua ASIN trùng."} className="inline-flex h-4 w-4 items-center justify-center text-slate-500 dark:text-slate-400">
                       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-3.5 w-3.5"><circle cx="12" cy="12" r="10" /><path d="M12 16v-4" /><path d="M12 8h.01" /></svg>
                     </span>
                   </div>

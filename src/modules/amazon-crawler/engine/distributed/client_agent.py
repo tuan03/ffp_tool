@@ -25,6 +25,7 @@ import websockets
 
 from ..crawler_core import AmazonCrawler, CrawlSettings
 from ..etsy_crawler import build_ffp_etsy_crawled_product, merge_etsy_browser_verification
+from ..etsy_presets import CATALOG_PROFILES, can_use_etsy_listing_evidence
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
 from .machine_cli import RUNNERS, CliError, REASONS, inspect_cli, load_preferences, resolve_binary, preferences_path
 from .discovery_worker import perform as perform_discovery
@@ -1654,7 +1655,7 @@ class DistributedCrawlerAgent:
                 "type": "heartbeat",
                 "discoveryRelevance": True,
                 "seoCliVersion": 1,
-                "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True, "similarDiscovery": True},
+                "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True, "similarDiscovery": True, "etsyDiscovery": True},
                 "cliOccupied": bool(self._cli_task_count()),
                 "seoCliProof": self._seo_cli_proof,
                 "discoveryModels": self._discovery_models,
@@ -2245,6 +2246,9 @@ class DistributedCrawlerAgent:
         settings: CrawlSettings,
         cancel_event: threading.Event,
         on_captcha: Callable[[str], None] | None = None,
+        *,
+        fixed_catalog: bool = False,
+        expect_variants: bool = False,
     ) -> dict[str, Any]:
         if self.etsy_browser_extractor is not None:
             return self.etsy_browser_extractor(canonical_url, settings, cancel_event)
@@ -2268,7 +2272,8 @@ class DistributedCrawlerAgent:
             on_captcha=on_captcha,
         )
         try:
-            return pool.extract_etsy_listing(canonical_url, cancel_event=cancel_event)
+            return pool.extract_etsy_listing(canonical_url, cancel_event=cancel_event, fixed_catalog=fixed_catalog,
+                                             expect_variants=expect_variants)
         finally:
             pool.close()
 
@@ -2344,10 +2349,17 @@ class DistributedCrawlerAgent:
                     continue
 
                 canonical_url = str(baseline.get("canonicalUrl") or source_url)
-                needs_browser = bool(baseline.get("needsBrowserVariants") or baseline.get("needsPriceVerification"))
+                task_settings = assignment.get("settings") or {}
+                profile = task_settings.get("etsyPriceProfile")
+                fixed_catalog = profile in CATALOG_PROFILES
+                catalog_only = can_use_etsy_listing_evidence(
+                    baseline.get("apiProduct") or {}, profile, task_settings.get("productType") or "")
+                needs_browser = not catalog_only and bool(baseline.get("needsBrowserVariants") or (
+                    not fixed_catalog and baseline.get("needsPriceVerification")))
                 browser_payload: dict[str, Any] | None = None
                 browser_error: str | None = None
                 manual_intervention = False
+                captcha_seen = False
 
                 api_variants = ((baseline.get("apiProduct") or {}).get("variants") or {}).get("variants") or []
                 initial_variant_count = len(api_variants) if isinstance(api_variants, list) else 0
@@ -2362,6 +2374,8 @@ class DistributedCrawlerAgent:
                     )
 
                     def handle_captcha(_url: str) -> None:
+                        nonlocal captcha_seen
+                        captcha_seen = True
                         emit_progress(
                             "captcha",
                             f"Trang Etsy #{listing_id} yêu cầu thao tác xác minh thủ công trên trình duyệt Agent.",
@@ -2376,6 +2390,8 @@ class DistributedCrawlerAgent:
                             settings,
                             task_cancel_event,
                             on_captcha=handle_captcha,
+                            fixed_catalog=fixed_catalog,
+                            expect_variants=bool(baseline.get("needsBrowserVariants")),
                         )
                     except CaptchaTimeout as exc:
                         manual_intervention = True
@@ -2401,8 +2417,12 @@ class DistributedCrawlerAgent:
                     browser_payload,
                     browser_error=browser_error,
                     requires_manual_intervention=manual_intervention,
+                    catalog_only=catalog_only,
                 )
-                product = build_ffp_etsy_crawled_product(merged_etsy)
+                product = build_ffp_etsy_crawled_product(
+                    merged_etsy, diagnostics={"captchaEncountered": captcha_seen or manual_intervention})
+                remaining = [reason for reason in product["syncBlockers"]
+                             if not (fixed_catalog and reason in product["etsyPriceBlockers"])]
                 final_variant_count = len(product.get("variants") or [])
                 product_key = str(product.get("sourceKey") or f"etsy:{listing_id}")
                 completed_at = utc_iso()
@@ -2411,7 +2431,7 @@ class DistributedCrawlerAgent:
                     "seo",
                     (
                         f"Đã thu thập listing #{listing_id} ({final_variant_count} biến thể); có cảnh báo cần xử lý tại Review."
-                        if product.get("syncBlockers")
+                        if remaining
                         else f"Đã hoàn tất cào listing Etsy #{listing_id} ({final_variant_count} biến thể); đang bàn giao SEO Queue..."
                     ),
                     90,

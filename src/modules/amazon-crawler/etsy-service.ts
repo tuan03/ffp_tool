@@ -13,7 +13,7 @@ async function readResponse(response: Response): Promise<Record<string, unknown>
 
 function readStatus(body: Record<string, unknown>): EtsyConnectionStatus {
   if (typeof body.configured !== "boolean") throw new Error("Trạng thái kết nối Etsy không hợp lệ.");
-  return { configured: body.configured, hasAccessToken: body.hasAccessToken === true,
+  return { configured: body.configured, tokenExpired: body.tokenExpired === true, hasAccessToken: body.hasAccessToken === true,
     hasRefreshToken: body.hasRefreshToken === true, refreshEnabled: body.refreshEnabled === true,
     environmentOwner: typeof body.environmentOwner === "string" ? body.environmentOwner : "" };
 }
@@ -66,6 +66,9 @@ export function createEtsyCrawlerClient(options: {
       const payload = Object.fromEntries(Object.entries(credentials).filter(([, value]) => typeof value !== "string" || value.trim()));
       return readStatus(await request("etsy/auth/credentials", "PUT", payload));
     },
-    async test() { return (await request("etsy/auth/test", "POST", {})).ok === true; },
+    async test(listingId) {
+      const outcome = await request("etsy/auth/test", "POST", { listingId });
+      return outcome.ok === true && (!listingId || outcome.listingVerified === true);
+    },
   };
 }

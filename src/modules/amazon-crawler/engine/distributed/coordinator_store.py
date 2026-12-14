@@ -23,6 +23,7 @@ from sqlalchemy.orm import selectinload
 
 from ..crawler_core import CrawlSettings, normalize_amazon_input
 from ..customization_converter import remove_chillgen_variant_option_choosers
+from ..etsy_presets import apply_etsy_profile
 from ..variant_presets import CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, build_chillgen_preset_variants, build_chillgen_variants, chillgen_operator_preset
 from ..customizer_repair import CUSTOMIZER_REPAIR_BLOCKERS, has_handbag_selector_mismatch, repair_handbag_customizer
 from ..etsy_sources import normalize_etsy_input
@@ -1858,7 +1859,9 @@ class CoordinatorStore(CoordinatorObservability):
                     settings.update(saved_config["defaults"])
                     settings["storeCrawlSettingsUpdatedAt"] = expected_revision
                 if is_etsy_job:
-                    # Etsy keeps store vendor + imageProfileSlug + pricing, never Amazon variant presets.
+                    # Apply the store catalog centrally after capture, including for older Etsy agents.
+                    defaults = saved_config.get("defaults") or {}
+                    settings["etsyPriceProfile"] = defaults.get("profileSlug", "default")
                     settings["profileSlug"] = "default"
                     settings["applyJeminisePreset"] = False
                 settings["vendor"] = saved_config["vendor"]
@@ -3611,6 +3614,9 @@ class CoordinatorStore(CoordinatorObservability):
                     product = self._apply_saved_rug_preset(item.raw_payload, pipeline_result["recoveredRugPreset"])
                 else:
                     product = item.raw_payload
+                    if task.source_platform == "etsy":
+                        product = apply_etsy_profile(product, job_settings.get("etsyPriceProfile"),
+                                                     job_settings.get("productType") or "")
                 claimed.append({
                     "id": item.id,
                     "jobId": item.job_id,

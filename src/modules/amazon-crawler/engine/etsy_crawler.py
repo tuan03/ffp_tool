@@ -435,7 +435,7 @@ def parse_etsy_api_listing(
     base_price = listing_discounted_price or listing_original_price
 
     listing_state = str(listing.get("state") or "active").strip().lower()
-    if listing_state in {"sold_out", "expired", "removed", "unavailable"}:
+    if listing_state not in {"active"}:
         raise EtsyExcludedListingError(
             f"Listing Etsy #{listing_id} không còn mở bán (trạng thái: {listing_state}).",
             code="ETSY_LISTING_SOLD_OUT",
@@ -443,7 +443,7 @@ def parse_etsy_api_listing(
 
     has_variations_flag = bool(listing.get("has_variations")) or bool(inventory_loaded and labels)
     if not variants and not inventory_loaded:
-        if int(listing.get("quantity") or 1) <= 0 and not has_variations_flag:
+        if int(listing.get("quantity", 1) or 0) <= 0 and not has_variations_flag:
             raise EtsyExcludedListingError(
                 f"Listing Etsy #{listing_id} đã hết hàng.",
                 code="ETSY_LISTING_SOLD_OUT",
@@ -563,6 +563,9 @@ def parse_etsy_api_listing(
             "shopId": str(listing.get("shop_id") or shop.get("shop_id") or ""),
             "shopName": shop_name or None,
             "state": listing.get("state"),
+            "listingType": listing.get("listing_type"),
+            "availableUnits": int(listing.get("quantity") or 0),
+            "personalizable": listing.get("is_personalizable") is True,
             "hasVariations": has_variations_flag,
             "inventoryLoaded": inventory_loaded,
             "inventoryProductCount": len(inventory_records),
@@ -603,7 +606,7 @@ def fetch_etsy_api_baseline(
     *,
     log: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
-    """Fetch Etsy Open API v3 listing + inventory + buyerPrice on the Coordinator Server.
+    """Fetch public Etsy listing details and buyer prices on the Coordinator Server.
 
     NEVER includes raw OAuth tokens, shared secrets, or API keys in the returned dict.
     """
@@ -671,19 +674,7 @@ def fetch_etsy_api_baseline(
             if log:
                 log("etsy_buyer_price_unavailable", listingId=listing_id, error=str(exc))
 
-    inventory = listing.get("inventory") or listing.get("Inventory")
-    if not isinstance(inventory, dict) or not isinstance(inventory.get("products"), list):
-        try:
-            inv_payload, _ = auth_store.request_json(f"listings/{listing_id}/inventory", oauth=True)
-            inv_value = _api_results(inv_payload)
-            if isinstance(inv_value, dict):
-                listing["inventory"] = inv_value
-        except (EtsyAuthError, EtsyRateLimitError):
-            raise
-        except Exception as exc:
-            if log:
-                log("etsy_inventory_unavailable", listingId=listing_id, error=str(exc))
-
+    # Third-party listings expose buyer options on the public page. Never request seller Inventory.
     for field_name, path_suffix in (
         ("images", "images"),
         ("videos", "videos"),
@@ -862,11 +853,16 @@ def apply_playwright_variants(product: dict[str, Any], fetched: dict[str, Any], 
         minimum = min(exact_prices)
         product["price"] = {"raw": f"${minimum:.2f}", "amount": minimum, "currency": "USD"}
     source_meta = product.setdefault("sourceMeta", {})
+    # A public option can be available even when the seller does not expose a USD price.
+    options_verified = (complete_options and fetched.get("etsyInventoryComplete") is True
+                        and len({v["sourceVariantId"] for v in variants}) == len(variants))
     all_prices_verified = bool(variants) and all(bool(item.get("price")) for item in variants)
     source_meta.update(
         {
             "hasVariations": variation_count > 0,
-            "variantInventoryVerified": all_prices_verified and complete_options and fetched.get("etsyInventoryComplete") is not False,
+            "variantInventoryVerified": options_verified or (
+                all_prices_verified and complete_options and "etsyInventoryComplete" not in fetched
+            ),
             "displayPriceVerifiedCount": sum(1 for item in variants if item.get("price")),
             "playwrightVariationCount": variation_count,
             "inventoryProductCount": len(inventory_records),
@@ -968,6 +964,7 @@ def merge_etsy_browser_verification(
     *,
     browser_error: str | None = None,
     requires_manual_intervention: bool = False,
+    catalog_only: bool = False,
 ) -> dict[str, Any]:
     """Merge Agent Playwright output (or failure metadata) onto Server API baseline."""
     product = json.loads(json.dumps(baseline["apiProduct"]))
@@ -976,6 +973,8 @@ def merge_etsy_browser_verification(
     needs_prices = bool(baseline.get("needsPriceVerification"))
 
     source_meta = product.setdefault("sourceMeta", {})
+    source_meta["catalogListingVerified"] = bool(
+        catalog_only and not (browser_error or browser_payload or requires_manual_intervention))
     source_meta["needsBrowserVariants"] = needs_variants
     source_meta["needsPriceVerification"] = needs_prices
     if requires_manual_intervention:
@@ -1020,13 +1019,15 @@ def build_ffp_etsy_crawled_product(
 
     # 1. Check variant & inventory evidence completeness
     inventory_complete = etsy_inventory_complete(etsy_product)
-    if not inventory_complete:
+    if not inventory_complete and not source_meta.get("catalogListingVerified"):
         browser_err = source_meta.get("browserVerificationError")
         reason_suffix = f" ({browser_err})" if browser_err else ""
         sync_blockers.append(
             f"Chưa xác minh đủ tổ hợp biến thể Etsy từ API hoặc trình duyệt{reason_suffix}; chuyển Cần xử lý, không tự động sync."
         )
 
+    # Keep source-price gaps distinct from hard inventory and customization failures.
+    price_blockers: list[str] = []
     # 2. Check displayed US/USD price verification completeness
     needs_price_verification = bool(source_meta.get("needsPriceVerification"))
     verified_display_count = int(source_meta.get("displayPriceVerifiedCount") or 0)
@@ -1034,15 +1035,15 @@ def build_ffp_etsy_crawled_product(
         if verified_display_count < len(raw_variants):
             browser_err = source_meta.get("browserVerificationError")
             if source_meta.get("requiresManualIntervention"):
-                sync_blockers.append(
+                price_blockers.append(
                     f"Trang Etsy yêu cầu thao tác thủ công trên trình duyệt ({browser_err or 'DataDome/CAPTCHA'}); chưa xác minh được giá hiển thị US."
                 )
             elif browser_err:
-                sync_blockers.append(
+                price_blockers.append(
                     f"Không thể xác minh giá hiển thị US qua trình duyệt Etsy ({browser_err}); chuyển Cần xử lý để kiểm tra giá trước khi sync."
                 )
             else:
-                sync_blockers.append(
+                price_blockers.append(
                     f"Chỉ xác minh được giá hiển thị US cho {verified_display_count}/{len(raw_variants)} biến thể Etsy; chuyển Cần xử lý."
                 )
 
@@ -1189,11 +1190,11 @@ def build_ffp_etsy_crawled_product(
         sync_blockers.append("Listing Etsy không có biến thể hợp lệ để tạo sản phẩm Shopify.")
     elif missing_price_labels:
         preview = ", ".join(missing_price_labels[:4])
-        sync_blockers.append(
+        price_blockers.append(
             f"Thiếu giá USD xác thực cho biến thể Etsy ({preview}); chuyển Cần xử lý, không tự động sync."
         )
 
-    deduped_blockers = list(dict.fromkeys(b for b in sync_blockers if b))
+    deduped_blockers = list(dict.fromkeys(b for b in [*sync_blockers, *price_blockers] if b))
     deduped_warnings = list(dict.fromkeys([*warnings, *deduped_blockers]))
 
     videos = [
@@ -1250,6 +1251,8 @@ def build_ffp_etsy_crawled_product(
             "dimensions": dimensions,
             "expectedCount": len(final_variants),
             "discoveredCount": len(final_variants),
+            "optionsVerified": inventory_complete and bool(final_variants),
+            "catalogListingVerified": bool(source_meta.get("catalogListingVerified")),
             "complete": inventory_complete and not missing_price_labels and bool(final_variants),
             "safetyCap": max(len(final_variants), 250),
         },
@@ -1257,6 +1260,7 @@ def build_ffp_etsy_crawled_product(
         "customizerAuditStatus": personalization_conv.audit_status,
         "customizationBlockers": list(personalization_conv.blockers),
         "syncBlockers": deduped_blockers,
+        "etsyPriceBlockers": price_blockers,
         "evidenceComplete": inventory_complete and not missing_price_labels and (
             not needs_price_verification
             or bool(source_meta.get("buyerPriceLoaded"))

@@ -31,7 +31,7 @@ from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 
 from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
-MIGRATION_VERSION = 21
+MIGRATION_VERSION = 22
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -365,3 +365,9 @@ def _migrate_coordinator_connection(engine, connection) -> None:
             )
         connection.execute(MIGRATIONS.insert().values(version=21))
         versions.add(21)
+    if 22 not in versions:
+        # SQLite TEXT affinity does not enforce VARCHAR lengths.
+        if connection.dialect.name == "postgresql":
+            connection.execute(text("ALTER TABLE crawler_discovery_candidates ALTER COLUMN asin TYPE VARCHAR(20)"))
+        connection.execute(MIGRATIONS.insert().values(version=22))
+        versions.add(22)

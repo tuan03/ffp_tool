@@ -122,6 +122,10 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       const etsySource = job.execution.source === "etsy"
         ? extractEtsySeoContext(job.execution.originalSnapshot)
         : undefined;
+      const snapshot = job.execution.originalSnapshot;
+      const assessWallet = job.execution.source === "etsy" && snapshot && typeof snapshot === "object"
+        && "etsyCatalogOnly" in snapshot && snapshot.etsyCatalogOnly === true
+        && "preset" in snapshot && snapshot.preset === "preaureum_handbag_v1";
       const classificationInstructions = [
         "First identify the physical product and visible theme of this specific variant from its viewed images. Work independently for each variant, even within the same parent ASIN. A shared source title, a sibling's images and an earlier job's decision cannot establish this variant's theme.",
         ...(etsySource ? ["Use etsySource as supporting context within its declared scope."] : []),
@@ -142,6 +146,9 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
         niche: walletPolicy ? storeProfile.niche : job.input.niche, storeProfile },
         titleInstructions: RETAIL_TITLE_GUIDANCE,
         ...(etsySource ? { etsySource } : {}),
+        ...(assessWallet ? {
+          walletGalleryInstructions: "View the full supplied gallery. For each analysis.evidence entry, set matchingWallet to visible only when that image clearly shows a separate matching long wallet for this handbag. Record a specific observation. Use absent for no wallet and uncertain for ambiguous accessories. Do not infer a wallet from listing text, option names, a strap, pouch, phone, printed artwork or another handbag. Keep the wallet out of the product identity and SEO copy. The server selects the price table.",
+        } : {}),
         ...(sizeOptions ? { sizeOptions } : {}),
         ...(customizerAudit ? { customizerAudit: { ...customizerAudit, resolvedStatus: savedAudit?.auditStatus,
           resolutionInstructions: savedAudit

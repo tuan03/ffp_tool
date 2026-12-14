@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -96,9 +97,10 @@ class StoreCrawlSettingsTests(unittest.TestCase):
         from engine.distributed.coordinator_models import Base, create_session_factory
         from engine.distributed.coordinator_store import CoordinatorStore
         from engine.distributed.global_admission_gate import GLOBAL_ADMISSION_GATE_ID, GlobalAdmissionGate
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
             url = f"sqlite:///{(Path(directory) / 'targeted.sqlite3').as_posix()}"
             engine = create_engine(url)
+            cleanup.callback(engine.dispose)
             Base.metadata.create_all(engine)
             sessions = create_session_factory(engine)
             with sessions.begin() as session:

@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from .discovery_models import DiscoveryCandidate as Candidate, DiscoveryProfile, DiscoveryRun as Run
 from .discovery_shopify import collections, exact_index, shopify_seed_candidates
 from .cli_fleet import CliFleet
+from .etsy_discovery import parse_seeds
 
 ASIN = re.compile(r"[A-Z0-9]{10}")
 ASIN_IN_URL = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})(?:[/?#]|$)", re.I)
@@ -70,14 +71,16 @@ def model_catalog(models, capabilities):
     return models, details
 
 
-def apply_page(rows, page, keyword, *, found_via="search", seed_asin=None):
+def apply_page(rows, page, keyword, *, found_via="search", seed_asin=None, etsy=False):
     for item in page:
         asin = item.get("asin")
-        if not isinstance(asin, str) or not ASIN.fullmatch(asin) or not isinstance(item.get("title"), str):
+        if not isinstance(asin, str) or not (re.fullmatch(r"[0-9]{6,20}", asin) if etsy else ASIN.fullmatch(asin)) or not isinstance(item.get("title"), str):
             raise ValueError("Dòng sản phẩm Amazon không hợp lệ.")
         if asin not in rows:
             entry = {"asin": asin, "title": item["title"][:600], "image": str(item.get("image") or "")[:1500],
                      "collection": "", "fit": "pending", "keywords": [], "status": "unknown"}
+            if etsy:
+                entry.update({key: item.get(key) for key in ("listingId", "priceUsd", "personalizable", "tags", "materials")})
             if found_via == "similar":
                 entry["foundVia"] = "similar"
                 if seed_asin:
@@ -117,9 +120,9 @@ class Discovery:
         return (run.status == "paused" and not run.state.get("managedCli") and run.agent not in self.fleet.machines
                 and self.supports(run.agent, run.state["runner"], run.state["model"], run.state.get("effort")))
 
-    def choose_machine(self, db, *, agent, runner=None, require_similar=False):
+    def choose_machine(self, db, *, agent, runner=None, require_similar=False, require_etsy=False):
         # A selected machine uses its local CLI configuration; an optional runner selects a specific CLI lane.
-        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=runner, require_similar=require_similar)
+        chosen, execution = self.fleet.choose(db, "discovery", agent=agent, runner=runner, require_similar=require_similar, require_etsy=require_etsy)
         if agent:
             if not self.supports(chosen, execution["runner"], execution["model"], execution["effort"]):
                 raise HTTPException(409, "Máy đã chọn chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN.")
@@ -127,18 +130,18 @@ class Discovery:
         execution["managedCli"] = True
         return chosen, execution
 
-    def previously_expanded_asins(self, store):
+    def previously_expanded_asins(self, store, source="amazon"):
         expanded = set()
         with self.sessions() as session:
             for state in session.scalars(select(Run.state).where(Run.store == store, Run.status != "deleted")):
-                if isinstance(state, dict):
+                if isinstance(state, dict) and state.get("sourcePlatform", "amazon") == source:
                     for asin in state.get("expandedSeeds") or []:
-                        if isinstance(asin, str) and ASIN.fullmatch(asin):
+                        if isinstance(asin, str) and (source == "etsy" or ASIN.fullmatch(asin)):
                             expanded.add(asin)
         return expanded
 
-    def shopify_seeds(self, store, *, collection_id="", query="", status="ALL", limit=None, include_expanded=False, shuffle=False):
-        excluded = () if include_expanded else self.previously_expanded_asins(store)
+    def shopify_seeds(self, store, *, collection_id="", query="", status="ALL", limit=None, include_expanded=False, shuffle=False, source="amazon"):
+        excluded = () if include_expanded else self.previously_expanded_asins(store, source)
         return shopify_seed_candidates(
             store,
             collection_id=collection_id,
@@ -146,17 +149,22 @@ class Discovery:
             status=status,
             limit=limit,
             exclude_asins=excluded,
+            source=source,
             shuffle=shuffle,
         )
 
     def start(self, store, body):
         agent, runner, model = body.agent, body.runner, body.model
+        source = getattr(body, "sourcePlatform", "amazon")
+        require_etsy = source == "etsy"
         requested_mode = getattr(body, "mode", None)
         if requested_mode is not None and requested_mode not in VALID_MODES:
             raise HTTPException(422, "Chế độ tìm ASIN không hợp lệ.")
         if not agent and not runner:
             raise HTTPException(422, "Hãy chọn máy xử lý để bắt đầu tìm ASIN.")
         legacy = bool(agent and runner and model and agent not in self.fleet.machines)
+        if legacy and require_etsy:
+            raise HTTPException(409, "Cần Windows Agent hỗ trợ tìm Etsy.")
         mode = requested_mode or ("keyword_only" if legacy else "keyword_expand")
         if mode == "similar_from_seeds" and legacy:
             raise HTTPException(409, "Hãy cập nhật Windows Agent để mở rộng sản phẩm tương tự từ trang Amazon.")
@@ -168,7 +176,7 @@ class Discovery:
         if not legacy:
             # Report unavailable machines before contacting Shopify. Recheck under lock when reserving.
             with self.sessions() as db:
-                self.choose_machine(db, agent=agent, runner=runner, require_similar=require_similar)
+                self.choose_machine(db, agent=agent, runner=runner, require_similar=require_similar, require_etsy=require_etsy)
         seed_queue = []
         request_label = body.keyword or body.request
         seed_context = body.keyword
@@ -176,7 +184,7 @@ class Discovery:
             seed_source = getattr(body, "seedSource", None) or ("manual" if getattr(body, "seedAsins", None) else "shopify")
             seed_filter = (getattr(body, "seedFilter", None) or "").strip()
             if seed_source == "manual":
-                asins = parse_seed_asins(getattr(body, "seedAsins", None) or [])
+                asins = parse_seeds(body.seedListingIds or body.seedAsins) if require_etsy else parse_seed_asins(body.seedAsins)
                 if not asins:
                     raise HTTPException(422, "Hãy nhập ít nhất 1 ASIN mẫu hợp lệ.")
                 try:
@@ -201,6 +209,7 @@ class Discovery:
                         limit=seed_limit,
                         include_expanded=include_expanded,
                         shuffle=True,
+                        source=source,
                     )
                 except (ValueError, KeyError, TypeError) as error:
                     raise HTTPException(502, "Chưa tải được danh sách ASIN mẫu từ Shopify. Hãy thử lại.") from error
@@ -227,9 +236,9 @@ class Discovery:
         with self.fleet.lock, self.sessions.begin() as session:
             execution = {"runner": runner, "model": model, "effort": body.effort}
             if not legacy:
-                agent, execution = self.choose_machine(session, agent=body.agent, runner=runner, require_similar=require_similar)
+                agent, execution = self.choose_machine(session, agent=body.agent, runner=runner, require_similar=require_similar, require_etsy=require_etsy)
             effective_mode = mode
-            if effective_mode == "keyword_expand" and not self.fleet.machines.get(agent, {}).get("similarDiscovery"):
+            if effective_mode == "keyword_expand" and not require_etsy and not self.fleet.machines.get(agent, {}).get("similarDiscovery"):
                 effective_mode = "keyword_only"
             if effective_mode == "keyword_expand":
                 max_search_pages = max(1, min(10, int(raw_max_pages or DEFAULT_MAX_SEARCH_PAGES)))
@@ -238,12 +247,13 @@ class Discovery:
             else:
                 max_search_pages = None
             state = {
+                "sourcePlatform": source,
                 "screening": True,
                 "mode": effective_mode,
                 "seed": seed_context,
                 **execution,
                 "niche": body.niche or "",
-                "request": (request_label or "")[:2000],
+                "request": (request_label or "")[:2000].replace("ASIN mẫu", "listing mẫu") if require_etsy else (request_label or "")[:2000],
                 "target": body.target,
                 "collections": titles,
                 "queries": [],
@@ -283,7 +293,7 @@ class Discovery:
             expanding = bool(s.get("expandingQuerySeeds") and s.get("seedQueue"))
             current_seed = s["seedQueue"][0]["asin"] if expanding else s.get("lastSeedAsin")
             return {"type": "cli_activity", "kind": "discovery", "id": run.id, "store": run.store, "agent": run.agent,
-                    "status": run.status, "reason": s.get("reason", ""), "runner": s["runner"],
+                    "sourcePlatform": s.get("sourcePlatform", "amazon"), "status": run.status, "reason": s.get("reason", ""), "runner": s["runner"],
                     "model": s["model"], "matched": s.get("matched", 0), "target": s.get("target"),
                     "keyword": (f"Tương tự {current_seed}" if expanding and current_seed else (s.get("lastKeyword") or s.get("seed"))),
                     "displayPage": s.get("seedsExpanded", 0) + 1 if expanding else s.get("lastPage", s["page"])}
@@ -298,6 +308,10 @@ class Discovery:
             if not run:
                 return None, None
             state = run.state
+            if state.get("sourcePlatform") == "etsy" and not self.fleet.machines.get(agent, {}).get("etsyDiscovery"):
+                run.status = "paused"
+                run.state = {**state, "reason": "Máy chưa hỗ trợ tìm Etsy. Hãy cập nhật Windows Agent."}
+                return None, run.id
             if state["runner"] in occupied:
                 return None, None
             if not self.supports(agent, state["runner"], state["model"], state.get("effort")):
@@ -319,7 +333,8 @@ class Discovery:
                 seed_asin = state.get("lastSeedAsin")
                 if state.get("pending"):
                     records = session.scalars(select(Candidate).where(Candidate.run_id == run.id, Candidate.asin.in_(state["pending"][:state["assessmentLimit"]])).order_by(Candidate.asin))
-                    products = [{"asin": r.asin, "title": r.details["title"], "image": r.details.get("image", "")} for r in records]
+                    products = [{k: r.details[k] for k in ("asin", "title", "image", "materials", "tags", "personalizable", "listingId")
+                                 if k in r.details} for r in records]
                     keyword = state.get("lastKeyword")
                     seed_title = state.get("lastSeedTitle", "")
                 elif mode != "similar_from_seeds" and not state["queries"]:
@@ -338,6 +353,7 @@ class Discovery:
                 assignment = {
                     "type": "discovery_assignment", "id": run.id, "lease": run.lease, "store": run.store,
                     "matched": state.get("matched", 0),
+                    "sourcePlatform": state.get("sourcePlatform", "amazon"),
                     "displayPage": (
                         state.get("seedsExpanded", 0) + 1
                         if expand_asin
@@ -384,6 +400,7 @@ class Discovery:
             state["waitingCaptcha"] = False
             run.lease = ""
             mode = state.get("mode", "keyword_only")
+            etsy = state.get("sourcePlatform") == "etsy"
             try:
                 if msg.get("error"):
                     raise ValueError(str(msg["error"])[:300])
@@ -434,7 +451,7 @@ class Discovery:
                     queries = msg.get("queries")
                     if not isinstance(queries, list):
                         raise ValueError("Model chưa trả từ khóa.")
-                    state["queries"] = list(dict.fromkeys(q.strip() for q in queries[:100]
+                    state["queries"] = list(dict.fromkeys(q.strip() for q in queries[:8 if etsy else 100]
                                                            if isinstance(q, str) and 0 < len(q.strip()) <= 160))
                     if state.get("seed"):
                         seed = state["seed"]
@@ -457,9 +474,9 @@ class Discovery:
                     items = msg.get("rows")
                     if not isinstance(items, list) or len(items) > 250:
                         raise ValueError("Danh sách sản phẩm tương tự Amazon không hợp lệ.")
-                    label_keyword = expected_seed.get("keyword") or f"similar:{expanded_asin}"
+                    label_keyword = msg.get("etsyKeyword") or expected_seed.get("keyword") or f"similar:{expanded_asin}"
                     candidates = {}
-                    apply_page(candidates, items, label_keyword, found_via="similar", seed_asin=expanded_asin)
+                    apply_page(candidates, items, label_keyword, found_via="similar", seed_asin=expanded_asin, etsy=etsy)
                     stored = {r.asin: r for r in session.scalars(select(Candidate).where(
                         Candidate.run_id == run.id, Candidate.asin.in_(candidates)))} if candidates else {}
                     for asin, details in candidates.items():
@@ -486,7 +503,7 @@ class Discovery:
                     if not isinstance(items, list) or len(items) > 150 or not isinstance(msg.get("more"), bool):
                         raise ValueError("Kết quả trang Amazon không hợp lệ.")
                     candidates = {}
-                    apply_page(candidates, items, state["queries"][state["index"]])
+                    apply_page(candidates, items, state["queries"][state["index"]], etsy=etsy)
                     added = 0
                     stored = {r.asin: r for r in session.scalars(select(Candidate).where(
                         Candidate.run_id == run.id, Candidate.asin.in_(candidates)))}
@@ -520,10 +537,19 @@ class Discovery:
             run.state = state
             return run.lease if run.status == "checking" else None
 
-    def resolve_unknown_statuses(self, store, asins):
+    def resolve_unknown_statuses(self, store, asins, source="amazon", fresh=False):
         if not asins:
             return {}, {}
-        matches = exact_index(store, False)
+        if source == "etsy":
+            matches = exact_index(store, fresh, key="etsy_listing_id")
+            activity = {}
+            for offset in range(0, len(asins), 200):
+                entries = self.store.filter_etsy_activity(store, asins[offset:offset + 200])["activity"]
+                activity.update({entry["listingId"]: entry["status"] for entry in entries})
+            if set(activity) != set(asins):
+                raise ValueError("Incomplete Etsy verification")
+            return matches, activity
+        matches = exact_index(store, fresh)
         activity = {}
         for offset in range(0, len(asins), 200):
             entries = self.store.filter_asin_activity(store, asins[offset:offset + 200])["entries"]
@@ -536,19 +562,14 @@ class Discovery:
         with self.sessions() as session:
             run = session.get(Run, run_id)
             store = run.store
+            source = run.state.get("sourcePlatform", "amazon")
             if run.status != "checking" or run.lease != lease:
                 return
             unknown = select(Candidate.asin).where(Candidate.run_id == run_id, Candidate.decision != "removed",
                 Candidate.details["status"].as_string() == "unknown")
             asins = list(session.scalars(unknown))
         try:
-            matches = exact_index(store, fresh) if asins else {}
-            activity = {}
-            for offset in range(0, len(asins), 200):
-                entries = self.store.filter_asin_activity(store, asins[offset:offset + 200])["entries"]
-                activity.update({e["asin"]: e["status"] for e in entries})
-            if set(asins) != activity.keys():
-                raise ValueError("Incomplete ASIN verification")
+            matches, activity = self.resolve_unknown_statuses(store, asins, source, fresh)
         except Exception:
             with self.sessions.begin() as session:
                 run = locked(session, run_id)
@@ -564,7 +585,8 @@ class Discovery:
             active = (Candidate.run_id == run_id, Candidate.decision != "removed")
             for row in session.scalars(select(Candidate).where(*active, Candidate.asin.in_(asins))):
                 match = matches.get(row.asin)
-                row.details = {**row.details, "status": "existing" if match else "missing",
+                blocked = source == "etsy" and activity[row.asin] != "available"
+                row.details = {**row.details, "status": "existing" if match or blocked else "missing",
                                "shopify": match, "activity": activity[row.asin]}
             state = dict(run.state)
             self._advance_verified_page(session, run, state)
@@ -588,7 +610,7 @@ class Discovery:
             session.execute(delete(Candidate).where(*missing, Candidate.asin.in_(state["pending"]),
                 Candidate.details["fit"].as_string() == "pending"))
             state["pending"] = []
-            state["reason"], run.status = "Đã đạt số ASIN chưa có theo yêu cầu.", "done"
+            state["reason"], run.status = "Đã đạt số sản phẩm theo yêu cầu.", "done"
             return
         if not state["pending"]:
             if mode == "keyword_expand":
@@ -620,13 +642,14 @@ class Discovery:
         else:
             state["reason"], run.status = "", "queued"
 
-    def snapshot(self, store, requested):
+    def snapshot(self, store, requested, source="amazon"):
+        source_filter = func.coalesce(Run.state["sourcePlatform"].as_string(), "amazon") == source
         with self.sessions() as session:
             profile = session.get(DiscoveryProfile, store)
             runs = session.execute(select(Run.id, Run.created, Run.state["request"].as_string().label("request"))
-                                   .where(Run.store == store, Run.status != "deleted").order_by(Run.created.desc(), Run.id.desc())).mappings().all()
+                                   .where(Run.store == store, Run.status != "deleted", source_filter).order_by(Run.created.desc(), Run.id.desc())).mappings().all()
             current = requested or (runs[0]["id"] if runs else None)
-            run = session.scalar(select(Run).where(Run.store == store, Run.id == current)) if current else None
+            run = session.scalar(select(Run).where(Run.store == store, Run.id == current, source_filter)) if current else None
             if requested and not run:
                 raise HTTPException(404, "Không tìm thấy lượt tìm của store.")
             if run and run.status == "deleted":
@@ -638,7 +661,8 @@ class Discovery:
                 if records:
                     # A selection may change after exporting; keep the audit label independently.
                     statement = select(Candidate.asin, Candidate.details["reviewHistory"]).where(
-                        Candidate.store == store, Candidate.asin.in_(select(Candidate.asin).where(Candidate.run_id == run.id)))
+                        Candidate.store == store, Candidate.run_id.in_(select(Run.id).where(source_filter)),
+                        Candidate.asin.in_(select(Candidate.asin).where(Candidate.run_id == run.id)))
                     for asin, history in session.execute(statement):
                         if history:
                             prior.setdefault(asin, set()).update(history)
@@ -654,6 +678,8 @@ class Discovery:
                     machines.append({"id": agent, "name": agent_names_snapshot.get(agent, agent),
                                      "runner": None, "model": "", "effort": None, "similarDiscovery": False,
                                      "reason": "Cập nhật Windows Agent để bắt đầu lượt tìm mới trên máy này."})
+            if source == "etsy":
+                machines = [m for m in machines if m.get("etsyDiscovery")]
             run_payload = None
             if run:
                 run_seed_queue = run.state.get("seedQueue") or []

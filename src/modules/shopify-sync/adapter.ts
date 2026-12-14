@@ -411,6 +411,7 @@ export function fromCustomizationNormalizerProduct(
   const etsyContext = isRecord(product.etsyContext) ? product.etsyContext : undefined;
   const personalization = isRecord(etsyContext?.personalization) ? etsyContext.personalization : undefined;
   return project({
+    ...(isEtsy && product.etsyCatalogOnly === true ? { etsyCatalogOnly: true } : {}),
     ...(Array.isArray(personalization?.questions) ? { etsyPersonalizationQuestions: personalization.questions.filter(isRecord) } : {}),
     id: product.id,
     sourceKey: typeof product.sourceKey === "string"

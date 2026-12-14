@@ -327,6 +327,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
     store = CoordinatorStore(sessions)
     command_ledger = AgentCommandLedger(sessions)
     manager = ConnectionManager()
+    from .etsy_discovery import listing_rows, search_page
     discovery = Discovery(sessions, store)
     seo_cli = SeoCli(sessions, discovery.fleet)
     discovery_checks: set[asyncio.Task] = set()
@@ -340,6 +341,37 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         await asyncio.to_thread(discovery.verify, run_id, lease=lease)
         await notify_cli_activity(client_id, discovery.activity, run_id)
         await manager.send_to_client(client_id, {"type": "work_available"})
+
+    async def run_etsy_search(client_id, work):
+        # Network I/O is outside the websocket reader and DB locks. receive() fences stale leases.
+        reply = {"id": work["id"], "lease": work["lease"]}
+        try:
+            seed = work.get("expandAsin")
+            query = work.get("etsyKeyword") or work["keyword"]
+            if not isinstance(query, str) or not query.strip() or len(query) > 160:
+                raise ValueError("Invalid Etsy query")
+            page = await asyncio.to_thread(search_page, store.etsy_auth, query, 1 if seed else work["page"],
+                                           exclude=(seed,) if seed else ())
+            reply.update(page)
+            if seed:
+                reply.update(expandedAsin=seed, seedTitle=work["seedTitle"], etsyKeyword=query)
+        except EtsyRateLimitError as error:
+            reply["error"] = str(error)
+        except EtsyAuthError:
+            reply["error"] = "Không đọc được khóa API Etsy. Kiểm tra kết nối Etsy trên server."
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError):
+            reply["error"] = "Không tải được trang kết quả Etsy. Hãy thử tiếp tục từ trang đã lưu."
+        lease = await asyncio.to_thread(discovery.receive, client_id, reply)
+        if lease:
+            await check_discovery(work["id"], client_id, lease)
+        else:
+            await notify_cli_activity(client_id, discovery.activity, work["id"])
+            await manager.send_to_client(client_id, {"type": "work_available"})
+
+    def schedule_etsy_search(client_id, work):
+        task = asyncio.create_task(run_etsy_search(client_id, work))
+        discovery_checks.add(task)
+        task.add_done_callback(discovery_checks.discard)
 
     cache_maintenance_lock = asyncio.Lock()
     project_root = find_project_root()
@@ -594,6 +626,15 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         refresh_oauth = bool((payload or {}).get("refreshOauth", False))
         try:
             outcome = await asyncio.to_thread(store.etsy_auth.test_connection, refresh_oauth=refresh_oauth)
+            listing = (payload or {}).get("listingId")
+            if listing is not None:
+                if not isinstance(listing, str) or not re.fullmatch(r"[0-9]{6,20}", listing):
+                    raise HTTPException(422, "Listing ID không hợp lệ.")
+                details, _ = await asyncio.to_thread(
+                    store.etsy_auth.request_json, f"listings/{listing}", oauth=False)
+                outcome["listingVerified"] = (isinstance(details, dict)
+                                              and str(details.get("listing_id")) == listing
+                                              and details.get("state") == "active")
             return JSONResponse(outcome, headers={"Cache-Control": "no-store"})
         except EtsyRateLimitError as error:
             return JSONResponse(
@@ -2505,12 +2546,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     "cacheGeneration": required_cache_generation,
                 })
 
+            etsy_expansion = None
             discovery_lease = None
             discovery_runner = None
             seo_assignments = {}
 
             async def assign(slots: int) -> None:
-                nonlocal discovery_lease, discovery_runner
+                nonlocal discovery_lease, discovery_runner, etsy_expansion
                 if not is_cache_ready:
                     return
                 if security:
@@ -2552,6 +2594,27 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                         work, changed_run = (await asyncio.to_thread(discovery.claim_and_report, client_id, discovery_blocked)
                                              if can_discover and not discovery_lease else (None, None))
                         if work:
+                            if work.get("sourcePlatform") == "etsy" and not work["products"]:
+                                if work.get("expandAsin"):
+                                    try:
+                                        seeds = await asyncio.to_thread(listing_rows, store.etsy_auth, [work["expandAsin"]])
+                                    except (RuntimeError, ValueError, KeyError, TypeError, OSError):
+                                        await asyncio.to_thread(discovery.receive, client_id, {
+                                            "id": work["id"], "lease": work["lease"], "error": "Chưa đọc được listing mẫu Etsy."})
+                                        await notify_cli_activity(client_id, discovery.activity, work["id"])
+                                        return
+                                    if not seeds:
+                                        lease = await asyncio.to_thread(discovery.receive, client_id, {
+                                            **work, "expandedAsin": work["expandAsin"], "rows": []})
+                                        if lease:
+                                            await check_discovery(work["id"], client_id, lease)
+                                        return
+                                    work.update(etsySeed=seeds[0], seedTitle=seeds[0]["title"])
+                                    etsy_expansion = work
+                                elif work["keyword"]:
+                                    await notify_cli_activity(client_id, discovery.activity, work["id"])
+                                    schedule_etsy_search(client_id, work)
+                                    return
                             discovery_lease, discovery_runner = work['lease'], work["runner"]
                             await websocket.send_json(work)
                             if not allow_multi_cli:
@@ -2606,6 +2669,11 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 if message_type == "discovery_result":
                     if discovery_lease and message.get("lease") == discovery_lease:
                         discovery_lease = discovery_runner = None
+                        if etsy_expansion and not message.get("error"):
+                            schedule_etsy_search(client_id, {**etsy_expansion, "etsyKeyword": message.get("etsyKeyword")})
+                            etsy_expansion = None
+                            continue
+                        etsy_expansion = None
                         lease = await asyncio.to_thread(discovery.receive, client_id, message)
                         await notify_cli_activity(client_id, discovery.activity, message["id"])
                         if lease:

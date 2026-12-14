@@ -211,6 +211,15 @@ def _sample_etsy_listing_api(
 
 
 class EtsyInputNormalizationTests(unittest.TestCase):
+    def test_etsy_waits_for_manual_verification_until_the_buy_box_returns(self):
+        from engine.playwright_pool import _etsy_verification_required
+        self.assertTrue(_etsy_verification_required("<title>Etsy verify</title>", 403))
+        self.assertTrue(_etsy_verification_required('<iframe src="https://captcha-delivery.com/test"></iframe>'))
+        self.assertTrue(_etsy_verification_required("<script>datadome</script>"))
+        listing = '<script src="/datadome.js"></script><h1>Handbag</h1><select id="variation-1"></select>'
+        self.assertFalse(_etsy_verification_required(listing))
+        self.assertFalse(_etsy_verification_required("<h1>Handbag</h1>"))
+
     def test_etsy_browser_does_not_open_amazon_or_set_amazon_cookies(self):
         async def verify():
             with tempfile.TemporaryDirectory() as directory:
@@ -821,7 +830,8 @@ class EtsyCoordinatorAndMigrationTests(unittest.TestCase):
                 job_data = job_res.json()
                 job_id = job_data["id"]
 
-                # Preset isolation verified: vendor & pricing kept, Jeminise preset NOT applied!
+                # The Agent captures raw data. The Coordinator applies store pricing later.
+                self.assertEqual(job_data["settings"]["etsyPriceProfile"], "jeminise")
                 self.assertEqual(job_data["settings"]["channel"], "etsy")
                 self.assertEqual(job_data["settings"]["vendor"], "Jeminise Studio")
                 self.assertEqual(job_data["settings"]["priceAddition"], 7.0)
@@ -1086,6 +1096,37 @@ class EtsyCoordinatorAndMigrationTests(unittest.TestCase):
             upload_counts = agent.store.upload_counts()
             self.assertEqual(upload_counts["products"], 1)
             self.assertEqual(upload_counts["results"], 1)
+
+    def test_catalog_assignment_with_verified_listing_skips_browser_and_spools_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = AgentConfig.from_payload({
+                "serverUrl": "http://127.0.0.1:8766", "displayName": "Test Etsy Agent",
+                "dataDirectory": str(root / "agent-data"),
+            }, root / "agent.json")
+            url = "https://www.etsy.com/listing/1876543210"
+            listing = _sample_etsy_listing_api()
+            listing.update(title="Custom leather handbag", inventory=None)
+            baseline = {"listingId": "1876543210", "canonicalUrl": url,
+                        "apiProduct": parse_etsy_api_listing(listing, url),
+                        "needsBrowserVariants": True, "needsPriceVerification": True}
+            settings = {"storeId": "store-a", "sourcePlatform": "etsy", "etsyPriceProfile": "preaurem"}
+            assignment = {"taskId": "task-1", "jobId": "job-1", "leaseId": "lease-1",
+                          "source": url, "url": url, "sourcePlatform": "etsy", "sourceProductId": "1876543210",
+                          "listingId": "1876543210", "asin": "", "channel": "etsy", "settings": settings,
+                          "settingsFingerprint": settings_fingerprint(settings)}
+            agent = DistributedCrawlerAgent(project_root=root, config=config)
+            agent.store.save_assignment(assignment)
+
+            async def run_test():
+                with patch.object(agent, "_fetch_etsy_baseline", return_value=baseline), \
+                        patch.object(agent, "_extract_etsy_with_browser") as browser:
+                    await asyncio.to_thread(agent._run_etsy_batch, [assignment], threading.Event(), asyncio.get_running_loop())
+                    browser.assert_not_called()
+                    return await asyncio.wait_for(agent.completion_queue.get(), timeout=5)
+
+            self.assertEqual("completed", asyncio.run(run_test())["type"])
+            self.assertEqual(1, agent.store.upload_counts()["products"])
 
 
 if __name__ == "__main__":

@@ -142,8 +142,8 @@ function normalizePersisted(job: GptSeoJob): GptSeoJob {
 test("Preaureum worker keeps the wallet out of research, SEO drafts and crawler or Auto SEO search intents", async () => {
   const profile = resolveStoreProfile({ profileId: "preaureum-handbags", storeId: "preaureum_dev" });
   assert.ok(profile);
-  for (const source of ["amazon", "auto_seo"] as const) {
-    const original = { crawlerClassificationMode: "automatic", variants: [
+  for (const source of ["amazon", "auto_seo", "etsy"] as const) {
+    const original = { ...(source === "etsy" ? { etsyCatalogOnly: true, preset: "preaureum_handbag_v1" } : {}), crawlerClassificationMode: "automatic", variants: [
       { options: { Size: "Medium", "Matching wallet": "No" }, selectedOptions: [{ name: "Matching wallet", value: "No" }] },
       { options: { Size: "Medium", "Matching wallet": "Yes" }, selectedOptions: [{ name: "Matching wallet", value: "Yes" }] },
     ] };
@@ -169,6 +169,11 @@ test("Preaureum worker keeps the wallet out of research, SEO drafts and crawler 
     const lease = { jobId: job.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
     const context = await workflow.context("token", lease);
     assert.equal(context.input.niche, "Personalized Handbags");
+    if (source === "etsy") {
+      assert.match(context.walletGalleryInstructions ?? "", /matchingWallet/);
+      continue;
+    }
+    assert.equal(context.walletGalleryInstructions, undefined);
     assert.ok(context.walletPolicy?.allowedFaq);
     if (source === "amazon") {
       assert.deepEqual(context.classification?.searchIntentVariantOptions, [{ name: "Size", values: ["Medium"] }]);

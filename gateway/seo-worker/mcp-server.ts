@@ -27,7 +27,11 @@ const analysis = z.object({ physicalProductIdentity: analysisText, visualEntitie
     styleSummary: analysisText,
   }).strict(),
   shoppingContext: z.object({ targetAudience: analysisTexts, suitableOccasions: analysisTexts, useCases: analysisTexts, buyerIntentKeywords: analysisTexts }).strict(),
-  evidence: z.array(z.object({ imageId: analysisText, observation: analysisText }).strict()).min(1),
+  evidence: z.array(z.object({
+    imageId: analysisText, observation: analysisText,
+    matchingWallet: z.enum(["visible", "absent", "uncertain"]).optional()
+      .describe("Only when walletGalleryInstructions is present, assess this specific image for a separate matching long wallet."),
+  }).strict()).min(1),
 }).strict();
 const customizerAudit = z.object({
     version: z.literal(2), sourceHash: z.string().length(64),

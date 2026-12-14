@@ -25,7 +25,7 @@ const WORKSPACE_SECTIONS = [
   {
     id: "discovery",
     step: "2.",
-    label: "Tìm ASIN tự động",
+    label: "Tìm sản phẩm tự động",
     icon: "M21 21l-5-5m2-6a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z",
   },
   {
@@ -117,7 +117,7 @@ export function CrawlerWorkspace({
       </header>
       {/* Keep panels mounted: navigation must not discard configuration or audit drafts. */}
       <section id="crawler-panel-crawl" aria-label="Cào sản phẩm" hidden={section !== "crawl"} className="space-y-3">{crawl}</section>
-      {section === "discovery" && <section id="crawler-panel-discovery" aria-label="Tìm ASIN tự động">{discovery}</section>}
+      {section === "discovery" && <section id="crawler-panel-discovery" aria-label="Tìm sản phẩm tự động">{discovery}</section>}
       <section id="crawler-panel-results" aria-label="Phiên và kết quả" hidden={section !== "results"} className="space-y-4">{results}</section>
       <section id="crawler-panel-agents" aria-label="Quản lý Agent" hidden={section !== "agents"} className="space-y-4">{agents}</section>
       <section id="crawler-panel-diagnostics" aria-label="Chẩn đoán và bảo trì" hidden={section !== "diagnostics"} className="space-y-4">{diagnostics}</section>

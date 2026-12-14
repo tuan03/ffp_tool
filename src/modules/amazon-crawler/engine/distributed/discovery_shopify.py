@@ -39,13 +39,13 @@ def collection_entries(store):
     ]
 
 
-def _parse_metafield_pages(page_iter):
+def _parse_metafield_pages(page_iter, key="amazon_asin"):
     index = {}
     domain = None
     for page in page_iter:
         host = page["shopDomain"]
         if (not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.myshopify\.com", host)
-                or domain not in (None, host) or page["key"] != "amazon_asin" or page["namespace"] != "custom"):
+                or domain not in (None, host) or page["key"] != key or page["namespace"] != "custom"):
             raise ValueError("Dữ liệu metafield Shopify chưa xác minh.")
         domain = host
         for product in page["products"]:
@@ -59,32 +59,33 @@ def _parse_metafield_pages(page_iter):
     return index
 
 
-def exact_index(store, fresh=False):
+def exact_index(store, fresh=False, key="amazon_asin"):
+    cache_key = (store, key)
     with _lock:
-        saved = _cache.get(store)
+        saved = _cache.get(cache_key)
         if not fresh and saved and saved[0] > time.monotonic():
             return saved[1]
     index = _parse_metafield_pages(pages(store, "products.metafieldPage", {
-        "namespace": "custom", "key": "amazon_asin", "first": 200
-    }, "after"))
+        "namespace": "custom", "key": key, "first": 200
+    }, "after"), key)
     with _lock:
         if len(_cache) >= 8:
             _cache.pop(min(_cache, key=lambda key: _cache[key][0]))
-        _cache[store] = (time.monotonic() + 180, index)
+        _cache[cache_key] = (time.monotonic() + 180, index)
     return index
 
 
-def collection_asin_index(store, collection_id, fresh=False):
+def collection_asin_index(store, collection_id, fresh=False, key="amazon_asin"):
     if not re.fullmatch(r"gid://shopify/Collection/\d+", collection_id or ""):
         raise ValueError("Collection Shopify không hợp lệ.")
-    cache_key = (store, collection_id)
+    cache_key = (store, collection_id, key)
     with _lock:
         saved = _collection_cache.get(cache_key)
         if not fresh and saved and saved[0] > time.monotonic():
             return saved[1]
     index = _parse_metafield_pages(pages(store, "products.metafieldPage", {
-        "namespace": "custom", "key": "amazon_asin", "first": 100, "collectionId": collection_id
-    }, "after"))
+        "namespace": "custom", "key": key, "first": 100, "collectionId": collection_id
+    }, "after"), key)
     with _lock:
         if len(_collection_cache) >= 16:
             _collection_cache.pop(min(_collection_cache, key=lambda key: _collection_cache[key][0]))
@@ -103,15 +104,18 @@ def shopify_seed_candidates(
     fresh=False,
     shuffle=False,
     rng=None,
+    source="amazon",
 ):
     cols = collection_entries(store)
     clean_collection = (collection_id or "").strip()
-    index = collection_asin_index(store, clean_collection, fresh=fresh) if clean_collection else exact_index(store, fresh=fresh)
+    kwargs = {"key": "etsy_listing_id"} if source == "etsy" else {}
+    index = (collection_asin_index(store, clean_collection, fresh=fresh, **kwargs)
+             if clean_collection else exact_index(store, fresh=fresh, **kwargs))
     status_filter = (status or "ALL").strip().upper()
     terms = [term for term in (title_query or "").strip().lower().split() if term]
     matched = []
     for asin, info in index.items():
-        if not re.fullmatch(r"[A-Z0-9]{10}", asin):
+        if not re.fullmatch(r"[0-9]{6,20}" if source == "etsy" else r"[A-Z0-9]{10}", asin):
             continue
         if status_filter in ("ACTIVE", "DRAFT", "ARCHIVED") and info.get("status") != status_filter:
             continue

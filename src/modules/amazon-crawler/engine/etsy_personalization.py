@@ -225,7 +225,7 @@ def convert_etsy_personalization_to_customizer(
                     f"Trường cá nhân hóa bắt buộc '{label}' có phụ phí +${addon_amount:.2f} chưa ánh xạ tự động sang biến thể giá; cần kiểm tra trước khi sync."
                 )
             else:
-                warnings.append(f"{price_note} Phụ phí tùy chọn không tự cộng vào giá biến thể.")
+                blockers.append(f"{price_note} Cần đối chiếu phụ phí tùy chọn trước khi sync.")
 
         if q_type == "text_input":
             raw_max = raw_question.get("maxCharacters")

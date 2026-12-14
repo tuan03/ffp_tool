@@ -76,7 +76,7 @@ export function EtsyListingPanel({ storeId, client, isBusy, onUseListing }: {
       <button type="button" className={buttonClass} disabled={isBusy} onClick={() => { markVisited(listingId); onUseListing(listingId); }}>Cào</button>
       <a className={buttonClass} href={`https://www.etsy.com/listing/${listingId}`} target="_blank" rel="noopener noreferrer" onClick={() => markVisited(listingId)}>View ↗</a>
     </li>)}</ul>
-    <EtsyConnectionPanel client={client} />
+    <EtsyConnectionPanel client={client} source={workspace.text} />
   </aside>;
 }
 
@@ -85,7 +85,7 @@ function describeEtsyPreflight(result: EtsyPreflightResult): string {
   return `${result.allowedListingIds.length} có thể cào · ${count(["existing"])} đã có Shopify · ${count(["processing", "crawled_pending_sync"])} đang xử lý · ${count(["reconciliation_required"])} cần kiểm tra`;
 }
 
-function EtsyConnectionPanel({ client }: { readonly client: EtsyCrawlerClient }): React.JSX.Element {
+function EtsyConnectionPanel({ client, source }: { readonly client: EtsyCrawlerClient; readonly source: string }): React.JSX.Element {
   const [status, setStatus] = useState<EtsyConnectionStatus | null>(null);
   const [message, setMessage] = useState("");
   const [isBusy, setIsBusy] = useState(false);
@@ -103,17 +103,21 @@ function EtsyConnectionPanel({ client }: { readonly client: EtsyCrawlerClient })
         setCredentials({ keystring: "", sharedSecret: "", accessToken: "", refreshToken: "", refreshEnabled: saved.refreshEnabled });
         setMessage("Đã lưu kết nối Etsy.");
       } else {
-        const ok = await client.test();
+        const first = source.trim().split(/\s+/)[0];
+        const listing = first ? normalizeEtsyListingId(first) : undefined;
+        const ok = await client.test(listing);
         setStatus(await client.status());
-        setMessage(ok ? "Kết nối Etsy thành công." : "Etsy chưa xác nhận kết nối. Kiểm tra token và quyền ứng dụng.");
+        setMessage(ok
+          ? listing ? "Đã đọc listing " + listing + ". Agent sẽ kiểm tra các lựa chọn trên trang Etsy khi cào." : "API Etsy công khai hoạt động."
+          : "Chưa xác minh được listing đang mở bán. Kiểm tra lại đường dẫn Etsy.");
       }
     } catch (caught) { setMessage(caught instanceof Error ? caught.message : "Không cập nhật được kết nối Etsy."); }
     finally { setIsBusy(false); }
   }
   return <details className="border-t border-slate-200 pt-3 dark:border-slate-700">
-    <summary className="cursor-pointer text-sm font-medium">Kết nối Etsy · {status?.configured ? "Đã cấu hình" : "Chưa cấu hình"}</summary>
+    <summary className="cursor-pointer text-sm font-medium">Kết nối Etsy · {status?.configured ? "Đã cấu hình API công khai" : "Chưa cấu hình"}</summary>
     <div className="mt-3 space-y-2">
-      <p className="text-xs text-slate-500">Chỉ cấu hình tại server quản lý token. Để trống để giữ giá trị cũ. Không dùng cùng token để refresh ở tool cũ hoặc môi trường khác.</p>
+      <p className="text-xs text-slate-500">Cào từ shop khác chỉ cần API Key và Shared Secret. Agent đọc biến thể trên trang bán hàng. Để trống để giữ giá trị cũ.</p>
       {([ ["keystring", "API Key"], ["sharedSecret", "Shared Secret"], ["accessToken", "Access Token"], ["refreshToken", "Refresh Token"] ] as const).map(([field, label]) =>
         <label key={field} className="grid gap-1 text-xs">{label}<input type="password" autoComplete="off" className={fieldClass} value={credentials[field]} onChange={event => setCredentials(current => ({ ...current, [field]: event.target.value }))} /></label>)}
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={credentials.refreshEnabled} onChange={event => setCredentials(current => ({ ...current, refreshEnabled: event.target.checked }))} />Cho phép server này tự làm mới token</label>

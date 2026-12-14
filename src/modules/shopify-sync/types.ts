@@ -109,6 +109,7 @@ export interface ShopifyProductCustomizerInput {
 }
 
 export interface ShopifySyncProductInput {
+  readonly etsyCatalogOnly?: boolean;
   readonly etsyPersonalizationQuestions?: readonly Record<string, unknown>[];
   readonly etsyVariantProjection?: {
     readonly version: 1;

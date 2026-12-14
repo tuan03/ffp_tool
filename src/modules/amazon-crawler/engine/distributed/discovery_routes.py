@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from .asin_discovery import Candidate, locked
+from .asin_discovery import Candidate, Run, locked
 from .discovery_models import DiscoveryProfile
 
 
@@ -27,6 +27,8 @@ class DiscoveryRequest(BaseModel):
     maxSearchPages: int | None = Field(default=None, ge=1, le=10)
     maxCarouselPages: int | None = Field(default=None, ge=1, le=12)
     seedSource: Literal["shopify", "manual"] | None = None
+    sourcePlatform: Literal["amazon", "etsy"] = "amazon"
+    seedListingIds: list[str] = Field(default_factory=list, max_length=50)
     seedAsins: list[str] = Field(default_factory=list, max_length=50)
     seedFilter: str = Field(default="", max_length=200)
     seedCollection: str = Field(default="", max_length=128)
@@ -63,6 +65,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
         status: Literal["ACTIVE", "ALL"] = "ALL",
         limit: int = 20,
         includeExpanded: bool = False,
+        sourcePlatform: Literal["amazon", "etsy"] = "amazon",
     ):
         try:
             return discovery.shopify_seeds(
@@ -72,13 +75,14 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                 status=status,
                 limit=max(1, min(50, limit)),
                 include_expanded=includeExpanded,
+                source=sourcePlatform,
             )
         except (ValueError, KeyError, TypeError) as error:
             raise HTTPException(502, "Chưa tải được danh sách ASIN mẫu từ Shopify. Hãy thử lại.") from error
 
     @router.get("/api/v1/asin-discovery/{store}")
-    def read(store: str, runId: str = ""):
-        return discovery.snapshot(store, runId)
+    def read(store: str, runId: str = "", sourcePlatform: Literal["amazon", "etsy"] = "amazon"):
+        return discovery.snapshot(store, runId, sourcePlatform)
 
     @router.post("/api/v1/asin-discovery/{store}")
     def start(store: str, body: DiscoveryRequest, background: BackgroundTasks):
@@ -98,6 +102,8 @@ def install_discovery(app, discovery, send_to_client, require_actor):
         if body.action == "approve_review":
             approve_asins = list(dict.fromkeys(body.asins))
             with discovery.sessions() as session:
+                existing_run = session.get(Run, run_id)
+                source = existing_run.state.get("sourcePlatform", "amazon") if existing_run else "amazon"
                 unknown_asins = list(session.scalars(select(Candidate.asin).where(
                     Candidate.run_id == run_id,
                     Candidate.store == store,
@@ -108,7 +114,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                 ))) if approve_asins else []
             if unknown_asins:
                 try:
-                    verified_matches, verified_activity = discovery.resolve_unknown_statuses(store, unknown_asins)
+                    verified_matches, verified_activity = discovery.resolve_unknown_statuses(store, unknown_asins, source)
                 except Exception as error:
                     raise HTTPException(502, "Chưa đối chiếu được Shopify cho ASIN này. Thử lại sau.") from error
         with discovery.fleet.lock, discovery.sessions.begin() as session:
@@ -143,6 +149,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                             agent=pinned,
                             runner=preferred_runner,
                             require_similar=require_similar,
+                            require_etsy=run.state.get("sourcePlatform") == "etsy",
                         )
                         run.state = {**run.state, **execution}
                 run.state = {**run.state, "reason": ""}
@@ -167,7 +174,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                                 if details.get("status") == "unknown" and row.asin in verified_activity:
                                     match = verified_matches.get(row.asin)
                                     details.update({
-                                        "status": "existing" if match else "missing",
+                                        "status": "existing" if match or (source == "etsy" and verified_activity[row.asin] != "available") else "missing",
                                         "shopify": match,
                                         "activity": verified_activity[row.asin],
                                     })

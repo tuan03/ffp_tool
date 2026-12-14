@@ -218,6 +218,8 @@ class DashboardState:
             cli = _clean(frame.get("runner")).upper()
             model = _clean(frame.get("model"))
             if kind == "discovery":
+                is_etsy = frame.get("sourcePlatform") == "etsy"
+                task.channel = "etsy_discovery" if is_etsy else kind
                 keyword = _clean(frame.get("keyword") or frame.get("seed"))
                 page = _count(frame.get("displayPage")) or _count(frame.get("page"))
                 if keyword:
@@ -226,7 +228,7 @@ class DashboardState:
                               else "searching" if frame.get("keyword") else "keywords")
                 matched = _count(frame.get("matched")) or 0
                 target = _count(frame.get("target"))
-                task.progress_text = (f"{matched}/{target}" if target else str(matched)) + " ASIN phù hợp"
+                task.progress_text = (f"{matched}/{target}" if target else str(matched)) + (" listing phù hợp" if is_etsy else " ASIN phù hợp")
             else:
                 current = _clean(frame.get("productLabel") or frame.get("jobId") or frame.get("current"))
                 task.label = current or task.label

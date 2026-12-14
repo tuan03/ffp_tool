@@ -85,3 +85,24 @@ test("Etsy sync reads store limits before any mutation and does not remove Custo
   assert.match(result.error ?? "", /288.*100/);
   assert.equal(writes, 0);
 });
+
+test("Etsy keeps verified free dropdowns in Customize when a store catalog uses all three axes", () => {
+  const source = fixture();
+  const projected = prepareShopifySyncProduct({ ...source, variants: [{
+    inventoryTracked: false, price: "48.90", sku: "ETSY-1234567890-BLUE",
+    optionValues: ["Color", "Size", "Wallet"].map((optionName, index) => ({optionName, name: ["Blue", "Medium", "No"][index]})),
+  }], customization: {hasCustomization: true, optionGroups: [{
+    id: "style", type: "OptionChooserComponent", label: "Letter style", required: true,
+    options: [{ id: "serif", label: "Serif", price: {amount: 0} }],
+  }]}});
+  assert.equal(projected.variants?.length, 1);
+  assert.equal(projected.customization?.optionGroups?.length, 1);
+});
+
+test("Etsy store catalogs keep independent personalization choices in the form on repeated preparation", () => {
+  const source = { ...fixture(), etsyCatalogOnly: true };
+  const product = prepareShopifySyncProduct(prepareShopifySyncProduct(source));
+  assert.deepEqual(product.variants, source.variants);
+  assert.deepEqual(product.customization, source.customization);
+  assert.equal(product.etsyVariantProjection, undefined);
+});

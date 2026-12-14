@@ -15,6 +15,7 @@ import { resolvePipelineStoreProfile } from "./pipeline-store-profile";
 import { resolvePipelineVendor } from "./pipeline-vendor";
 import { SeoGatewayRequestError, isRetryableSeoGatewayError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff";
 import { findExistingAmazonProducts, verifyAmazonAsinSearchable } from "./pipeline-amazon-duplicates";
+import { applyEtsyGalleryCatalog, etsyCrawlEvidenceBlockers } from "./pipeline-etsy-evidence";
 import { findExistingEtsyProducts, verifyEtsyListingSearchable } from "./pipeline-etsy-duplicates";
 import type { GptSeoJob } from "../src/modules/custom-gpt-seo";
 import type { SeoContentDetailedOutput } from "../src/modules/seo-content";
@@ -472,43 +473,6 @@ function stripProcessingTokens(product: CrawlProduct): CrawlProduct {
   };
 }
 
-function etsyCrawlEvidenceBlockers(product: CrawlProduct): string[] {
-  const blockers: string[] = [];
-  const matrix = product.variantMatrix && typeof product.variantMatrix === "object"
-    ? product.variantMatrix as Record<string, unknown>
-    : {};
-  if (matrix.complete !== true) {
-    blockers.push("Tổ hợp biến thể Etsy chưa xác minh đầy đủ; không tự sync dữ liệu phỏng đoán.");
-  }
-  const sourceVariants = Array.isArray(product.sourceVariants) ? product.sourceVariants : [];
-  const finalVariants = Array.isArray(product.variants) ? product.variants : [];
-  if (sourceVariants.length === 0 || finalVariants.length === 0) {
-    blockers.push("Listing Etsy không có biến thể còn hàng hợp lệ để sync.");
-  }
-  const hasMissingPrice = [...sourceVariants, ...finalVariants].some((variant) => {
-    if (!variant || typeof variant !== "object") return true;
-    return (variant as Record<string, unknown>).price == null;
-  });
-  if (hasMissingPrice) {
-    blockers.push("Thiếu giá bán USD/US đã xác minh cho ít nhất một biến thể Etsy.");
-  }
-  const etsyMeta = product.etsyMetadata && typeof product.etsyMetadata === "object"
-    ? product.etsyMetadata as Record<string, unknown>
-    : null;
-  if (etsyMeta && etsyMeta.priceVerified === false) {
-    blockers.push("Giá bán USD/US trên Etsy chưa xác minh được qua API/trình duyệt.");
-  }
-  if (Array.isArray(product.syncBlockers)) {
-    for (const rawBlocker of product.syncBlockers) {
-      if (typeof rawBlocker !== "string" || !rawBlocker.trim()) continue;
-      // Personalization blockers still receive SEO + classification before parking in Cần xử lý.
-      if (/personaliz|customiz|cá nhân hóa/i.test(rawBlocker)) continue;
-      blockers.push(rawBlocker.trim());
-    }
-  }
-  return [...new Set(blockers)];
-}
-
 function productBlockers(product: CrawlProduct): string[] {
   const blockers: string[] = [];
   const sourceVariants = Array.isArray(product.sourceVariants) ? product.sourceVariants : [];
@@ -611,6 +575,7 @@ async function processClaim(
   let externalSeoExecution: SeoContentDetailedOutput | undefined;
   let externalClassification: unknown;
   let externalSizeOptions: unknown;
+  let galleryJob: GptSeoJob | undefined;
   let externalCustomizerAudit: unknown;
   let baseNormalizedProduct = claim.product;
   let assetsNormalized = Number(claim.review?.assetsNormalized ?? claim.assetsNormalized ?? 0);
@@ -653,6 +618,7 @@ async function processClaim(
           });
           return;
         }
+        galleryJob = externalJob;
         externalSeoExecution = externalJob.result as SeoContentDetailedOutput;
         externalClassification = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.classification;
         externalSizeOptions = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.sizeOptions;
@@ -723,7 +689,7 @@ async function processClaim(
       }
     }
     if (!claim.externalSeo) {
-      const evidenceBlockers = isEtsyClaim ? etsyCrawlEvidenceBlockers(claim.product)
+      const evidenceBlockers = isEtsyClaim ? etsyCrawlEvidenceBlockers(claim.product, claim.settings.etsyPriceProfile)
         : !claim.product.variants?.length && Array.isArray(claim.product.syncBlockers)
           ? claim.product.syncBlockers.filter((reason): reason is string => typeof reason === "string" && !!reason.trim()) : [];
       if (evidenceBlockers.length > 0) {
@@ -789,7 +755,7 @@ async function processClaim(
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
-              ...(!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")
+              ...((!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
                 ? {
                     crawlerConfiguredProductType:
                       String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_bedding_")
@@ -799,8 +765,8 @@ async function processClaim(
                         : claim.settings.productType === "Bedding" || claim.settings.productType === "Blanket"
                         ? claim.settings.productType : baseNormalizedProduct.productType,
                   }
-                : !isEtsyClaim && (
-                    targetStore.toLowerCase().startsWith("preaureum")
+                : (
+                    (!isEtsyClaim && targetStore.toLowerCase().startsWith("preaureum"))
                     || claim.settings.profileSlug === "preaurem"
                     || claim.settings.profileSlug === "preaureum"
                     || String(baseNormalizedProduct.preset ?? "").startsWith("preaureum_handbag_")
@@ -808,7 +774,7 @@ async function processClaim(
                 ? {
                     crawlerConfiguredProductType: "Leather Handbag",
                   }
-                : !isEtsyClaim && String(baseNormalizedProduct.preset ?? "").startsWith("chillgen_")
+                : String(baseNormalizedProduct.preset ?? "").startsWith("chillgen_")
                 ? {
                     crawlerConfiguredProductType:
                       baseNormalizedProduct.preset === "chillgen_doormat_v1"
@@ -820,7 +786,7 @@ async function processClaim(
                   }
                 : {}),
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
-              ...((claim.settings.profileSlug ?? "default") === "default" ? { crawlerSizeOptionsVersion: 1 } : {}),
+              ...(baseNormalizedProduct.etsyCatalogOnly !== true && (claim.settings.profileSlug ?? "default") === "default" ? { crawlerSizeOptionsVersion: 1 } : {}),
               crawlerClassificationMode: claim.settings.classificationMode ?? (isEtsyClaim ? "automatic" : "manual"),
             },
         });
@@ -839,6 +805,7 @@ async function processClaim(
           });
           return;
         }
+        galleryJob = externalJob;
         externalSeoExecution = externalJob.result as SeoContentDetailedOutput;
         externalClassification = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.classification;
         externalSizeOptions = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.sizeOptions;
@@ -1034,10 +1001,13 @@ async function processClaim(
       const seoExecution = externalSeoExecution;
       let seoProduct: CrawlProduct;
       try {
-        const sizeNormalizedProduct = applySizeOptionNormalization(
-          baseNormalizedProduct,
-          (claim.settings.profileSlug ?? "default") === "default" ? externalSizeOptions : undefined,
-        );
+        const sizeNormalizedProduct = isEtsyClaim && baseNormalizedProduct.etsyCatalogOnly === true
+          ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
+              galleryJob?.input.images.map(image => image.id) ?? [])
+          : applySizeOptionNormalization(
+              baseNormalizedProduct,
+              (claim.settings.profileSlug ?? "default") === "default" ? externalSizeOptions : undefined,
+            );
         const auditedProduct = isEtsyClaim
           ? sizeNormalizedProduct
           : applyCustomizerAudit(sizeNormalizedProduct, externalCustomizerAudit);

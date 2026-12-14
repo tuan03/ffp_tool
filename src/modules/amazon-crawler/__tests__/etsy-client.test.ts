@@ -42,3 +42,16 @@ test("Etsy preflight preserves queue-cleared and existing results", async () => 
   assert.deepEqual(result.allowedListingIds, ["1876543210"]);
   assert.equal(result.matches.length, 1);
 });
+
+test("Etsy verifies a public listing without a seller grant", async () => {
+  const client = createEtsyCrawlerClient({engineUrl: "", fetchImplementation: async () =>
+    Response.json({ok: true, oauthVerified: false, listingVerified: true})});
+  assert.equal(await client.test("1234567890"), true);
+  assert.equal(await client.test(), true);
+});
+
+test("A successful ping alone does not prove a listing was read", async () => {
+  const client = createEtsyCrawlerClient({engineUrl: "", fetchImplementation: async () =>
+    Response.json({ok: true, oauthVerified: false, inventoryVerified: false})});
+  assert.equal(await client.test("1234567890"), false);
+});

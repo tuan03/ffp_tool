@@ -21,6 +21,7 @@ from bs4 import BeautifulSoup
 
 from .amazon_buying_options import OfferUnconfirmed, SellerOffer, read_buying_options
 from .amazon_customization_entry import ACTION_LABEL, BUY_BOX_IDS, RenderedCustomizationEntry, has_standard_purchase, offer_customization_entry, open_customization_form
+from .etsy_browser import ETSY_VARIANT_SCRIPT, single_etsy_axis
 from .amazon_locale import USER_AGENT, force_us_profile_url, html_is_location_blocked, playwright_us_cookies
 from .proxy_profiles import ProxyAssignment
 from .retry_policy import AmazonAccessCooldown, AmazonAccessGate, FetchFailure, captcha_skip_failure, has_checkpoint_form, html_is_captcha, is_amazon_checkpoint, parser_failure, response_failure, retry_delay
@@ -130,6 +131,42 @@ def _stop_at_checkpoint(read):
                 operation.cancel()
             await asyncio.gather(operation, return_exceptions=True)
     return guarded
+
+
+def _etsy_is_navigating(error: Exception) -> bool:
+    message = str(error).lower()
+    return any(hint in message for hint in ("page is navigating", "execution context was destroyed",
+                                             "cannot find context with specified id"))
+
+
+async def _read_etsy_snapshot(page: Any, cancel_event: threading.Event | None) -> str:
+    for attempt in range(4):
+        if cancel_event and cancel_event.is_set():
+            raise InterruptedError("Đã hủy tác vụ Etsy.")
+        try:
+            return await page.content()
+        except Exception as error:
+            if not _etsy_is_navigating(error):
+                raise
+            if attempt == 3:
+                raise RuntimeError("Etsy vẫn đang chuyển trang sau 3 lần đọc lại.") from error
+            await page.wait_for_timeout(300 * (attempt + 1))
+    raise RuntimeError("Không đọc được trang Etsy.")
+
+
+def _etsy_verification_required(source: str, status: int | None = None) -> bool:
+    lower = source.lower()
+    if status == 403 and "verify" in lower:
+        return True
+    if "captcha-delivery.com" not in lower and "datadome" not in lower:
+        return False
+    # A regular listing can still reference the provider's script after manual verification.
+    page = BeautifulSoup(source, "html.parser")
+    if page.select_one('iframe[src*="captcha-delivery.com"]'):
+        return True
+    return not (page.select_one("h1") and page.select_one(
+        '[data-buy-box-region], select[id*="variation"], select[name*="variation"], [data-buy-box-listing-id]'
+    ))
 
 
 class PlaywrightPool:
@@ -1545,6 +1582,8 @@ class PlaywrightPool:
         url: str,
         *,
         wait_ms: int = 650,
+        fixed_catalog: bool = False,
+        expect_variants: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         target_url = url if "currency=" in url else (f"{url}&currency=USD" if "?" in url else f"{url}?currency=USD")
@@ -1575,14 +1614,8 @@ class PlaywrightPool:
                     timeout=int(max(30, self.navigation_timeout) * 1000),
                 )
                 await page.wait_for_timeout(max(500, min(wait_ms * 2, 8_000)))
-                source = await page.content()
-                lower = source.lower()
-                is_challenge = (
-                    "captcha-delivery.com" in lower
-                    or "datadome" in lower
-                    or (response is not None and response.status == 403 and "etsy" in lower and "verify" in lower)
-                )
-                if is_challenge:
+                source = await _read_etsy_snapshot(page, cancel_event)
+                if _etsy_verification_required(source, response.status if response is not None else None):
                     mark_captcha()
                     if self.headless:
                         raise CaptchaTimeout(
@@ -1593,7 +1626,7 @@ class PlaywrightPool:
                     if self.on_captcha:
                         self.on_captcha(url)
                     deadline = time.monotonic() + self.captcha_timeout
-                    while "captcha-delivery.com" in lower or "datadome" in lower:
+                    while True:
                         if cancel_event and cancel_event.is_set():
                             raise InterruptedError("Đã hủy tác vụ Etsy khi đang chờ xử lý CAPTCHA.")
                         if time.monotonic() >= deadline:
@@ -1601,118 +1634,47 @@ class PlaywrightPool:
                                 f"Chưa hoàn tất xác minh thủ công trên trang Etsy sau {self.captcha_timeout}s."
                             )
                         await page.wait_for_timeout(1500)
-                        source = await page.content()
-                        lower = source.lower()
+                        source = await _read_etsy_snapshot(page, cancel_event)
+                        if not _etsy_verification_required(source) and await page.locator("h1").count():
+                            break
                     await page.wait_for_timeout(max(500, min(wait_ms * 2, 6_000)))
 
-                records = await page.evaluate(
-                    r"""async ({ waitMs }) => {
-                        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-                        const selectQuery = [
-                            'select[id*="variation"]',
-                            'select[name*="variation"]',
-                            '[data-selector*="variation"] select',
-                            'select[data-variation-number]'
-                        ].join(',');
-                        const selects = () => Array.from(document.querySelectorAll(selectQuery));
-                        const clean = value => String(value || '').replace(/\s+/g, ' ').trim();
-                        const labelFor = (node, index) => {
-                            const id = node.id;
-                            const explicit = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
-                            return clean(
-                                explicit?.textContent
-                                || node.getAttribute('aria-label')
-                                || node.closest('label')?.textContent?.split('\n')[0]
-                                || `Option ${index + 1}`
-                            );
-                        };
-                        const optionList = node => Array.from(node.options || []).filter(option => {
-                            const text = clean(option.textContent);
-                            return !option.disabled && option.value && !/^select\b|^choose\b|^please\b/i.test(text);
-                        });
-                        const priceDetails = () => {
-                            const region = document.querySelector('[data-buy-box-region="price"]') || document;
-                            const isOriginal = node => !!node?.closest?.('[class*="strikethrough"], [class*="original"], s, del, .wt-text-strikethrough');
-                            const values = Array.from(region.querySelectorAll('[class*="currency-value"], [data-selector="price-only"]'))
-                                .map(node => ({ node, text: clean(node.textContent) }))
-                                .filter(item => /\d/.test(item.text));
-                            const symbolNode = region.querySelector('[class*="currency-symbol"]');
-                            const symbol = clean(symbolNode?.textContent || '$');
-                            const withCurrency = raw => {
-                                if (!raw) return '';
-                                if (/^(?:US\$|\$|USD)/i.test(raw)) return raw;
-                                if (symbol === '$' || symbol.toUpperCase() === 'US$' || symbol.toUpperCase() === 'USD') {
-                                    return `$${raw}`;
-                                }
-                                return `${symbol}${raw}`;
-                            };
-                            const current = withCurrency(values.find(item => !isOriginal(item.node))?.text || '');
-                            const original = withCurrency(values.find(item => isOriginal(item.node))?.text || '');
-                            const regionText = clean(region.textContent);
-                            const discount = regionText.match(/(\d+(?:\.\d+)?)\s*%\s*off/i)?.[1] || '';
-                            if (current) return { priceText: current, originalPriceText: original, discountPercentage: discount };
-                            const candidates = regionText.match(/(?:US\$|\$|USD\s*)\s*\d[\d,]*(?:\.\d{1,2})?/gi) || [];
-                            return { priceText: candidates[0] || '', originalPriceText: candidates[1] || '', discountPercentage: discount };
-                        };
-                        const image = () => {
-                            const selectors = [
-                                '[data-carousel-pane="image-main"] img',
-                                '[data-carousel-pane] img',
-                                'img[data-src-zoom-image]',
-                                '[data-listing-page-image] img'
-                            ];
-                            for (const selector of selectors) {
-                                const node = document.querySelector(selector);
-                                const value = node?.getAttribute('data-src-zoom-image') || node?.currentSrc || node?.src;
-                                if (value && !value.startsWith('data:')) return value;
-                            }
-                            return '';
-                        };
-                        const records = [];
-                        const seen = new Set();
-                        const walk = async (depth, selected) => {
-                            if (records.length >= 2500) return;
-                            const current = selects();
-                            if (!current.length) {
-                                records.push({ optionValues: {}, ...priceDetails(), imageUrl: image() });
-                                return;
-                            }
-                            if (depth >= current.length) {
-                                const key = JSON.stringify(selected);
-                                if (!seen.has(key)) {
-                                    seen.add(key);
-                                    records.push({ optionValues: { ...selected }, ...priceDetails(), imageUrl: image() });
-                                }
-                                return;
-                            }
-                            const node = current[depth];
-                            const label = labelFor(node, depth);
-                            const options = optionList(node);
-                            if (!options.length) {
-                                await walk(depth + 1, selected);
-                                return;
-                            }
-                            for (const option of options) {
-                                const latest = selects()[depth];
-                                if (!latest) continue;
-                                latest.value = option.value;
-                                latest.dispatchEvent(new Event('input', { bubbles: true }));
-                                latest.dispatchEvent(new Event('change', { bubbles: true }));
-                                await sleep(waitMs);
-                                await walk(depth + 1, { ...selected, [label]: clean(option.textContent) });
-                            }
-                        };
-                        await walk(0, {});
-                        return { records: records.slice(0, 2500), variationCount: selects().length,
-                            inventoryComplete: records.length < 2500 };
-                    }""",
-                    {"waitMs": max(300, min(wait_ms, 2_500))},
-                )
+                # Re-evaluate only the public listing. Never reload a verification screen.
+                for attempt in range(4):
+                    if cancel_event and cancel_event.is_set():
+                        raise InterruptedError("Đã hủy tác vụ Etsy.")
+                    try:
+                        source = await _read_etsy_snapshot(page, cancel_event)
+                        if _etsy_verification_required(source):
+                            raise CaptchaTimeout("Trang Etsy vẫn yêu cầu xác minh thủ công.")
+                        actual = urlsplit(page.url)
+                        expected = urlsplit(target_url).path.split("/listing/")[-1].split("/")[0]
+                        if (actual.hostname not in ("www.etsy.com", "etsy.com")
+                                or actual.path.split("/listing/")[-1].split("/")[0] != expected):
+                            raise RuntimeError("Etsy chưa trở về đúng trang sản phẩm.")
+                        if fixed_catalog and expect_variants:
+                            fast = single_etsy_axis(source)
+                            if fast and await page.locator(
+                                'select[id*="variation"],select[name*="variation"],'
+                                '[data-selector*="variation"] select,select[data-variation-number]'
+                            ).first.is_visible():
+                                return {**fast, "url": page.url, "videoResources": video_resources}
+                        records = await page.evaluate(ETSY_VARIANT_SCRIPT, {"waitMs": max(300, min(wait_ms, 2_500))})
+                        if not expect_variants or (records and records.get("variationCount") and records.get("records")):
+                            break
+                        if attempt == 3:
+                            raise RuntimeError("Chưa thấy đầy đủ lựa chọn biến thể trên trang Etsy.")
+                    except Exception as error:
+                        if not _etsy_is_navigating(error):
+                            raise
+                        if attempt == 3:
+                            raise RuntimeError("Etsy vẫn đang chuyển trang khi đọc biến thể.") from error
+                    await page.wait_for_timeout(400 * (attempt + 1))
                 assignment = self.proxy_assignments[index]
                 return {
                     "url": page.url or url,
                     "status": response.status if response else "playwright",
-                    "html": await page.content(),
+                    "html": source,
                     "etsyVariants": (records or {}).get("records") or [],
                     "etsyVariationCount": (records or {}).get("variationCount") or 0,
                     "etsyInventoryComplete": bool((records or {}).get("inventoryComplete")),
@@ -1758,11 +1720,14 @@ class PlaywrightPool:
         url: str,
         *,
         wait_ms: int = 650,
+        fixed_catalog: bool = False,
+        expect_variants: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         if self._is_closed:
             raise RuntimeError("Playwright pool is closed.")
-        return self._submit(self._extract_etsy_listing_async(url, wait_ms=wait_ms, cancel_event=cancel_event))
+        return self._submit(self._extract_etsy_listing_async(url, wait_ms=wait_ms, cancel_event=cancel_event,
+                                                             fixed_catalog=fixed_catalog, expect_variants=expect_variants))
 
     async def _close_async(self) -> None:
         contexts = [context for context in self._contexts if context is not None]
