@@ -181,3 +181,85 @@ class EtsyFlowTests(unittest.TestCase):
                 ws.send_json(heartbeat)
                 paused = wait_for(lambda s: s["run"] and s["run"]["status"] == "paused")
                 self.assertIn("FFP_ETSY_TOKEN_ENCRYPTION_KEY", paused["run"]["reason"])
+
+    def test_delete_etsy_run_notifies_agent_cli_activity_and_degraded_ram_agent_remains_usable(self):
+        api = "/api/v1/asin-discovery/preaureum"
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("engine.distributed.asin_discovery.collections", return_value=[]), \
+                patch("engine.distributed.asin_discovery.exact_index", return_value={}):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(folder) / "test.db"), operator_auth_disabled=True)
+            with TestClient(app) as client, client.websocket_connect("/api/v1/worker/connect") as ws:
+                ws.send_json(hello_message(client_id="alpha", display_name="Máy công ty", available_slots=1,
+                                           max_concurrent_inputs=3, limits=AgentLimits()))
+                self.assertEqual("hello_ack", ws.receive_json()["type"])
+
+                def send_hb(status, slots, *, resource_pressure=False, failures=0):
+                    ws.send_json({
+                        "type": "heartbeat",
+                        "capabilities": {"amazon": True, "etsy": True},
+                        "observability": {"workerHealth": {
+                            "state": "degraded" if status == "degraded" else "healthy",
+                            "resourcePressure": resource_pressure,
+                            "failuresInWindow": failures,
+                            "failureLimit": 5,
+                        }},
+                        "discoveryRelevance": True,
+                        "discoveryModels": {"agy": ["gemini-4-hydrogen-low"]},
+                        "discoveryEfforts": {"agy": {"gemini-4-hydrogen-low": {"levels": ["low"], "default": "low"}}},
+                        "availableSlots": slots,
+                        "status": status,
+                        "appliedExecutionState": "RUNNING",
+                        "running": [],
+                        "machineCli": {
+                            "version": 1, "etsyDiscovery": True, "maxSeoRunners": 2, "parallelDiscovery": True,
+                            "seoDefault": "agy",
+                            "runners": {"agy": {"model": "gemini-4-hydrogen-low", "effort": "low", "discovery": "", "seo": ""}},
+                        },
+                    })
+
+                def wait_machine(predicate):
+                    for _ in range(80):
+                        snap = client.get(api + "?sourcePlatform=etsy").json()
+                        machines = snap.get("machines") or []
+                        if machines and predicate(machines[0]):
+                            return machines[0]
+                        time.sleep(0.03)
+                    self.fail(str(snap.get("machines")))
+
+                # 1. Degraded due to RAM pressure with 1 free slot MUST stay ready for CLI work
+                send_hb("degraded", 1, resource_pressure=True, failures=0)
+                m = wait_machine(lambda x: x["reason"] == "")
+                self.assertEqual(m["lanes"][0]["reason"], "")
+
+                # 2. Degraded due to RAM pressure with 0 free slots explains RAM/CPU clearly
+                send_hb("degraded", 0, resource_pressure=True, failures=0)
+                m = wait_machine(lambda x: "RAM/CPU" in x["reason"])
+                self.assertIn("RAM/CPU", m["lanes"][0]["reason"])
+
+                # 3. Degraded due to repeated failures stays blocked even with slots > 0
+                send_hb("degraded", 2, resource_pressure=False, failures=5)
+                m = wait_machine(lambda x: "lỗi liên tiếp" in x["reason"])
+                self.assertIn("lỗi liên tiếp", m["lanes"][0]["reason"])
+
+                # 4. Restore ready state, start Etsy run, then delete_run and confirm cli_activity deleted frame arrives
+                send_hb("degraded", 1, resource_pressure=True, failures=0)
+                wait_machine(lambda x: x["reason"] == "")
+                run_id = client.post(api, json={"sourcePlatform": "etsy", "agent": "alpha",
+                                                "keyword": "leather handbag", "target": 10}).json()["id"]
+                send_hb("degraded", 1, resource_pressure=True, failures=0)
+                for _ in range(16):
+                    frame = ws.receive_json()
+                    if frame["type"] == "discovery_assignment":
+                        break
+                self.assertEqual(frame["type"], "discovery_assignment")
+                client.post(f"{api}/{run_id}", json={"action": "delete_run"}).raise_for_status()
+                seen = []
+                for _ in range(8):
+                    msg = ws.receive_json()
+                    seen.append(msg)
+                    if msg.get("type") == "cli_activity" and msg.get("status") == "deleted":
+                        break
+                deleted_frames = [m for m in seen if m.get("type") == "cli_activity" and m.get("status") == "deleted"]
+                self.assertEqual(len(deleted_frames), 1)
+                self.assertEqual(deleted_frames[0]["sourcePlatform"], "etsy")
+                self.assertEqual(deleted_frames[0]["id"], run_id)

@@ -284,19 +284,23 @@ class Discovery:
         with self.sessions() as db:
             return db.scalar(select(Run.agent).where(Run.id == run_id))
 
+    @staticmethod
+    def activity_frame(run):
+        s = run.state or {}
+        expanding = bool(s.get("expandingQuerySeeds") and s.get("seedQueue"))
+        current_seed = s["seedQueue"][0]["asin"] if expanding else s.get("lastSeedAsin")
+        return {"type": "cli_activity", "kind": "discovery", "id": run.id, "store": run.store, "agent": run.agent,
+                "sourcePlatform": s.get("sourcePlatform", "amazon"), "status": run.status, "reason": s.get("reason", ""), "runner": s.get("runner", ""),
+                "model": s.get("model", ""), "matched": s.get("matched", 0), "target": s.get("target"),
+                "keyword": (f"Tương tự {current_seed}" if expanding and current_seed else (s.get("lastKeyword") or s.get("seed"))),
+                "displayPage": s.get("seedsExpanded", 0) + 1 if expanding else s.get("lastPage", s.get("page"))}
+
     def activity(self, run_id):
         with self.sessions() as db:
             run = db.get(Run, run_id)
             if run is None:
                 return None
-            s = run.state
-            expanding = bool(s.get("expandingQuerySeeds") and s.get("seedQueue"))
-            current_seed = s["seedQueue"][0]["asin"] if expanding else s.get("lastSeedAsin")
-            return {"type": "cli_activity", "kind": "discovery", "id": run.id, "store": run.store, "agent": run.agent,
-                    "sourcePlatform": s.get("sourcePlatform", "amazon"), "status": run.status, "reason": s.get("reason", ""), "runner": s["runner"],
-                    "model": s["model"], "matched": s.get("matched", 0), "target": s.get("target"),
-                    "keyword": (f"Tương tự {current_seed}" if expanding and current_seed else (s.get("lastKeyword") or s.get("seed"))),
-                    "displayPage": s.get("seedsExpanded", 0) + 1 if expanding else s.get("lastPage", s["page"])}
+            return self.activity_frame(run)
 
     def claim(self, agent):
         return self.claim_and_report(agent)[0]

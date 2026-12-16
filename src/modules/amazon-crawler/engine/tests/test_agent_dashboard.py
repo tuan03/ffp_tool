@@ -233,6 +233,59 @@ class DashboardStateTests(unittest.TestCase):
         self.assertEqual(self.store.client_id(), client_id)
         self.assertIsNotNone(self.store.assignment("task-a"))
 
+    def test_etsy_discovery_activity_cancels_on_delete_and_interrupts_on_disconnect(self) -> None:
+        self.dashboard.cli_activity({
+            "kind": "discovery",
+            "id": "etsy-run-1",
+            "store": "preaureum_real",
+            "sourcePlatform": "etsy",
+            "status": "running",
+            "runner": "agy",
+            "model": "gemini-4-hydrogen-low",
+            "matched": 95,
+            "target": 100,
+            "keyword": "custom leather handbag",
+            "displayPage": 3,
+        })
+        active = self.dashboard.snapshot()["tasks"]
+        self.assertEqual(len(active), 1)
+        self.assertEqual(active[0]["channel"], "etsy_discovery")
+        self.assertEqual(active[0]["state"], "running")
+
+        # Server sending deleted cli_activity moves the Etsy discovery row out of active tasks into cancelled history
+        self.dashboard.cli_activity({
+            "kind": "discovery",
+            "id": "etsy-run-1",
+            "store": "preaureum_real",
+            "sourcePlatform": "etsy",
+            "status": "deleted",
+            "runner": "agy",
+            "model": "gemini-4-hydrogen-low",
+            "matched": 95,
+            "target": 100,
+            "reason": "Bạn đã dừng lượt tìm.",
+        })
+        self.assertEqual(self.dashboard.snapshot()["tasks"], [])
+        self.assertEqual(self.dashboard.snapshot()["history"][0]["state"], "cancelled")
+
+        # Disconnecting also interrupts an active etsy_discovery task
+        self.dashboard.cli_activity({
+            "kind": "discovery",
+            "id": "etsy-run-2",
+            "store": "preaureum_real",
+            "sourcePlatform": "etsy",
+            "status": "running",
+            "runner": "agy",
+            "model": "gemini-4-hydrogen-low",
+            "matched": 10,
+            "target": 100,
+        })
+        self.dashboard.interrupt_cli_tasks()
+        self.assertEqual(self.dashboard.snapshot()["tasks"], [])
+        interrupted = [row for row in self.dashboard.snapshot()["history"] if row["taskId"] == "etsy-run-2"]
+        self.assertEqual(len(interrupted), 1)
+        self.assertEqual(interrupted[0]["state"], "interrupted")
+
 
 class DashboardAgentTests(unittest.TestCase):
     def setUp(self) -> None:

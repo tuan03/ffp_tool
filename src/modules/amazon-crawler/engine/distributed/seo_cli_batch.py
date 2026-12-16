@@ -111,7 +111,7 @@ class SeoCli:
                         lane = self._machine_profile(agent, runner)
                         reason = lane["reason"] or self.fleet.capacity_reason(db, agent, machine, record, "seo", runner)
                         if not reason and (machine["slots"] <= 0 or machine["expires"] <= time.monotonic()):
-                            reason = "Máy đang bận hoặc tạm ngừng nhận việc."
+                            reason = self.fleet.unavailable_reason(machine, record)
                         lanes.append({**lane, "reason": reason, "busyStore": busy.get(runner)})
                 machines.append({**{k: info[k] for k in ("name", "models", "efforts")}, "id": agent,
                                  "profile": self._machine_profile(agent), "lanes": lanes, "busyStore": next(iter(busy.values()), None),

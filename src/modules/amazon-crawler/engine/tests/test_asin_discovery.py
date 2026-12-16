@@ -250,8 +250,9 @@ class DiscoveryTests(unittest.TestCase):
                 def next_assignment():
                     ws.send_json(heartbeat)
                     msg = ws.receive_json()
-                    while msg["type"] == "work_available":
-                        ws.send_json(heartbeat)
+                    while msg["type"] in ("work_available", "cli_activity"):
+                        if msg["type"] == "work_available":
+                            ws.send_json(heartbeat)
                         msg = ws.receive_json()
                     self.assertEqual(msg["type"], "discovery_assignment")
                     return msg
@@ -265,6 +266,9 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(page["keyword"], "fishing rug")
                 client.post(uri, json={"action": "stop"}).raise_for_status()
                 self.assertEqual(ws.receive_json()["type"], "discovery_cancel")
+                stop_activity = ws.receive_json()
+                self.assertEqual(stop_activity["type"], "cli_activity")
+                self.assertEqual(stop_activity["status"], "paused")
                 finish(page, rows=[], more=False)
                 self.assertTrue(client.get(api).json()["run"]["canResumeWithSavedCli"])
                 client.post(uri, json={"action": "resume", "agent": "agent-1"}).raise_for_status()

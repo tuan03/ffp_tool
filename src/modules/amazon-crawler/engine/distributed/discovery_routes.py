@@ -128,6 +128,7 @@ def install_discovery(app, discovery, send_to_client, require_actor):
                     background.add_task(send_to_client, run.agent, {"type": "discovery_cancel", "lease": run.lease})
                 run.status, run.lease = ("deleted" if body.action == "delete_run" else "paused"), ""
                 run.state = {**run.state, "reason": "Bạn đã dừng lượt tìm."}
+                background.add_task(send_to_client, run.agent, discovery.activity_frame(run))
             elif body.action in ("resume", "retry"):
                 if run.status != "paused":
                     raise HTTPException(409, "Trạng thái lượt tìm đã thay đổi.")

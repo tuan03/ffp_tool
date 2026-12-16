@@ -1622,6 +1622,8 @@ class DistributedCrawlerAgent:
             reply = {"error": REASONS.get(str(error), "CLI chưa hoàn tất phân tích.")}
         except asyncio.CancelledError:
             reply = {"error": "Đã dừng tìm ASIN."}
+            self._dashboard_update("cli_activity", {**work, "kind": "discovery", "status": "stopped", "reason": "Bạn đã dừng lượt tìm."})
+            self._publish_status()
         except ValueError as error:
             reply = {"error": str(error)[:300]}
         except Exception:

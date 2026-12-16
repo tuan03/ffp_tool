@@ -243,7 +243,7 @@ class DashboardState:
     def interrupt_cli_tasks(self):
         with self._lock:
             for task in self._tasks.values():
-                if task.channel in ("seo", "discovery") and task.state not in TERMINAL_STATES:
+                if task.channel in ("seo", "discovery", "etsy_discovery") and task.state not in TERMINAL_STATES:
                     task.state = task.phase = "interrupted"
                     task.finished_at = self._timestamp()
                     task.message = EVENT_MESSAGES["offline"]

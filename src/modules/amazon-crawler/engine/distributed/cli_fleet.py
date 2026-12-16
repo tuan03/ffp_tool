@@ -28,7 +28,8 @@ def _crawl_slots(agent):
 
 
 def _accepting(machine, record, gate):
-    return (machine["slots"] > 0 and record is not None and record.status in ("online", "busy")
+    return (machine["slots"] > 0 and record is not None and record.status in ("online", "busy", "degraded")
+            and not machine.get("failuresExceeded")
             and record.applied_execution_state == record.desired_execution_state == "RUNNING"
             and record.global_admission_gate_state == gate.state and record.global_admission_gate_revision == gate.revision)
 
@@ -38,7 +39,8 @@ class CliFleet:
         self.machines = {}
         self.lock = RLock()
 
-    def report(self, agent, name, report, slots, accepting, ttl=60):
+    def report(self, agent, name, report, slots, accepting, ttl=60, *,
+               health_state="", resource_pressure=False, failures_exceeded=False):
         if not isinstance(report, dict) or report.get("version") != 1:
             self.machines.pop(agent, None)
             return
@@ -63,7 +65,24 @@ class CliFleet:
                                 "parallelDiscovery": bool(report.get("parallelDiscovery")),
                                 "etsyDiscovery": report.get("etsyDiscovery") is True,
                                 "similarDiscovery": bool(report.get("similarDiscovery")),
+                                "healthState": str(health_state or ""),
+                                "resourcePressure": bool(resource_pressure),
+                                "failuresExceeded": bool(failures_exceeded),
                                 "slots": slots if accepting else 0, "expires": time.monotonic() + ttl}
+
+    @staticmethod
+    def unavailable_reason(machine, record=None):
+        if isinstance(machine, dict) and machine.get("failuresExceeded"):
+            return "Máy đang gặp nhiều lỗi liên tiếp (degraded), tạm ngừng nhận việc."
+        is_degraded = (
+            (record is not None and getattr(record, "status", None) == "degraded")
+            or (isinstance(machine, dict) and machine.get("healthState") == "degraded")
+        )
+        if is_degraded and isinstance(machine, dict) and machine.get("resourcePressure"):
+            return "Máy đang dùng nhiều RAM/CPU do trình duyệt cào, tạm hết slot trống."
+        if is_degraded:
+            return "Máy đang ở trạng thái giảm tải (degraded), tạm hết slot trống."
+        return "Máy đang bận hoặc tạm ngừng nhận việc."
 
     @staticmethod
     def _ordered_runners(machine):
@@ -132,7 +151,7 @@ class CliFleet:
                     if not supports(agent, runner, model, effort):
                         lane_reason = "Máy chưa xác nhận cấu hình CLI cho tác vụ tìm ASIN."
                     elif not _accepting(machine, record, gate):
-                        lane_reason = "Máy bận hoặc đang tạm ngừng nhận việc."
+                        lane_reason = self.unavailable_reason(machine, record)
                     else:
                         lane_reason = self.capacity_reason(db, agent, machine, record, "discovery", runner)
                 lanes.append({"runner": runner, "model": model, "effort": effort, "reason": lane_reason})
@@ -194,7 +213,7 @@ class CliFleet:
                     record = db.scalar(select(ClientRecord).where(ClientRecord.id == key).with_for_update(skip_locked=True))
                     locked_checked = True
                 if not _accepting(machine, record, gate):
-                    errors.append(f"{label} · Máy bận hoặc đang tạm ngừng nhận việc.")
+                    errors.append(f"{label} · {self.unavailable_reason(machine, record)}")
                     break
                 busy = self.capacity_reason(db, key, machine, record, kind, cli, exclude)
                 if busy:

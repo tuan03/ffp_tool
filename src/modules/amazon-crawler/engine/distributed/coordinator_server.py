@@ -2687,7 +2687,23 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 if message_type == "heartbeat":
                     available = max(0, int(message.get("availableSlots") or 0))
                     report = message.get("machineCli")
-                    accepting = (is_cache_ready and message.get("status") in ("busy", "online") and
+                    hb_status = str(message.get("status") or "")
+                    obs = message.get("observability")
+                    if not isinstance(obs, dict):
+                        obs = (message.get("capabilities") or {}).get("observability")
+                    worker_health = obs.get("workerHealth") if isinstance(obs, dict) and isinstance(obs.get("workerHealth"), dict) else {}
+                    resource_pressure = worker_health.get("resourcePressure") is True
+                    try:
+                        failures_in_window = int(worker_health.get("failuresInWindow") or 0)
+                        failure_limit = max(1, int(worker_health.get("failureLimit") or 5))
+                    except (TypeError, ValueError):
+                        failures_in_window, failure_limit = 0, 5
+                    failures_exceeded = failures_in_window >= failure_limit
+                    status_accepting = (
+                        hb_status in ("busy", "online")
+                        or (hb_status == "degraded" and available > 0 and not failures_exceeded)
+                    )
+                    accepting = (is_cache_ready and status_accepting and
                                  message.get("appliedExecutionState") == "RUNNING" and
                                  (not message.get("cliOccupied") or isinstance(report, dict) and report.get("maxSeoRunners") == 2))
                     if isinstance(report, dict) and not (message.get("capabilities") or {}).get("amazon"):
@@ -2696,7 +2712,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                             report = {**report, "runners": {k: {**v, "discovery": "CLI_DISCOVERY_DISABLED"}
                                 for k, v in runners.items() if isinstance(v, dict)}}
                     discovery.fleet.report(client_id, str(hello.get("displayName") or client_id)[:200],
-                        report, available, accepting)
+                        report, available, accepting,
+                        health_state=hb_status, resource_pressure=resource_pressure, failures_exceeded=failures_exceeded)
                     if (message.get("capabilities") or {}).get("amazon") and message.get("discoveryModels") and message.get("discoveryRelevance") is True:
                         discovery.register_models(client_id, message["discoveryModels"], message.get("discoveryEfforts"))
                         discovery.agent_names[client_id] = str(hello.get("displayName") or client_id)[:200]
