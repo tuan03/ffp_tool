@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { GatewayError } from "./errors";
 import { createStoreTransport } from "./proxy-transport";
 import type { HttpTransport, StoreConfig } from "./types";
@@ -32,6 +34,7 @@ export interface ClientCredentialsTokenProviderOptions {
 }
 
 export class ClientCredentialsTokenProvider implements TokenProvider {
+  private readonly identities = new Map<string, string>();
   private readonly cache = new Map<string, CachedToken>();
   private readonly inFlight = new Map<string, Promise<string>>();
   private readonly baseTransport: HttpTransport;
@@ -56,6 +59,13 @@ export class ClientCredentialsTokenProvider implements TokenProvider {
     }
 
     const storeId = store.storeId.trim();
+    const identity = createHash("sha256")
+      .update(JSON.stringify([store.shopDomain, clientId, clientSecret, store.proxy]))
+      .digest("hex");
+    if (this.identities.get(storeId) !== identity) {
+      this.invalidate(storeId);
+      this.identities.set(storeId, identity);
+    }
     const cached = this.cache.get(storeId);
     const now = this.clock();
     if (cached && cached.expiresAtMs > now) {
@@ -67,21 +77,24 @@ export class ClientCredentialsTokenProvider implements TokenProvider {
       return existingPromise;
     }
 
-    const fetchPromise = this.fetchAndCacheToken(store, storeId, clientId, clientSecret);
+    const fetchPromise = this.fetchToken(store, clientId, clientSecret).then(token => {
+      // A rotated credential can supersede this request before Shopify responds.
+      if (this.inFlight.get(storeId) === fetchPromise) this.cache.set(storeId, token);
+      return token.token;
+    });
     this.inFlight.set(storeId, fetchPromise);
     try {
       return await fetchPromise;
     } finally {
-      this.inFlight.delete(storeId);
+      if (this.inFlight.get(storeId) === fetchPromise) this.inFlight.delete(storeId);
     }
   }
 
-  private async fetchAndCacheToken(
+  private async fetchToken(
     store: StoreConfig,
-    storeId: string,
     clientId: string,
     clientSecret: string,
-  ): Promise<string> {
+  ): Promise<CachedToken> {
     const now = this.clock();
 
     const transport = createStoreTransport(store, this.baseTransport);
@@ -226,16 +239,12 @@ export class ClientCredentialsTokenProvider implements TokenProvider {
       ? Math.max(60_000, rawExpiresIn * 1000 - this.safetyBufferMs)
       : Math.max(60_000, this.defaultTtlMs - this.safetyBufferMs);
 
-    this.cache.set(storeId, {
-      token: accessToken,
-      expiresAtMs: now + effectiveTtlMs,
-    });
-
-    return accessToken;
+    return { token: accessToken, expiresAtMs: now + effectiveTtlMs };
   }
 
   public invalidate(storeId: string): void {
     const trimmed = storeId.trim();
+    this.identities.delete(trimmed);
     this.cache.delete(trimmed);
     this.inFlight.delete(trimmed);
   }

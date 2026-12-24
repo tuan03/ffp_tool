@@ -1690,6 +1690,20 @@ export function AmazonCrawlerPage({
     });
   }
 
+  async function handleRetryAuthHandoff(jobId: string): Promise<void> {
+    if (isRetryingSync || !retryAmazonCrawlerSyncs) return;
+    setIsRetryingSync(true);
+    try {
+      const { retried } = await retryAmazonCrawlerSyncs(jobId, { authOnly: true });
+      if (amazonCrawlerJobs) refreshCrawlerMonitor(amazonCrawlerJobs);
+      notifyUser({ title: "Bàn giao lại SEO Queue", type: "info", message: `Đã xếp hàng kiểm tra lại ${retried} sản phẩm.` });
+    } catch {
+      notifyUser({ title: "Chưa thể bàn giao lại", type: "error", message: "Hãy tải lại trạng thái phiên trước khi thử lại." });
+    } finally {
+      setIsRetryingSync(false);
+    }
+  }
+
   async function handleRetrySyncs(): Promise<void> {
     if (!output || isRetryingSync || !retryAmazonCrawlerSyncs) return;
     setIsRetryingSync(true);
@@ -2549,6 +2563,8 @@ export function AmazonCrawlerPage({
   const stoppedJob = !isCheckingAsins && !isRunning && recentStoreJob?.jobId !== dismissedHandoffJobId
     && recentStoreJob?.progress.taskControls?.some(task => task.state !== "running") ? recentStoreJob : undefined;
   const statusJob = storeActiveJob ?? stoppedJob ?? finishedTrackedJob;
+  const authJob = statusJob ?? (output?.settings.storeId === activeStoreId ? output : undefined);
+  const authHeld = authJob?.seoQueueHandoff?.authHeld ?? 0;
   const taskControls = statusJob && statusJob.status !== "cancelling" && statusJob.status !== "cancelled" ? statusJob.progress.taskControls ?? [] : [];
   const stoppedControls = taskControls.filter(task => task.state === "stopped");
   const stickyTaskControls = [...taskControls.filter(task => task.state !== "stopped"), ...stoppedControls.slice(-1)];
@@ -3261,6 +3277,16 @@ export function AmazonCrawlerPage({
             <div className="w-full min-w-0 text-xs text-slate-600 lg:w-auto lg:flex-1 dark:text-slate-400">
               <p className="sr-only">{statusJob ? `Phiên ${statusJob.jobId.slice(0, 8)} · Store ${statusJob.settings.storeId || "capozen"}` : `${activeStoreId} · ${inputAnalysis.validCount} ASIN`} · {settings.classificationMode !== "manual" ? "Codex tự phân loại" : `${activeCollectionIds.length} collection · ${settings.productType || "Loại gốc Amazon"}`}</p>
               <CrawlStatusNotice id="crawler-start-readiness" status={crawlStatus} errors={isCheckingAsins && !isRunning && !statusJob ? [] : statusErrors} />
+              {authJob && authHeld > 0 && (
+                <div role="alert" className="text-sm text-amber-800 dark:text-amber-200">
+                  {authHeld} sản phẩm chờ xác thực Shopify. Kiểm tra kết nối store rồi thử lại sau 30 giây hoặc ngay khi đã đổi cấu hình.
+                  <button type="button" className="ml-2 rounded border px-2 py-1 font-semibold disabled:opacity-50"
+                    disabled={isRetryingSync || !retryAmazonCrawlerSyncs || isJobSnapshotStale}
+                    onClick={() => void handleRetryAuthHandoff(authJob.jobId)}>
+                    Bàn giao lại {authHeld} sản phẩm
+                  </button>
+                </div>
+              )}
               {statusJob && <CrawlTaskControls tasks={stickyTaskControls} isDisabled={isJobSnapshotStale || controlledJobId !== null}
                 pendingTaskId={controlledTaskId} sourceLabel={sourceIdLabel} onStop={task => void handleCancelTask(statusJob.jobId, task.taskId, task.asin)} />}
               {finishedBeforeStop && (statusJob?.jobId ?? recentStoreJob?.jobId) === finishedBeforeStop.jobId &&

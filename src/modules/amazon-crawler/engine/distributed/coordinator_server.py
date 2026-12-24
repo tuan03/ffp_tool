@@ -1177,8 +1177,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             raise HTTPException(status_code=409, detail=str(error)) from error
 
     @app.post("/api/v1/crawl-jobs/{job_id}/retry-failed-syncs")
-    def retry_failed_syncs(job_id: str) -> dict[str, Any]:
-        snapshot = store.retry_failed_syncs(job_id)
+    def retry_failed_syncs(job_id: str, authOnly: bool = False) -> dict[str, Any]:
+        snapshot = store.retry_failed_syncs(job_id, auth_only=authOnly)
         if snapshot is None:
             raise HTTPException(status_code=404, detail="Crawl job was not found.")
         return snapshot

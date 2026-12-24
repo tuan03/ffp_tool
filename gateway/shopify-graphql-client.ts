@@ -25,11 +25,11 @@ export class ShopifyGraphqlClient {
     store: StoreConfig,
     graphqlQuery: string,
     variables?: Record<string, unknown>,
-    options?: { requestId?: string; timeoutMs?: number; isWrite?: boolean },
+    options?: { requestId?: string; timeoutMs?: number; isWrite?: boolean; skipAuthRetry?: boolean },
   ): Promise<TData> {
     const maxRetries = 2;
     let maxAttempts = maxRetries;
-    let hasRetriedAuth = false;
+    let hasRetriedAuth = options?.skipAuthRetry === true;
     let throttleWaitAttempts = 0;
     const maxThrottleWaitAttempts = 10;
 

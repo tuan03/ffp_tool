@@ -48,7 +48,7 @@ test("pipeline reloads runtime stores before rejecting a newly registered store"
   assert.equal(resolved.stores, freshStores);
 });
 
-test("pipeline does not reload when the current registry already resolves the store profile", () => {
+test("pipeline reloads even when the current registry already resolves the store profile", () => {
   const stores = [{
     storeId: "preaureum_dev",
     shopDomain: "leatherbag-3anqqbf8.myshopify.com",
@@ -59,14 +59,12 @@ test("pipeline does not reload when the current registry already resolves the st
   const resolved = resolvePipelineStoreProfile({
     storeId: "preaureum_dev",
     stores,
-    reloadStores: () => {
-      throw new Error("reload should not run");
-    },
+    reloadStores: () => [{ ...stores[0], auth: { type: "static", staticToken: "rotated" } }],
     resolveProfile: ({ storeId }) => ({ ...profile, storeId }),
   });
 
   assert.equal(resolved.storeProfile?.storeId, "preaureum_dev");
-  assert.equal(resolved.stores, stores);
+  assert.equal(resolved.storeConfig.auth.staticToken, "rotated");
 });
 
 test("pipeline returns the refreshed registry when a store profile remains unavailable", () => {
@@ -86,4 +84,28 @@ test("pipeline returns the refreshed registry when a store profile remains unava
   assert.equal(resolved.storeProfile, undefined);
   assert.equal(resolved.storeConfig?.storeId, "unknown-store");
   assert.equal(resolved.stores, freshStores);
+});
+
+test("only duplicate reads retry authentication once and isolate a blocked store", async () => {
+  const { createDuplicateCheckGuard } = await import("./pipeline-store-profile.ts");
+  let invalidations = 0;
+  let attempts = 0;
+  const guard = createDuplicateCheckGuard(() => invalidations++, () => 0);
+  const auth = Object.assign(new Error("denied"), { code: "SHOPIFY_AUTH_FAILED" });
+  const reject = async () => { attempts++; throw auth; };
+  await assert.rejects(guard.run("one", reject), /SHOPIFY_AUTH_HOLD/);
+  await assert.rejects(guard.run("one", reject), /SHOPIFY_AUTH_HOLD/);
+  assert.equal(attempts, 2);
+  assert.equal(invalidations, 1);
+  assert.equal(await guard.run("two", async () => 3), 3);
+  guard.reset("one");
+  const reads = [];
+  assert.equal(await guard.run("one", async isRetry => {
+    reads.push(isRetry);
+    if (!isRetry) throw auth;
+    return 7;
+  }), 7);
+  assert.deepEqual(reads, [false, true]);
+  await assert.rejects(guard.run("one", async () => { throw new Error("network"); }), /network/);
+  assert.equal(invalidations, 2);
 });

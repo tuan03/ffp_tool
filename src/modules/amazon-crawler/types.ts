@@ -532,6 +532,7 @@ export interface AmazonCrawlerSyncRetrier {
   (
     jobId: string,
     options?: {
+      authOnly?: boolean;
       onProgress?: (progress: AmazonCrawlerProgress) => void;
       onProducts?: (products: readonly AmazonCrawlerProduct[]) => void;
       signal?: AbortSignal;
@@ -563,6 +564,7 @@ export interface AmazonCrawlerSeoQueueHandoffSummary {
   handedOver: number;
   pending: number;
   notHandedOver: number;
+  authHeld?: number;
   needsReview?: number;
   skippedExistingShopify?: number;
   skippedExistingPipeline?: number;

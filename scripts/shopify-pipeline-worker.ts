@@ -3,6 +3,7 @@ import { setDefaultResultOrder } from "node:dns";
 import { hostname } from "node:os";
 
 import { buildClassificationSyncFields, createClassificationCatalogLoader, createTaxonomyCategoryService, manualClassificationCollectionIds, validateLiveProductClassification, validateProductClassification } from "../gateway/seo-worker/product-classification";
+import type { StoreConfig } from "../gateway/types";
 import type { ProductClassification } from "../gateway/seo-worker/product-classification";
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
@@ -11,7 +12,7 @@ import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
 import { createPipelineHealth, shutdownPipeline, waitForCoordinator } from "./pipeline-worker-lifecycle";
 import { acquireCustomGptSync, finishFailedCustomGptSync } from "./custom-gpt-sync-guard";
-import { resolvePipelineStoreProfile } from "./pipeline-store-profile";
+import { createDuplicateCheckGuard, resolvePipelineStoreProfile } from "./pipeline-store-profile";
 import { resolvePipelineVendor } from "./pipeline-vendor";
 import { SeoGatewayRequestError, isRetryableSeoGatewayError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff";
 import { findExistingAmazonProducts, verifyAmazonAsinSearchable } from "./pipeline-amazon-duplicates";
@@ -150,13 +151,12 @@ const workerCount = Math.max(1, Math.min(16, Number(env.SHOPIFY_PIPELINE_WORKERS
 const amazonAsinSearchabilityChecks = new Map<string, Promise<void>>();
 const etsyListingSearchabilityChecks = new Map<string, Promise<void>>();
 
-async function ensureAmazonAsinSearchable(targetStore: string): Promise<void> {
+async function ensureAmazonAsinSearchable(storeConfig: StoreConfig): Promise<void> {
+  const targetStore = storeConfig.storeId;
   const existingCheck = amazonAsinSearchabilityChecks.get(targetStore);
   if (existingCheck) return existingCheck;
-  const { storeConfig } = getPipelineStoreProfile(targetStore);
-  if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
   const check = verifyAmazonAsinSearchable(<T>(document: string, variables?: Record<string, unknown>) =>
-    duplicateCheckClient.query<T>(storeConfig, document, variables));
+    duplicateCheckClient.query<T>(storeConfig, document, variables, { skipAuthRetry: true }));
   amazonAsinSearchabilityChecks.set(targetStore, check);
   try {
     await check;
@@ -166,13 +166,12 @@ async function ensureAmazonAsinSearchable(targetStore: string): Promise<void> {
   }
 }
 
-async function ensureEtsyListingSearchable(targetStore: string): Promise<void> {
+async function ensureEtsyListingSearchable(storeConfig: StoreConfig): Promise<void> {
+  const targetStore = storeConfig.storeId;
   const existingCheck = etsyListingSearchabilityChecks.get(targetStore);
   if (existingCheck) return existingCheck;
-  const { storeConfig } = getPipelineStoreProfile(targetStore);
-  if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
   const check = verifyEtsyListingSearchable(<T>(document: string, variables?: Record<string, unknown>) =>
-    duplicateCheckClient.query<T>(storeConfig, document, variables));
+    duplicateCheckClient.query<T>(storeConfig, document, variables, { skipAuthRetry: true }));
   etsyListingSearchabilityChecks.set(targetStore, check);
   try {
     await check;
@@ -221,8 +220,17 @@ let proxyStores = storeId
 let effectiveStores = proxyStores.length > 0 ? proxyStores : (baseStore ? [baseStore] : []);
 
 let gatewayServer: ReturnType<typeof startGatewayServer> | undefined;
+const pipelineTokens = new CompositeTokenProvider();
+const duplicateGuard = createDuplicateCheckGuard(invalidateShopifyConnection);
+
+function invalidateShopifyConnection(id: string): void {
+  pipelineTokens.invalidate(id);
+  amazonAsinSearchabilityChecks.delete(id);
+  etsyListingSearchabilityChecks.delete(id);
+}
+
 const duplicateCheckClient = new ShopifyGraphqlClient({
-  tokenProvider: new CompositeTokenProvider(),
+  tokenProvider: pipelineTokens,
   throttleManager: new InMemoryThrottleManager(),
 });
 const loadClassificationCatalog = createClassificationCatalogLoader(duplicateCheckClient, id => getPipelineStoreProfile(id).storeConfig);
@@ -236,6 +244,13 @@ function getPipelineStoreProfile(targetStoreId: string): ReturnType<typeof resol
     reloadStores: () => loadRuntimeStores({ env: loadLocalEnv() }),
     resolveProfile: resolveStoreProfile,
   });
+  for (const previous of configuredStores) {
+    const next = resolved.stores.find(store => store.storeId === previous.storeId);
+    if (JSON.stringify(previous) !== JSON.stringify(next)) {
+      invalidateShopifyConnection(previous.storeId);
+      duplicateGuard.reset(previous.storeId);
+    }
+  }
   configuredStores = [...resolved.stores];
   return resolved;
 }
@@ -635,14 +650,17 @@ async function processClaim(
           }).catch(() => cancellationController.abort());
       }, 20_000);
       try {
-        const { storeConfig } = getPipelineStoreProfile(targetStore);
-        if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
-        await ensureAmazonAsinSearchable(targetStore);
-        const matches = await findExistingAmazonProducts({
-          product: claim.product,
-          isSearchabilityVerified: true,
-          query: <T>(document: string, variables?: Record<string, unknown>) =>
-            duplicateCheckClient.query<T>(storeConfig, document, variables),
+        const initial = getPipelineStoreProfile(targetStore);
+        const matches = await duplicateGuard.run(targetStore, async isRetry => {
+          const { storeConfig } = isRetry ? getPipelineStoreProfile(targetStore) : initial;
+          if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
+          await ensureAmazonAsinSearchable(storeConfig);
+          return findExistingAmazonProducts({
+            product: claim.product,
+            isSearchabilityVerified: true,
+            query: <T>(document: string, variables?: Record<string, unknown>) =>
+              duplicateCheckClient.query<T>(storeConfig, document, variables, { skipAuthRetry: true }),
+          });
         });
         throwIfCancelled();
         if (matches.length > 0) {
@@ -652,7 +670,7 @@ async function processClaim(
           return;
         }
       } catch (error: unknown) {
-        await failClaim(claim, workerId, error, { retryable: true, phase: "shopify_duplicate_check", timings });
+        await failClaim(claim, workerId, error, { retryable: !(error instanceof Error && error.message === "SHOPIFY_AUTH_HOLD"), phase: "shopify_duplicate_check", timings });
         return;
       } finally {
         clearInterval(duplicateCheckHeartbeat);
@@ -665,14 +683,17 @@ async function processClaim(
           }).catch(() => cancellationController.abort());
       }, 20_000);
       try {
-        const { storeConfig } = getPipelineStoreProfile(targetStore);
-        if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
-        await ensureEtsyListingSearchable(targetStore);
-        const matches = await findExistingEtsyProducts({
-          product: claim.product,
-          isSearchabilityVerified: true,
-          query: <T>(document: string, variables?: Record<string, unknown>) =>
-            duplicateCheckClient.query<T>(storeConfig, document, variables),
+        const initial = getPipelineStoreProfile(targetStore);
+        const matches = await duplicateGuard.run(targetStore, async isRetry => {
+          const { storeConfig } = isRetry ? getPipelineStoreProfile(targetStore) : initial;
+          if (!storeConfig) throw new Error(`STORE_REQUIRED:${targetStore}`);
+          await ensureEtsyListingSearchable(storeConfig);
+          return findExistingEtsyProducts({
+            product: claim.product,
+            isSearchabilityVerified: true,
+            query: <T>(document: string, variables?: Record<string, unknown>) =>
+              duplicateCheckClient.query<T>(storeConfig, document, variables, { skipAuthRetry: true }),
+          });
         });
         throwIfCancelled();
         if (matches.length > 0) {
@@ -682,7 +703,7 @@ async function processClaim(
           return;
         }
       } catch (error: unknown) {
-        await failClaim(claim, workerId, error, { retryable: true, phase: "shopify_duplicate_check", timings });
+        await failClaim(claim, workerId, error, { retryable: !(error instanceof Error && error.message === "SHOPIFY_AUTH_HOLD"), phase: "shopify_duplicate_check", timings });
         return;
       } finally {
         clearInterval(duplicateCheckHeartbeat);

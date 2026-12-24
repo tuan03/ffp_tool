@@ -9660,3 +9660,17 @@ describe("Gateway: Architectural & Operational Hardening (P1)", () => {
 
 
 
+
+it("credential rotation isolates tokens during concurrent exchanges", async () => {
+  let requests = 0;
+  const provider = new ClientCredentialsTokenProvider({
+    transport: async () => new Response(JSON.stringify({ access_token: String(++requests) })),
+  });
+  const store = { storeId: "rotation", shopDomain: "example.myshopify.com", apiVersion: "2026-01",
+    auth: { type: "client_credentials" as const, clientId: "sample", clientSecret: "first" } };
+  const updated = { ...store, auth: { ...store.auth, clientSecret: "second" } };
+  const first = provider.getToken(store);
+  assert.equal(await provider.getToken(updated), "2");
+  assert.equal(await first, "1");
+  assert.equal(await provider.getToken(updated), "2");
+});

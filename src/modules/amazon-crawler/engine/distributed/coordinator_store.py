@@ -255,6 +255,16 @@ def _product_claim_lane(item: CrawlProductItem) -> int:
     return 3
 
 
+def _auth_held_product():
+    return (
+        (CrawlProductItem.status == "failed")
+        & (CrawlProductItem.last_error["phase"].as_string() == "shopify_duplicate_check")
+        & (CrawlProductItem.last_error["message"].as_string() == "SHOPIFY_AUTH_HOLD")
+        & CrawlProductItem.claimed_by.is_(None)
+        & CrawlProductItem.shopify_result["externalSeo"]["jobId"].as_string().is_(None)
+    )
+
+
 class CoordinatorStore(CoordinatorObservability):
     ATTEMPT_HISTORY_RETENTION_DAYS = 7
 
@@ -1595,12 +1605,15 @@ class CoordinatorStore(CoordinatorObservability):
         )
         handed = or_(CrawlProductItem.status.in_(SEO_QUEUE_HANDOFF_DOWNSTREAM_STATUSES), has_external_job) & ~evidence_review
         failed = CrawlProductItem.status.in_(("failed", "cancelled"))
-        for key, total, delivered, undelivered, review in session.execute(select(
+        for key, total, delivered, undelivered, review, auth_held in session.execute(select(
             CrawlProductItem.job_id, func.count(), func.count().filter(handed),
             func.count().filter(failed, ~func.coalesce(handed, False)), func.count().filter(evidence_review),
+            func.count().filter(_auth_held_product()),
         ).where(CrawlProductItem.job_id.in_(job_ids), *accepted).group_by(CrawlProductItem.job_id)):
             summaries[key].update(totalProducts=total, handedOver=delivered, notHandedOver=undelivered + review,
                                   pending=total - delivered - undelivered - review)
+            if auth_held:
+                summaries[key]["authHeld"] = auth_held
             if review:
                 summaries[key]["needsReview"] = review
 
@@ -6689,15 +6702,15 @@ class CoordinatorStore(CoordinatorObservability):
             next_cursor = offset + page_size if offset + page_size < len(variants) else None
             return {"variants": variants[offset:offset + page_size], "nextCursor": next_cursor}
 
-    def retry_failed_syncs(self, job_id: str) -> dict[str, Any] | None:
+    def retry_failed_syncs(self, job_id: str, *, auth_only: bool = False) -> dict[str, Any] | None:
         with self.sessions.begin() as session:
             job = session.get(CrawlJob, job_id)
             if job is None:
                 return None
             items = session.scalars(select(CrawlProductItem).where(
                 CrawlProductItem.job_id == job_id,
-                CrawlProductItem.status.in_(["failed", "reconciliation_required"]),
-            )).all()
+                _auth_held_product() if auth_only else CrawlProductItem.status.in_(["failed", "reconciliation_required"]),
+            ).with_for_update()).all()
             for item in items:
                 item.status = "received"
                 item.attempt_count = 0

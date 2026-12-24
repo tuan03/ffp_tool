@@ -523,6 +523,7 @@ function readSeoQueueHandoff(value: unknown): AmazonCrawlerSeoQueueHandoffSummar
   const notHandedOver = typeof value.notHandedOver === "number" ? value.notHandedOver : 0;
   return {
     totalProducts, handedOver, pending, notHandedOver,
+    ...(typeof value.authHeld === "number" ? { authHeld: value.authHeld } : {}),
     ...(typeof value.needsReview === "number" ? { needsReview: value.needsReview } : {}),
     ...(["healthy", "starting", "unavailable"].includes(String(value.workerStatus)) ? { workerStatus: value.workerStatus as AmazonCrawlerSeoQueueHandoffSummary["workerStatus"] } : {}),
     ...(typeof value.skippedExistingShopify === "number" ? { skippedExistingShopify: value.skippedExistingShopify } : {}),
@@ -1332,14 +1333,14 @@ export function createAmazonCrawlerSyncRetrier({
     const knownStatuses = new Map<string, string>();
     let lastProductsRefreshAt = 0;
     const response = await fetchImplementation(
-      `${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(jobId)}/retry-failed-syncs`,
+      `${baseUrl}/api/v1/crawl-jobs/${encodeURIComponent(jobId)}/retry-failed-syncs${options.authOnly ? "?authOnly=true" : ""}`,
       { method: "POST", signal: options.signal },
     );
     const payload = await readJson(response);
     if (!isRecord(payload) || typeof payload.retried !== "number") {
       throw new AmazonCrawlerServiceError("Coordinator returned an invalid retry response.", "INVALID_ENGINE_RESPONSE");
     }
-    if (payload.retried === 0) return { retried: 0 };
+    if (options.authOnly || payload.retried === 0) return { retried: payload.retried };
 
     for (;;) {
       const snapshotResponse = await fetchImplementation(

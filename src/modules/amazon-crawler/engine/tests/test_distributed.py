@@ -4271,6 +4271,38 @@ class CoordinatorStoreTests(unittest.TestCase):
             self.assertEqual(links[0].source_key, source_key)
             self.assertGreaterEqual(len(session.scalars(select(AmazonAsinRegistry)).all()), 1)
 
+    def test_auth_hold_retries_only_duplicate_checks(self) -> None:
+        job = self.store.create_job({"urls": ["B0FR4MSS2H"]})
+        self.store.register_client(client_hello(slots=1))
+        lease = self.store.lease_tasks("client-a", 1)[0]
+        product = {
+            "id": "product-ocean",
+            "sourceKey": "amazon:B0FR4MSS2H:design:ocean",
+            "parentAsin": "B0FR4MSS2H",
+            "title": "Ocean",
+        }
+        self.store.accept_product(
+            lease["taskId"], "client-a", lease["leaseId"], product["sourceKey"], "checksum-1",
+            {"jobId": job["id"], "product": product, "productChecksum": "checksum-1"},
+        )
+        self.store.accept_result(
+            lease["taskId"], "client-a", lease["leaseId"], "result-checksum",
+            {"jobId": job["id"], "products": [product], "errors": [], "warnings": []},
+        )
+
+        self.assertEqual(self.store.get_job(str(job["id"]))["status"], "running")
+        claim = self.store.claim_product_items(worker_id="worker-1", store_id="store-1", limit=1)[0]
+        self.store.fail_product_item(
+            claim["id"], worker_id="worker-1", store_id="store-1",
+            error={"message": "SHOPIFY_AUTH_HOLD", "phase": "shopify_duplicate_check"},
+            retryable=False, reconciliation_required=False,
+        )
+        job_id = str(job["id"])
+        self.assertEqual(self.store.get_job(job_id)["seoQueueHandoff"]["authHeld"], 1)
+        self.assertFalse(self.store.claim_product_items(worker_id="worker-1", store_id="store-1", limit=1))
+        self.assertEqual(self.store.retry_failed_syncs(job_id, auth_only=True)["retried"], 1)
+        self.assertEqual(self.store.retry_failed_syncs(job_id, auth_only=True)["retried"], 0)
+
     def test_job_becomes_partial_only_after_product_pipeline_failure(self) -> None:
         job = self.store.create_job({"urls": ["B0FR4MSS2H"]})
         self.store.register_client(client_hello(slots=1))
@@ -4303,6 +4335,7 @@ class CoordinatorStoreTests(unittest.TestCase):
 
         self.assertEqual(status, "failed")
         self.assertEqual(self.store.get_job(str(job["id"]))["status"], "partial")
+        self.assertEqual(self.store.retry_failed_syncs(str(job["id"]), auth_only=True)["retried"], 0)
         retried = self.store.retry_failed_syncs(str(job["id"]))
         self.assertEqual(retried["retried"], 1)
         self.assertEqual(retried["status"], "running")
