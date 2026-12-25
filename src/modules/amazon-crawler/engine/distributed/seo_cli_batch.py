@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import IntegrityError
 from .seo_cli_gateway import GatewayError, PRODUCT_BLOCKERS, SEO_DIAGNOSTIC_CODES, SeoGateway
+from .draft_audit import Draft, feedback_entries, prepare_review
 from .cli_fleet import CliFleet
 from .coordinator_models import ClientRecord
 from .machine_cli import REASONS, RUNNERS
@@ -30,7 +31,7 @@ CLASSIFICATION_CANDIDATE_CODES = frozenset((
 def public_batch(batch):
     state = batch.state
     last_tool_error = state.get("lastToolError")
-    return {"id": batch.id, "agent": batch.agent, "status": batch.status,
+    return {"audit": state.get("mode") == "audit", "id": batch.id, "agent": batch.agent, "status": batch.status,
             "agentName": state.get("agentName", ""), "total": len(state["jobIds"]), "current": state["jobIds"][state["cursor"]] if state["cursor"] < len(state["jobIds"]) else None,
             "productLabel": state.get("productLabel", ""),
             "lastToolError": last_tool_error if isinstance(last_tool_error, dict) else None,
@@ -66,7 +67,7 @@ def apply_outcome(batch, outcome, reason, db=None, detail=None):
         state["cursor"] += 1
         if outcome == "delivered":
             state["consecutiveNoProgress"] = 0
-        for key in ("run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError", "diagnostic", "mcpActive"):
+        for key in ("submitted", "contextRead", "seen", "run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError", "diagnostic", "mcpActive"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
             batch.status, batch.active_agent = "done", None
@@ -114,7 +115,7 @@ class SeoCli:
                             reason = self.fleet.unavailable_reason(machine, record)
                         lanes.append({**lane, "reason": reason, "busyStore": busy.get(runner)})
                 machines.append({**{k: info[k] for k in ("name", "models", "efforts")}, "id": agent,
-                                 "profile": self._machine_profile(agent), "lanes": lanes, "busyStore": next(iter(busy.values()), None),
+                                 "audit": info.get("audit", False), "profile": self._machine_profile(agent), "lanes": lanes, "busyStore": next(iter(busy.values()), None),
                                  "granted": agent in grants, "enabled": grants.get(agent) == info["key"]})
             return {"machines": machines, "batches": [
                 {**public_batch(b), "reservedJobIds": reservations[b.id]} for b in [*active, *recent]]}
@@ -175,6 +176,10 @@ class SeoCli:
             previous = db.get(Batch, str(body.requestId))
             selection = [store, body.agent, body.mode, body.query, body.jobId] if managed else [
                 store, body.agent, body.runner, body.model, body.effort, body.mode, body.query, body.jobId]
+            if body.mode == "audit":
+                if not agent.get("audit") or not managed:
+                    raise HTTPException(409, "Cần cập nhật Agent hỗ trợ SEO Review.")
+                selection.extend([body.draftIds, body.feedback])
             if body.mode == "selected":
                 selection.append([[job.id, job.mode] for job in body.jobs])
             if managed and body.runner:
@@ -194,7 +199,20 @@ class SeoCli:
                 db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": "seo-reserve:" + store})
             reserved = set(db.scalars(select(SeoCliReservation.job_id).where(SeoCliReservation.store == store)))
             retry_ids = []
-            if body.mode == "selected":
+            if body.mode == "audit":
+                jobs = list(dict.fromkeys(body.draftIds))
+                rows = db.scalars(select(Draft).where(Draft.store == store, Draft.gid.in_(jobs)).order_by(Draft.gid).with_for_update()).all()
+                if len(rows) != len(jobs) or any(row.gid in reserved or row.intent for row in rows):
+                    raise HTTPException(409, "Có sản phẩm đã được giao hoặc đang chờ đối chiếu.")
+                if body.feedback:
+                    for row in rows:
+                        entries = feedback_entries(body.feedback, row)
+                        existing_fields = {f["field"] for f in row.report.get("findings", [])}
+                        if (row.revision != body.feedback.get("revisions", {}).get(row.gid)
+                                or not entries
+                                or any(entry["field"] not in existing_fields for entry in entries)):
+                            raise HTTPException(409, "Đề xuất đã thay đổi.")
+            elif body.mode == "selected":
                 jobs = [job.id for job in body.jobs]
                 overlap = [job for job in jobs if job in reserved]
                 if overlap:
@@ -221,7 +239,7 @@ class SeoCli:
             separate = managed and self.fleet.machines[body.agent]["dual"]
             batch = Batch(id=str(body.requestId), agent=body.agent, active_agent=active_slot_key(body.agent, runner), store=store,
                           status="queued", created=int(time.time()), state={"selection": selection, "jobIds": jobs, "cursor": 0, "outcomes": [],
-                          **execution, "mode": body.mode, "retryIds": retry_ids, "runnerCredential": separate})
+                          **execution, "mode": body.mode, "feedback": getattr(body, "feedback", None), "retryIds": retry_ids, "runnerCredential": separate})
             db.add(batch)
             try:
                 db.flush()
@@ -229,7 +247,7 @@ class SeoCli:
                 db.flush()
             except IntegrityError:
                 raise HTTPException(409, "Máy đã nhận lô khác.") from None
-            if separate and not db.get(SeoCliCredential, (body.agent, runner)):
+            if body.mode != "audit" and separate and not db.get(SeoCliCredential, (body.agent, runner)):
                 cipher = self.gateway.cipher()
                 worker = "windows-" + hashlib.sha256(body.agent.encode()).hexdigest()[:32] + "-" + runner
                 issued = self.gateway.admin("tokens", store, {"workerId": worker})
@@ -349,6 +367,8 @@ class SeoCli:
                     if spec.get("seo") or (spec.get("model"), spec.get("effort")) != (state["model"], state.get("effort")):
                         apply_outcome(batch, "pause", spec.get("seo") or "CLI_CONFIG_CHANGED")
                         return None, batch.id
+                if batch.state.get("mode") == "audit":
+                    return self.prepare_audit(db, batch), batch.id
                 return self.prepare(db, batch), batch.id
             except GatewayError as error:
                 self._pause_gateway_error(batch, error)
@@ -394,6 +414,27 @@ class SeoCli:
         else:
             apply_outcome(batch, "failed", code, db, detail=detail)
         return True
+
+    def prepare_audit(self, db, batch):
+        state = dict(batch.state)
+        if state.get("submitted"):
+            apply_outcome(batch, "delivered", "", db)
+            return None
+        if not self.online[batch.agent].get("audit"):
+            apply_outcome(batch, "pause", "AGENT_UPDATE_REQUIRED")
+            return None
+        if not prepare_review(db, batch, self.gateway):
+            apply_outcome(batch, "skipped", "DRAFT_CHANGED", db)
+            return None
+        ticket = secrets.token_urlsafe(32)
+        job = state["jobIds"][state["cursor"]]
+        state.update(ticketHash=hashlib.sha256(ticket.encode()).hexdigest(), reason="", contextRead=False, seen=[],
+                     productLabel="SEO Review · " + job.split("/")[-1])
+        batch.state, batch.status = state, "running"
+        return {"type": "seo_cli_assignment", "audit": True, "id": batch.id, "ticket": ticket,
+                "jobId": job, "store": batch.store, "productLabel": state["productLabel"],
+                "processed": state["cursor"], "total": len(state["jobIds"]), "secondsLeft": 2700,
+                **{k: state[k] for k in ("runner", "model", "effort")}}
 
     def prepare(self, db, batch):
         token = self.token(db, batch)
@@ -481,6 +522,8 @@ class SeoCli:
             batch = db.get(Batch, batch_id)
             if not self.authorized(batch, ticket):
                 raise HTTPException(403, "Phiên xử lý đã kết thúc.")
+            if batch.state.get("mode") == "audit":
+                return None, {"audit": True}
             return self.token(db, batch), batch.state["lease"]
 
     def record_blocker(self, batch_id, ticket, code, collection_ids=None):
@@ -593,6 +636,13 @@ class SeoCli:
         with self.sessions.begin() as db:
             batch = db.get(Batch, body.get("id"), with_for_update=True)
             if not self.authorized(batch, body.get("ticket")) or batch.agent != agent:
+                return
+            if batch.state.get("mode") == "audit":
+                if batch.state.get("submitted"):
+                    apply_outcome(batch, "delivered", "", db)
+                else:
+                    reason = str(body.get("reason", ""))
+                    apply_outcome(batch, "pause", reason if re.fullmatch("[A-Z_]{2,60}", reason) else "CLI_NO_PROGRESS")
                 return
             token, state = self.token(db, batch), batch.state
             try:

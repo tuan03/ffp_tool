@@ -224,6 +224,14 @@ export class StoreControlPlane {
       throw new GatewayError("storeId is required for store registration", "SHOPIFY_INVALID_INPUT", 400);
     }
 
+    if (await this.storeRegistry.hasStore(storeId)) {
+      throw new GatewayError(
+        `Store ID '${storeId}' đã tồn tại. Vui lòng dùng chức năng Chỉnh sửa store hoặc chọn Store ID khác.`,
+        "SHOPIFY_INVALID_INPUT",
+        409,
+      );
+    }
+
     const normalizedDomain = normalizeShopDomain(input.shopDomain);
     const storeAuth = mapAuthInputToStoreAuthConfig(input.auth);
     const apiVersion =
@@ -402,7 +410,11 @@ export class StoreControlPlane {
       throw persistErr;
     }
 
-    if (existing.proxy?.url && existing.proxy.url !== candidateConfig.proxy?.url) {
+    const proxyChanged =
+      (existing.proxy?.url ?? "") !== (candidateConfig.proxy?.url ?? "") ||
+      (existing.proxy?.username ?? "") !== (candidateConfig.proxy?.username ?? "") ||
+      (existing.proxy?.password ?? "") !== (candidateConfig.proxy?.password ?? "");
+    if (existing.proxy?.url && proxyChanged) {
       evictProxyAgent(existing.proxy);
     }
 
@@ -466,6 +478,8 @@ export class StoreControlPlane {
     connected: boolean;
     shopDomain: string;
     storeId: string;
+    usingProxy: boolean;
+    proxyHost?: string;
     productTypes?: readonly string[];
     defaultProductType?: string;
   }> {
@@ -543,12 +557,62 @@ export class StoreControlPlane {
         ? discoveredTypes
         : undefined;
 
+    let proxyHost: string | undefined;
+    if (proxyConfig?.url) {
+      try {
+        proxyHost = new URL(proxyConfig.url).host;
+      } catch {
+        proxyHost = undefined;
+      }
+    }
+
     return {
       connected: true,
       shopDomain: normalizedDomain,
       storeId,
+      usingProxy: Boolean(proxyConfig?.url),
+      proxyHost,
       productTypes: mergedTypes,
       defaultProductType: input.defaultProductType || mergedTypes?.[0],
+    };
+  }
+
+  /**
+   * Resolves saved proxy credentials for server-side proxy checks during store edits
+   * without ever exposing stored passwords back to the browser.
+   */
+  public async resolveProxyForCheck(input: {
+    readonly storeId?: string;
+    readonly url: string;
+    readonly username?: string;
+    readonly password?: string;
+  }): Promise<{ readonly url: string; readonly username?: string; readonly password?: string; readonly usedSavedPassword: boolean }> {
+    const trimmedUrl = input.url.trim();
+    const trimmedUser = input.username?.trim() || undefined;
+    const trimmedPass = input.password?.trim() || undefined;
+    if (trimmedPass || !input.storeId?.trim()) {
+      return { url: trimmedUrl, username: trimmedUser, password: trimmedPass, usedSavedPassword: false };
+    }
+    const existing = await this.storeRegistry.getStore(input.storeId.trim());
+    if (!existing?.proxy?.password) {
+      return { url: trimmedUrl, username: trimmedUser, password: undefined, usedSavedPassword: false };
+    }
+    let sameHost = existing.proxy.url.trim() === trimmedUrl;
+    if (!sameHost) {
+      try {
+        sameHost = new URL(existing.proxy.url).host === new URL(trimmedUrl).host;
+      } catch {
+        sameHost = false;
+      }
+    }
+    if (!sameHost) {
+      return { url: trimmedUrl, username: trimmedUser, password: undefined, usedSavedPassword: false };
+    }
+    return {
+      url: trimmedUrl,
+      username: trimmedUser ?? existing.proxy.username,
+      password: existing.proxy.password,
+      usedSavedPassword: true,
     };
   }
 
@@ -562,8 +626,16 @@ export class StoreControlPlane {
     }
 
     const store = await this.storeRegistry.getStore(trimmedId);
+    if (!store) {
+      return { store: null };
+    }
+    const resolvedProfileId =
+      store.seoProfileId ?? resolveStoreProfile({ storeId: store.storeId, siteDomain: store.shopDomain })?.profileId;
     return {
-      store: store ? toStoreSummary(store, this.verifiedStoreIds.has(trimmedId) ? true : undefined) : null,
+      store: toStoreSummary(
+        resolvedProfileId ? { ...store, seoProfileId: resolvedProfileId } : store,
+        this.verifiedStoreIds.has(trimmedId) ? true : undefined,
+      ),
     };
   }
 

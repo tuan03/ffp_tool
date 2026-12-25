@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 
+import { DraftAudit } from "./DraftAudit";
 import { AppIcon } from "../../shared/components/AppIcon";
 import { environment } from "../../config/environment";
 import { getCustomGptClient } from "../../modules/custom-gpt-seo";
@@ -175,6 +176,7 @@ export function SeoReviewPage({
     () => injectedRunner || getModuleApiRunner(environment),
     [injectedRunner],
   );
+  const [showSavedReviews, setShowSavedReviews] = useState(environment === "mock");
   const [products, setProducts] = useState<readonly SeoProductUiViewModel[]>(() => {
     if (typeof window !== "undefined" && window.sessionStorage) {
       try {
@@ -2283,28 +2285,34 @@ export function SeoReviewPage({
   }, [products, selectedIds]);
 
   return (
-    <div className="space-y-4">
-      <header className="flex items-center justify-between gap-8 border-b border-slate-200 pb-5 dark:border-slate-700">
+    <div className="space-y-3">
+      <header className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">SEO Review</h1>
-          <p className="mt-1.5 text-sm leading-6 text-slate-500 dark:text-slate-400">Xem lại kết quả SEO và đồng bộ Shopify. Luồng tự Sync không cần duyệt tại đây.</p>
+          <h1 className="text-xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">SEO Review</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {showSavedReviews ? "Kết quả SEO và lịch sử đồng bộ Shopify." : "Kiểm duyệt, chỉnh sửa và đăng bán sản phẩm Draft trên Shopify."}
+          </p>
         </div>
         <div className="shrink-0">
-          <label htmlFor="review-store" className="mb-1.5 block text-xs font-medium text-slate-500 dark:text-slate-400">Store đang xem</label>
-            <select id="review-store" value={effectiveStoreId} className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 max-w-80 px-3 py-2 text-sm text-slate-900 dark:text-slate-100"
-              onChange={event => {
-                const nextStore = event.target.value;
-                setSelectedIds(new Set()); setActiveProduct(null); setIsDrawerOpen(false); setIsEditModalOpen(false);
-                persistBrowserActiveStoreId(nextStore);
-                navigate(`/seo-review?storeId=${encodeURIComponent(nextStore)}`);
-              }}>
-              {!availableStores.some(store => store.storeId === effectiveStoreId) && <option value={effectiveStoreId}>{effectiveStoreId}</option>}
-              {availableStores.map(store => <option key={store.storeId} value={store.storeId}>{store.storeId} ({store.shopDomain})</option>)}
-            </select>
+          <label htmlFor="review-store" className="sr-only">Store đang xem</label>
+          <select
+            id="review-store"
+            value={effectiveStoreId}
+            className="h-9 max-w-80 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800 shadow-2xs transition hover:border-slate-300 focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            onChange={event => {
+              const nextStore = event.target.value;
+              setSelectedIds(new Set()); setActiveProduct(null); setIsDrawerOpen(false); setIsEditModalOpen(false);
+              persistBrowserActiveStoreId(nextStore);
+              navigate(`/seo-review?storeId=${encodeURIComponent(nextStore)}`);
+            }}
+          >
+            {!availableStores.some(store => store.storeId === effectiveStoreId) && <option value={effectiveStoreId}>{effectiveStoreId}</option>}
+            {availableStores.map(store => <option key={store.storeId} value={store.storeId}>{store.storeId} ({store.shopDomain})</option>)}
+          </select>
         </div>
       </header>
         {/* Other stores that have products in review queue */}
-        {otherStoresWithProducts.length > 0 && (
+        {showSavedReviews && otherStoresWithProducts.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-400">
             <span className="text-slate-500 dark:text-slate-400">Store khác có bản ghi:</span>
             {otherStoresWithProducts.map((os) => (
@@ -2327,6 +2335,8 @@ export function SeoReviewPage({
             ))}
           </div>
         )}
+      {!showSavedReviews ? <DraftAudit key={effectiveStoreId} store={effectiveStoreId} shopDomain={availableStores.find(s => s.storeId.toLowerCase() === effectiveStoreId)?.shopDomain} showHistory={()=>setShowSavedReviews(true)}/> : <>
+      {environment !== "mock" && <button type="button" className="text-blue-600" onClick={()=>setShowSavedReviews(false)}>← Kiểm duyệt Draft</button>}
       {/* Batch Actions & Filters Toolbar */}
       {environment !== "mock" && <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-600 dark:text-slate-400">
         <span>{catalog.isLoading ? "Đang tải danh sách Review…" : `${catalog.catalog?.total ?? 0} kết quả · Trang ${catalog.page} · Chọn sản phẩm để xem nội dung`}</span>
@@ -2519,6 +2529,7 @@ export function SeoReviewPage({
         onClose={() => setRequeueTargetIds(null)}
         onConfirm={handleRequeueConfirm}
       />
+      </>}
     </div>
   );
 }

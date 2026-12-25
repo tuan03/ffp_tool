@@ -577,3 +577,78 @@ test("handleStoreDeleteHttpRequest deletes store from registry and config file",
   }
 });
 
+test("registerStore rejects duplicate storeId with 409 instead of overwriting existing store", async () => {
+  const storeRegistry = new InMemoryStoreRegistry([
+    {
+      storeId: "jeminise-real",
+      shopDomain: "f4hgwc-hu.myshopify.com",
+      apiVersion: "2026-07",
+      auth: { type: "static", staticToken: "existing-token" },
+    },
+  ]);
+  const tokenProvider = new StaticAccessTokenProvider();
+  const throttleManager = new InMemoryThrottleManager();
+  const graphqlClient = new ShopifyGraphqlClient({ tokenProvider, throttleManager });
+  const controlPlane = new StoreControlPlane({ storeRegistry, tokenProvider, graphqlClient });
+
+  const { req, res, getResult } = createMockReqRes({
+    method: "POST",
+    url: "/api/stores/register",
+    body: {
+      storeId: "jeminise-real",
+      shopDomain: "other.myshopify.com",
+      seoProfileId: "jeminise-bedding",
+      auth: { type: "static_access_token", accessToken: "new-token" },
+      skipVerify: true,
+    },
+  });
+
+  await handleStoreRegistrationHttpRequest(req, res, controlPlane);
+  const result = getResult();
+  assert.equal(result.status, 409);
+  assert.equal(result.body.success, false);
+  const stillExisting = await storeRegistry.getStore("jeminise-real");
+  assert.equal(stillExisting?.shopDomain, "f4hgwc-hu.myshopify.com");
+});
+
+test("resolveProxyForCheck reuses saved password only for matching host and getStore infers legacy seoProfileId", async () => {
+  const storeRegistry = new InMemoryStoreRegistry([
+    {
+      storeId: "jeminise-real",
+      shopDomain: "f4hgwc-hu.myshopify.com",
+      apiVersion: "2026-07",
+      auth: { type: "static", staticToken: "existing-token" },
+      proxy: {
+        url: "http://45.134.95.39:53758",
+        username: "proxy-user",
+        password: "saved-proxy-password",
+        failClosed: true,
+      },
+    },
+  ]);
+  const tokenProvider = new StaticAccessTokenProvider();
+  const throttleManager = new InMemoryThrottleManager();
+  const graphqlClient = new ShopifyGraphqlClient({ tokenProvider, throttleManager });
+  const controlPlane = new StoreControlPlane({ storeRegistry, tokenProvider, graphqlClient });
+
+  const sameHost = await controlPlane.resolveProxyForCheck({
+    storeId: "jeminise-real",
+    url: "http://45.134.95.39:53758",
+    username: "proxy-user",
+  });
+  assert.equal(sameHost.password, "saved-proxy-password");
+  assert.equal(sameHost.usedSavedPassword, true);
+
+  const differentHost = await controlPlane.resolveProxyForCheck({
+    storeId: "jeminise-real",
+    url: "http://1.2.3.4:8080",
+    username: "proxy-user",
+  });
+  assert.equal(differentHost.password, undefined);
+  assert.equal(differentHost.usedSavedPassword, false);
+
+  const fetched = await controlPlane.getStore("jeminise-real");
+  assert.equal(fetched.store?.seoProfileId, "jeminise-bedding");
+});
+
+

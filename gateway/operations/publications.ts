@@ -12,6 +12,7 @@ interface PublicationPage {
 export interface ProductPublicationResult {
   readonly status: "completed" | "partial" | "failed";
   readonly channels: readonly { readonly id: string; readonly name: string; readonly published: boolean; readonly error?: string }[];
+  readonly excludedChannels?: readonly string[];
   readonly error?: string;
 }
 
@@ -24,6 +25,14 @@ const READ = `query ChannelStatus($id: ID!, $publicationId: ID!) {
 const PUBLISH = `mutation PublishChannel($id: ID!, $publicationId: ID!) {
   publishablePublish(id: $id, input: [{publicationId: $publicationId}]) { userErrors { message } }
 }`;
+const UNPUBLISH = `mutation UnpublishChannel($id: ID!, $publicationId: ID!) {
+  publishableUnpublish(id: $id, input: [{publicationId: $publicationId}]) { userErrors { message } }
+}`;
+
+export function isShopAppPublicationName(name: string): boolean {
+  const normalized = name.trim().toLowerCase();
+  return normalized === "shop" || normalized === "shop app";
+}
 
 function requireProductId(payload: unknown): string {
   const productId = typeof payload === "object" && payload !== null && "productId" in payload ? payload.productId : undefined;
@@ -40,6 +49,10 @@ export function previewProductPublishAll(payload: unknown): { readonly preview: 
 /** Discover current app/sales-channel publications, not market/B2B catalogs. */
 export async function executeProductPublishAll(store: StoreConfig, client: ShopifyGraphqlClient, payload: unknown): Promise<ProductPublicationResult> {
   const productId = requireProductId(payload);
+  const excludeShopApp =
+    typeof payload === "object" && payload !== null && "excludeShopApp" in payload
+      ? Boolean((payload as { readonly excludeShopApp?: unknown }).excludeShopApp)
+      : false;
   const channels = new Map<string, PublicationPage["publications"]["nodes"][number]>();
   const cursors = new Set<string>();
   let after: string | undefined;
@@ -56,12 +69,25 @@ export async function executeProductPublishAll(store: StoreConfig, client: Shopi
   } while (true);
   if (channels.size === 0) return { status: "failed", channels: [], error: "No accessible sales channels were found." };
   const outcomes: ProductPublicationResult["channels"][number][] = [];
+  const excludedChannels: string[] = [];
   for (const channel of channels.values()) {
+    const isExcluded = excludeShopApp && isShopAppPublicationName(channel.name);
     try {
       const variables = { id: productId, publicationId: channel.id };
       const read = () => client.query<{ product: { status: string; publishedOnPublication: boolean } | null }>(store, READ, variables);
       const before = await read();
       if (!before.product || before.product.status !== "ACTIVE") throw new Error("Product must exist and be ACTIVE before publishing.");
+      if (isExcluded) {
+        if (before.product.publishedOnPublication) {
+          const response = await client.query<{ publishableUnpublish: { userErrors: readonly { message: string }[] } | null }>(store, UNPUBLISH, variables, { isWrite: true });
+          if (!response.publishableUnpublish || response.publishableUnpublish.userErrors.length) {
+            throw new Error(response.publishableUnpublish?.userErrors.map(error => error.message).join("; ") || "Unpublication was not confirmed.");
+          }
+          if ((await read()).product?.publishedOnPublication) throw new Error("Channel unpublication was not confirmed.");
+        }
+        excludedChannels.push(channel.name);
+        continue;
+      }
       if (!before.product.publishedOnPublication) {
         const response = await client.query<{ publishablePublish: { userErrors: readonly { message: string }[] } | null }>(store, PUBLISH, variables, { isWrite: true });
         if (!response.publishablePublish || response.publishablePublish.userErrors.length) {
@@ -75,5 +101,10 @@ export async function executeProductPublishAll(store: StoreConfig, client: Shopi
         error: error instanceof GatewayError ? error.code : error instanceof Error ? error.message : "Publication failed." });
     }
   }
-  return { status: outcomes.every(channel => channel.published) ? "completed" : "partial", channels: outcomes };
+  const hasTargets = outcomes.length > 0;
+  return {
+    status: hasTargets && outcomes.every(channel => channel.published) ? "completed" : hasTargets ? "partial" : "failed",
+    channels: outcomes,
+    ...(excludedChannels.length > 0 ? { excludedChannels } : {}),
+  };
 }

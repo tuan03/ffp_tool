@@ -205,3 +205,46 @@ class OperatorAuthorizationTests(unittest.TestCase):
                     self.assertEqual(len(audits), 1)
                     self.assertEqual(audits[0].outcome, "denied")
                     self.assertEqual(audits[0].status_code, 401)
+
+    def test_signed_operator_session_cookie_is_accepted_and_browser_401_omits_basic_popup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            credentials = OperatorCredentials("operator", "fixture-secret")
+            with patch("engine.distributed.coordinator_server.find_project_root", return_value=root):
+                app = create_coordinator_app(
+                    database_url=f"sqlite:///{(root / 'cookie-auth.db').as_posix()}",
+                    operator_credentials=credentials,
+                )
+            with TestClient(app) as client:
+                # Non-browser 401 keeps WWW-Authenticate; browser fetch (Sec-Fetch-Mode) suppresses it.
+                cli_denied = client.get("/api/v1/clients")
+                self.assertEqual(cli_denied.status_code, 401)
+                self.assertIn("Basic", cli_denied.headers.get("www-authenticate", ""))
+
+                browser_denied = client.get("/api/v1/clients", headers={"Sec-Fetch-Mode": "cors"})
+                self.assertEqual(browser_denied.status_code, 401)
+                self.assertIsNone(browser_denied.headers.get("www-authenticate"))
+
+                valid_token = credentials.create_session_token(ttl_seconds=3600)
+                expired_token = credentials.create_session_token(ttl_seconds=-10)
+                self.assertEqual(
+                    client.get("/api/v1/clients", headers={"Cookie": f"ffp_operator_session={expired_token}"}).status_code,
+                    401,
+                )
+                self.assertEqual(
+                    client.get("/api/v1/clients", headers={"Cookie": f"ffp_operator_session={valid_token}x"}).status_code,
+                    401,
+                )
+                self.assertEqual(
+                    client.get("/api/v1/clients", headers={"Cookie": f"ffp_operator_session={valid_token}"}).status_code,
+                    200,
+                )
+                # Explicit logout sentinel blocks even a stale cached browser Basic Auth header.
+                self.assertEqual(
+                    client.get(
+                        "/api/v1/clients",
+                        auth=("operator", "fixture-secret"),
+                        headers={"Cookie": "ffp_operator_session=logged_out", "Sec-Fetch-Mode": "cors"},
+                    ).status_code,
+                    401,
+                )

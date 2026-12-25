@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   checkExternalSeoDraft, checkExternalSeoKeywords, extractEtsySeoContext, findPreaureumWalletReferences, findPreaureumWalletSubmissionViolations,
   getBlockingSeoKeywords,
-  getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isPreaureumHandbagProfile, researchExternalSeo,
+  getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isJeminiseExcludedBlanketText, isJeminiseProfile, isPreaureumHandbagProfile, researchExternalSeo,
   resolveStoreProfile, RETAIL_TITLE_GUIDANCE, validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
@@ -135,6 +135,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
         "Submit all independently justified eligible matches together. Report CLASSIFICATION_AMBIGUOUS only if the available evidence cannot distinguish mutually exclusive interpretations. When a candidate cannot meet its membership rules, proceed with other independently eligible collections if any. Use CLASSIFICATION_RULES_NOT_MET, CLASSIFICATION_RULES_UNSUPPORTED or CLASSIFICATION_UNRESOLVED when no eligible collection remains. Supply relevant catalog IDs and preserve SEO checkpoints when repairing.",
         "Choose a concise English physical product type. Use the exact spelling of an equivalent store type, including a TYPE value in the applicable collection, when it accurately names the observed product. Preserve fixedProductType when supplied. After viewing the images call job_search_taxonomy_categories and submit the exact best leaf taxonomyCategoryId. This is required even when retaining an existing category.",
         ...(walletPolicy ? ["For PreAureum leather handbags, preserve fixedProductType ('Leather Handbag') when supplied and prefer the Shopify leaf taxonomy category Satchel Bags when the observed product is a handbag. Report PRODUCT_IDENTITY_AMBIGUOUS only if the images clearly show a plain fabric/canvas tote or a wallet-only item without a handbag."] : []),
+        ...(isJeminiseProfile(storeProfile) ? ["For Jeminise Blanket products, accept ONLY indoor fleece, sherpa, or plush throw blankets. If the images show an outdoor picnic blanket/mat laid on grass or sand, a waterproof/sandproof or 3-layer ground mat, a foldable camping mat with a carry bag/strap/handle, a sleeping bag, or a heated/electric/weighted blanket, DO NOT force fixedProductType ('Blanket') and DO NOT call it an 'Outdoor Throw Blanket' — set reviewRequired: true so PRODUCT_IDENTITY_AMBIGUOUS stops the item for operator review."] : []),
         "Submit seoTagProfile as classification context (product, theme, audience, occasion). Leave unsupported theme, audience or occasion empty.",
         etsySource ? "Set isPersonalized true only when etsySource.personalization.auditStatus is verified_custom."
           : "Set isPersonalized true only when customizerAudit.resolvedStatus is verified_custom. For Amazon judge personalization from firstImageId only.",
@@ -220,6 +221,9 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           if (!Array.isArray(candidate.excludedSceneEntities)) reasons.push("MISSING_SCENE_EXCLUSIONS");
           const identity = validated.understanding.physicalProductIdentity.trim();
           if (!identity || identity.toLowerCase() === "unknown") reasons.push("UNKNOWN_PRODUCT_IDENTITY");
+          if (isJeminiseProfile(job.input.storeProfile) && isJeminiseExcludedBlanketText(identity)) {
+            reasons.push("IDENTITY_REVIEW_REQUIRED");
+          }
           if (reasons.length) throw new SeoWorkerError("PRODUCT_IDENTITY_AMBIGUOUS", reasons);
           return isPreaureumHandbagProfile(job.input.storeProfile)
             ? { ...candidate, physicalProductIdentity: identity }
@@ -268,6 +272,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           : undefined;
         const verifiedPersonalization = (customizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus) === "verified_custom";
         const violations = checkExternalSeoDraft(job.input, payload.draft, job.checkpoints.analysis, verifiedPersonalization);
+        if (violations.seoTitle.length) throw new SeoWorkerError("SEO_TITLE_SAME_AS_PRODUCT_TITLE", violations.seoTitle.slice(0, 5));
         if (violations.description.length) throw new SeoWorkerError("SEO_DESCRIPTION_POLICY", violations.description.slice(0, 20));
         if (violations.personalization.length) throw new SeoWorkerError("SEO_PERSONALIZATION_UNVERIFIED", violations.personalization.slice(0, 20));
         // Ignore unsolicited size edits for Auto SEO, legacy jobs and dedicated profiles.

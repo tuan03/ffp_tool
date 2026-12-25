@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <script src="/theme-init.js"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Đăng nhập · FFP Tool</title>
+    <link rel="icon" type="image/png" sizes="256x256" href="/ffp-logo.png" />
+    <style>
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --border: #e2e8f0;
+        --border-strong: #cbd5e1;
+        --text: #0f172a;
+        --text-secondary: #475569;
+        --text-muted: #64748b;
+        --input-bg: #ffffff;
+        --focus-ring: rgba(15, 23, 42, 0.12);
+        --focus-border: #0f172a;
+        --btn-bg: #0f172a;
+        --btn-bg-hover: #1e293b;
+        --btn-text: #ffffff;
+        --ghost-hover: #f1f5f9;
+        --error-bg: #fef2f2;
+        --error-border: #fecaca;
+        --error-text: #b91c1c;
+        --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
+      }
+
+      html[data-theme="dark"] {
+        --bg: #09090b;
+        --surface: #111318;
+        --border: #27272a;
+        --border-strong: #3f3f46;
+        --text: #f4f4f5;
+        --text-secondary: #a1a1aa;
+        --text-muted: #71717a;
+        --input-bg: #09090b;
+        --focus-ring: rgba(244, 244, 245, 0.14);
+        --focus-border: #e4e4e7;
+        --btn-bg: #f4f4f5;
+        --btn-bg-hover: #e4e4e7;
+        --btn-text: #09090b;
+        --ghost-hover: #18181b;
+        --error-bg: rgba(127, 29, 29, 0.28);
+        --error-border: rgba(248, 113, 113, 0.35);
+        --error-text: #fca5a5;
+        --shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100dvh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        font-size: 14px;
+        line-height: 1.5;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      .page {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px 16px 8vh;
+        position: relative;
+      }
+
+      .theme-toggle {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        height: 36px;
+        padding: 0 12px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text-secondary);
+        font: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+      }
+
+      .theme-toggle:hover {
+        background: var(--ghost-hover);
+        color: var(--text);
+      }
+
+      .theme-toggle:focus-visible {
+        outline: none;
+        border-color: var(--focus-border);
+        box-shadow: 0 0 0 3px var(--focus-ring);
+      }
+
+      .container {
+        width: 100%;
+        max-width: 376px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin-bottom: 20px;
+      }
+
+      .brand img {
+        width: 30px;
+        height: 30px;
+        border-radius: 6px;
+        display: block;
+      }
+
+      .brand-name {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: var(--text);
+        line-height: 1.2;
+      }
+
+      .brand-sub {
+        font-size: 12px;
+        color: var(--text-muted);
+        line-height: 1.3;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 28px;
+        box-shadow: var(--shadow);
+      }
+
+      .card-header {
+        margin-bottom: 22px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        color: var(--text);
+        line-height: 1.3;
+      }
+
+      .subtitle {
+        margin: 4px 0 0;
+        font-size: 13px;
+        color: var(--text-muted);
+      }
+
+      .form {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      label {
+        font-size: 13px;
+        font-weight: 500;
+        color: var(--text-secondary);
+      }
+
+      .input-wrap {
+        position: relative;
+        display: flex;
+        align-items: center;
+      }
+
+      input[type="text"],
+      input[type="password"] {
+        width: 100%;
+        height: 40px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--input-bg);
+        color: var(--text);
+        font: inherit;
+        font-size: 14px;
+        transition: border-color 140ms ease, box-shadow 140ms ease;
+      }
+
+      input[type="text"]:hover,
+      input[type="password"]:hover {
+        border-color: var(--border-strong);
+      }
+
+      input[type="text"]:focus,
+      input[type="password"]:focus {
+        outline: none;
+        border-color: var(--focus-border);
+        box-shadow: 0 0 0 3px var(--focus-ring);
+      }
+
+      input:-webkit-autofill,
+      input:-webkit-autofill:hover,
+      input:-webkit-autofill:focus {
+        -webkit-text-fill-color: var(--text);
+        -webkit-box-shadow: 0 0 0 1000px var(--input-bg) inset;
+        transition: background-color 9999s ease-out 0s;
+      }
+
+      .input-password {
+        padding-right: 54px;
+      }
+
+      .toggle-password {
+        position: absolute;
+        right: 6px;
+        height: 28px;
+        padding: 0 8px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--text-muted);
+        font: inherit;
+        font-size: 12px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: color 120ms ease, background-color 120ms ease;
+      }
+
+      .toggle-password:hover {
+        color: var(--text);
+        background: var(--ghost-hover);
+      }
+
+      .toggle-password:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 2px var(--focus-ring);
+      }
+
+      .remember-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 2px;
+      }
+
+      .remember-row input[type="checkbox"] {
+        width: 15px;
+        height: 15px;
+        margin: 0;
+        accent-color: var(--btn-bg);
+        cursor: pointer;
+      }
+
+      .remember-row label {
+        font-size: 13px;
+        font-weight: 400;
+        color: var(--text-secondary);
+        cursor: pointer;
+        user-select: none;
+      }
+
+      .error-box {
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--error-border);
+        background: var(--error-bg);
+        color: var(--error-text);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+
+      .error-box[hidden] {
+        display: none;
+      }
+
+      .submit-btn {
+        height: 40px;
+        width: 100%;
+        margin-top: 4px;
+        border: none;
+        border-radius: 8px;
+        background: var(--btn-bg);
+        color: var(--btn-text);
+        font: inherit;
+        font-size: 14px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 140ms ease, opacity 140ms ease;
+      }
+
+      .submit-btn:hover:not(:disabled) {
+        background: var(--btn-bg-hover);
+      }
+
+      .submit-btn:focus-visible {
+        outline: none;
+        box-shadow: 0 0 0 3px var(--focus-ring);
+      }
+
+      .submit-btn:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+
+      @media (max-width: 440px) {
+        .card {
+          padding: 22px 20px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="page">
+      <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Đổi giao diện sáng tối"></button>
+
+      <main class="container">
+        <div class="brand">
+          <img src="/ffp-logo.png" alt="" width="30" height="30" />
+          <div>
+            <div class="brand-name">FFP Tool</div>
+            <div class="brand-sub">Không gian vận hành</div>
+          </div>
+        </div>
+
+        <section class="card" aria-labelledby="login-heading">
+          <header class="card-header">
+            <h1 id="login-heading">Đăng nhập</h1>
+            <p class="subtitle">Nhập tài khoản vận hành để tiếp tục.</p>
+          </header>
+
+          <form id="login-form" class="form" method="post" action="/api/auth/login" autocomplete="on" novalidate>
+            <input type="hidden" id="next-input" name="next" value="/" />
+
+            <div class="field">
+              <label for="username">Tên đăng nhập</label>
+              <input
+                id="username"
+                name="username"
+                type="text"
+                autocomplete="username"
+                autocapitalize="none"
+                spellcheck="false"
+                required
+                autofocus
+              />
+            </div>
+
+            <div class="field">
+              <label for="password">Mật khẩu</label>
+              <div class="input-wrap">
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  class="input-password"
+                  autocomplete="current-password"
+                  required
+                />
+                <button
+                  type="button"
+                  id="toggle-password"
+                  class="toggle-password"
+                  aria-label="Hiện mật khẩu"
+                  aria-pressed="false"
+                >
+                  Hiện
+                </button>
+              </div>
+            </div>
+
+            <div class="remember-row">
+              <input id="remember" name="remember" type="checkbox" value="1" checked />
+              <label for="remember">Ghi nhớ đăng nhập (30 ngày)</label>
+            </div>
+
+            <div id="error-box" class="error-box" role="alert" aria-live="polite" hidden></div>
+
+            <button type="submit" id="submit-btn" class="submit-btn">Đăng nhập</button>
+          </form>
+        </section>
+      </main>
+    </div>
+
+    <script>
+      (() => {
+        const THEME_KEY = "ffp_theme";
+        const LAST_USER_KEY = "ffp_login_last_username";
+        const themeToggle = document.getElementById("theme-toggle");
+        const form = document.getElementById("login-form");
+        const nextInput = document.getElementById("next-input");
+        const usernameInput = document.getElementById("username");
+        const passwordInput = document.getElementById("password");
+        const togglePasswordBtn = document.getElementById("toggle-password");
+        const errorBox = document.getElementById("error-box");
+        const submitBtn = document.getElementById("submit-btn");
+
+        function syncThemeButton() {
+          const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+          themeToggle.textContent = isDark ? "Tối" : "Sáng";
+          themeToggle.setAttribute("aria-pressed", String(isDark));
+          themeToggle.setAttribute("title", isDark ? "Chuyển sang chế độ sáng" : "Chuyển sang chế độ tối");
+        }
+
+        syncThemeButton();
+
+        themeToggle.addEventListener("click", () => {
+          const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          document.documentElement.setAttribute("data-theme", next);
+          document.documentElement.style.colorScheme = next;
+          try {
+            localStorage.setItem(THEME_KEY, next);
+          } catch {}
+          syncThemeButton();
+        });
+
+        function resolveNextDestination() {
+          const rawSearch = window.location.search || "";
+          let candidate = "";
+          if (rawSearch.startsWith("?next=")) {
+            candidate = rawSearch.slice(6);
+            if (candidate.startsWith("%2F") || candidate.startsWith("%2f")) {
+              try {
+                candidate = decodeURIComponent(candidate);
+              } catch {
+                candidate = "";
+              }
+            }
+          } else {
+            candidate = new URLSearchParams(rawSearch).get("next") || "";
+          }
+          if (
+            !candidate ||
+            !candidate.startsWith("/") ||
+            candidate.startsWith("//") ||
+            candidate.startsWith("/\\") ||
+            candidate === "/login" ||
+            candidate.startsWith("/login?") ||
+            candidate.startsWith("/login.html")
+          ) {
+            return "/";
+          }
+          return candidate;
+        }
+
+        const nextDestination = resolveNextDestination();
+        nextInput.value = nextDestination;
+
+        function showError(message) {
+          errorBox.textContent = message;
+          errorBox.hidden = false;
+        }
+
+        function clearError() {
+          errorBox.textContent = "";
+          errorBox.hidden = true;
+        }
+
+        // Surface server-side form login errors returned via 303 redirect and keep the username filled.
+        const searchParams = new URLSearchParams(window.location.search || "");
+        const errorCode = searchParams.get("error");
+        if (errorCode) {
+          showError(
+            errorCode === "required"
+              ? "Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu."
+              : "Tên đăng nhập hoặc mật khẩu không đúng."
+          );
+          try {
+            const previousUser = sessionStorage.getItem(LAST_USER_KEY) || "";
+            if (previousUser && !usernameInput.value) {
+              usernameInput.value = previousUser;
+              passwordInput.focus();
+            }
+          } catch {}
+          const cleanUrl = nextDestination !== "/" ? "/login?next=" + encodeURIComponent(nextDestination) : "/login";
+          try {
+            window.history.replaceState(null, "", cleanUrl);
+          } catch {}
+        } else {
+          try {
+            sessionStorage.removeItem(LAST_USER_KEY);
+          } catch {}
+        }
+
+        // If already authenticated (or auth not required), continue straight to the workspace.
+        fetch("/api/auth/session", { credentials: "same-origin", cache: "no-store" })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((data) => {
+            if (data && (data.authenticated === true || data.authRequired === false)) {
+              window.location.replace(nextDestination);
+            }
+          })
+          .catch(() => {});
+
+        togglePasswordBtn.addEventListener("click", () => {
+          const isHidden = passwordInput.type === "password";
+          passwordInput.type = isHidden ? "text" : "password";
+          togglePasswordBtn.textContent = isHidden ? "Ẩn" : "Hiện";
+          togglePasswordBtn.setAttribute("aria-label", isHidden ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+          togglePasswordBtn.setAttribute("aria-pressed", String(isHidden));
+          passwordInput.focus();
+        });
+
+        usernameInput.addEventListener("input", clearError);
+        passwordInput.addEventListener("input", clearError);
+
+        let isSubmitting = false;
+        form.addEventListener("submit", (event) => {
+          if (isSubmitting) {
+            event.preventDefault();
+            return;
+          }
+          clearError();
+
+          const username = usernameInput.value.trim();
+          const password = passwordInput.value;
+          if (!username || !password) {
+            event.preventDefault();
+            showError("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
+            (username ? passwordInput : usernameInput).focus();
+            return;
+          }
+
+          usernameInput.value = username;
+          try {
+            sessionStorage.setItem(LAST_USER_KEY, username);
+          } catch {}
+          isSubmitting = true;
+          submitBtn.textContent = "Đang đăng nhập...";
+          // Allow native POST form submission so browser Password Managers reliably
+          // offer to save and autofill credentials on this origin.
+        });
+      })();
+    </script>
+  </body>
+</html>

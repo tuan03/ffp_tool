@@ -123,6 +123,10 @@ export {
   isPreaureumHandbagProfile,
 } from "./internal/store-profiles/preaureum-wallet-policy";
 export {
+  isJeminiseProfile,
+  isJeminiseExcludedBlanketText,
+} from "./internal/store-profiles/jeminise-bedding-profile";
+export {
   DEFAULT_STAGE_TIMEOUTS_MS,
   DEFAULT_OVERALL_TIMEOUT_MS,
   getStageTimeoutMs,

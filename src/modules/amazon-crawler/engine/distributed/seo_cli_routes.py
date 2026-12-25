@@ -6,6 +6,8 @@ import uuid
 from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
+from .draft_audit import install_audit
+from .draft_audit_mcp import review_rpc
 from .operator_authorization import OperatorCredentials
 from .seo_cli_gateway import GatewayError, extract_mcp_error, scoped_rpc
 
@@ -23,7 +25,9 @@ class BatchRequest(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=128)
     effort: str | None = Field(default=None, max_length=24)
     requestId: uuid.UUID
-    mode: Literal["waiting", "attention", "selected"]
+    mode: Literal["waiting", "attention", "selected", "audit"]
+    draftIds: list[str] | None = Field(default=None, max_length=5000)
+    feedback: dict | None = None
     query: str = Field(default="", max_length=250)
     jobId: str = Field(default="", max_length=200)
     quantity: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
@@ -31,6 +35,25 @@ class BatchRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_selection(self):
+        if self.mode == "audit":
+            if not self.draftIds or not self.runner or self.jobs or self.quantity or self.jobId or self.query:
+                raise ValueError("Choose review products and a CLI")
+            if self.feedback:
+                if not isinstance(self.feedback.get("revisions"), dict):
+                    raise ValueError("Invalid feedback")
+                if "items" in self.feedback:
+                    items = self.feedback.get("items")
+                    if (not isinstance(items, list) or not items or len(items) > 50
+                            or any(not isinstance(it, dict) or not isinstance(it.get("field"), str)
+                                   or not it["field"].strip() or not isinstance(it.get("text"), str)
+                                   or not it["text"].strip() or len(it["text"]) > 2000 for it in items)):
+                        raise ValueError("Invalid feedback")
+                elif (not isinstance(self.feedback.get("text"), str)
+                        or not self.feedback["text"].strip() or len(self.feedback["text"]) > 2000
+                        or not isinstance(self.feedback.get("field"), str) or not self.feedback["field"].strip()):
+                    raise ValueError("Invalid feedback")
+        elif self.draftIds or self.feedback:
+            raise ValueError("Review parameters require audit mode")
         if (self.mode == "selected") != (self.jobs is not None):
             raise ValueError("Explicit selections require selected mode and at least one job")
         if self.jobs and (self.query or self.jobId or len({job.id for job in self.jobs}) != len(self.jobs)):
@@ -62,6 +85,8 @@ def install_seo_cli(app, service, notify, require_actor):
     async def gateway_failed(request, error):
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": str(error)}, status_code=409)
+
+    install_audit(router, service, operator)
 
     @router.get("/{store}")
     def snapshot(store: str, mode: Literal["waiting", "attention"] | None = None,
@@ -137,6 +162,8 @@ def install_seo_cli(app, service, notify, require_actor):
         if not auth.startswith("Bearer ") or len(auth) > 128:
             raise HTTPException(403)
         token, lease = await asyncio.to_thread(service.access, str(batch_id), auth[7:])
+        if action == "progress" and lease.get("audit"):
+            return await asyncio.to_thread(review_rpc, service, str(batch_id), auth[7:])
         if action == "progress":
             run = await asyncio.to_thread(service.gateway.tool, token, "run_status", runId=lease["runId"])
             if run["successful"] == 1:
@@ -164,6 +191,8 @@ def install_seo_cli(app, service, notify, require_actor):
             raise HTTPException(400)
         if "id" not in message:
             return Response(status_code=202)
+        if lease.get("audit"):
+            return await asyncio.to_thread(review_rpc, service, str(batch_id), auth[7:], message)
         params = message.get("params", {})
         if message.get("method") == "tools/call" and params.get("name") == "job_report_blocker":
             arguments = params.get("arguments", {})

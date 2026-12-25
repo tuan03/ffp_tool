@@ -99,8 +99,10 @@ For each job:
    unchanged display labels. Preserve actual sizes and offered choices.
 8. Write title/description/SEO/AEO and one alt per image, following the store policy.
    Title and SEO title must name the actual physical product; artwork/design alone
-   is not its identity. Respect title/SEO title <=70, meta <=160 and alt <=125
-   characters, plus tighter store limits. AEO summary: 40–70 words; FAQ: 3–5 entries.
+   is not its identity. Keep `productSeoTitle` distinct from `productTitle`
+   (Shopify clears `seo.title` when identical to `product.title`). Respect
+   title/SEO title <=70, meta <=160 and alt <=125 characters, plus tighter store
+   limits. AEO summary: 40–70 words; FAQ: 3–5 entries.
    Server builds AEO HTML/JSON-LD. A visual-design-only description policy excludes
    material, dimensions, care, construction, feel/performance and product formats
    from `intro`, `bullets`, `guidance`, `closing`, even when scoped metadata exists.

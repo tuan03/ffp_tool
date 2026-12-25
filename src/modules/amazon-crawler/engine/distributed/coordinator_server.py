@@ -1094,7 +1094,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
             return "public"
         if operator_credentials is None:
             raise HTTPException(status_code=503, detail="Crawler operator authorization is unavailable.")
-        if not operator_credentials.accepts(request.headers.get("authorization", "")):
+        if not operator_credentials.accepts_request(request.headers):
             raise HTTPException(status_code=401, detail="Operator authorization is required.")
         return operator_credentials.username
 
@@ -2723,7 +2723,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     signing_key = verified_key(seo_challenge, message.get("seoCliProof"))
                     if message.get("seoCliVersion") == 1 and signing_key:
                         models, efforts = model_catalog(message.get("discoveryModels"), message.get("discoveryEfforts"))
-                        seo_cli.online[client_id] = {"key": signing_key, "name": str(hello.get("displayName") or client_id)[:200],
+                        seo_cli.online[client_id] = {"key": signing_key, "audit": message.get("draftAuditVersion") == 1, "name": str(hello.get("displayName") or client_id)[:200],
                                                      "models": models, "efforts": efforts}
                     else:
                         seo_cli.online.pop(client_id, None)

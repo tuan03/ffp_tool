@@ -23,6 +23,12 @@ import { createCategoryMetafieldService } from "./seo-worker/category-metafield-
 import { createAutoSeoTagService } from "./seo-worker/auto-seo-tag-service";
 import { serveStaticFile } from "./static-server";
 
+import { handleDraftAudit } from "./draft-audit";
+import {
+  handleOperatorAuthHttp,
+  isOperatorSessionCookieAuthorized,
+  isOperatorSessionLoggedOut,
+} from "./operator-session";
 import { GatewayDispatcher } from "./dispatcher";
 import { handleAutoSeoEligibilityHttpRequest, handleAutoSeoHttpRequest } from "./auto-seo-handler";
 import { handleAmazonReviewsHttpRequest } from "./amazon-reviews-handler";
@@ -224,12 +230,35 @@ export function startGatewayServer(
 
   const server = http.createServer(async (req, res) => {
     const url = req.url || "/";
+    if (url === "/internal/draft-audit") {
+      if (req.method !== "POST" || !authToken || req.headers.authorization !== "Bearer " + authToken ||
+          !["127.0.0.1","::1","::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) {
+        res.writeHead(403).end();
+        return;
+      }
+      syncStores();
+      await handleDraftAudit(req, res, dispatcher, graphqlClient, id => storeRegistry.getStore(id));
+      return;
+    }
     const hasOperatorAuthentication = Boolean(operatorUsername && operatorPassword);
+    const isExplicitlyLoggedOut = isOperatorSessionLoggedOut(req.headers.cookie);
     const isAuthenticatedOperator = Boolean(
       operatorUsername &&
       operatorPassword &&
-      isOperatorAuthorized(req.headers.authorization, operatorUsername, operatorPassword),
+      !isExplicitlyLoggedOut &&
+      (isOperatorAuthorized(req.headers.authorization, operatorUsername, operatorPassword) ||
+        isOperatorSessionCookieAuthorized(req.headers.cookie, operatorUsername, operatorPassword)),
     );
+    const hasDirectGatewayKey = Boolean(authToken && isGatewayAuthorized(req.headers, authToken));
+    if (url.startsWith("/api/auth/")) {
+      const handled = await handleOperatorAuthHttp(req, res, {
+        operatorUsername,
+        operatorPassword,
+        isAuthenticatedOperator,
+        hasDirectGatewayKey,
+      });
+      if (handled) return;
+    }
     if (isAuthenticatedOperator && authToken) req.headers["x-gateway-key"] = authToken;
     if (authToken && isSameOriginRequest(req.headers) && !req.headers["x-gateway-key"] && !req.headers["authorization"]) {
       req.headers["x-gateway-key"] = authToken;
@@ -530,7 +559,7 @@ export function startGatewayServer(
     }
 
     if (url === "/api/proxy/check" || url.startsWith("/api/proxy/check?")) {
-      await handleProxyCheckHttpRequest(req, res, { authToken, maxBodyBytes });
+      await handleProxyCheckHttpRequest(req, res, { authToken, maxBodyBytes, controlPlane: storeControlPlane });
       return;
     }
 

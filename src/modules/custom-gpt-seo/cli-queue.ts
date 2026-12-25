@@ -8,7 +8,7 @@ const snapshot = z.object({
   machines: z.array(z.object({ profile: profile.nullish(), lanes: z.array(profile.extend({ busyStore: z.string().nullish() })).optional(),
     id: z.string(), name: z.string(), enabled: z.boolean(), granted: z.boolean(), busyStore: z.string().nullish(),
     models: z.record(z.string(), z.array(z.string())), efforts: z.record(z.string(), z.record(z.string(), effort)) })),
-  batches: z.array(z.object({ agentName: z.string().optional(), runner: z.string().optional(), effort: z.string().nullish(), id: z.string(), status: z.string(), agent: z.string(), model: z.string(),
+  batches: z.array(z.object({ audit: z.boolean().optional(), agentName: z.string().optional(), runner: z.string().optional(), effort: z.string().nullish(), id: z.string(), status: z.string(), agent: z.string(), model: z.string(),
     current: z.string().nullable(), productLabel: z.string().optional(),
     lastToolError: z.object({ tool: z.string(), code: z.string(), summary: z.string(), at: z.number().optional() }).nullish(),
     diagnostic: z.string().nullish(),
@@ -105,7 +105,7 @@ export async function readCliQueue(store: string, mode: "waiting" | "attention" 
   const filters = mode ? "?" + new URLSearchParams({ mode, query }) : "";
   const parsed = snapshot.safeParse(await request(store, filters, undefined, signal));
   if (!parsed.success) throw new Error("Chưa đọc được danh sách sản phẩm đã giao. Hãy làm mới SEO Queue.");
-  return parsed.data;
+  return { ...parsed.data, batches: parsed.data.batches.filter(batch => !batch.audit) };
 }
 
 export async function startCliQueue(store: string, body: unknown): Promise<number> {

@@ -4646,6 +4646,9 @@ class CoordinatorStore(CoordinatorObservability):
                 job = session.get(CrawlJob, item.job_id)
                 settings = dict(job.settings or {}) if job is not None and isinstance(job.settings, dict) else {}
                 effective_store_id = str(review.get("storeId") or settings.get("storeId") or "").strip()
+                if not pipeline_result.get("noOp"):
+                    from .draft_audit import register
+                    register(session, effective_store_id, item, product_id, now_iso)
                 self._upsert_shopify_link(
                     session,
                     item=item,
@@ -5028,6 +5031,9 @@ class CoordinatorStore(CoordinatorObservability):
                     "sourceKey": item.source_key,
                     "productId": product_id or None,
                 }
+            if item.status == "completed" and product_id and not shopify_result.get("noOp"):
+                from .draft_audit import register
+                register(session, store_id, item, product_id, review.get("syncedAt") or utc_iso(item.completed_at))
             self._event(session, item.job_id, "product_completed", {
                 "productItemId": item.id,
                 "sourceKey": item.source_key,

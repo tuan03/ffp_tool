@@ -6,6 +6,17 @@ export function isJeminiseBeddingProduct(profileId: string | undefined, hasBeddi
   return profileId === "jeminise-bedding" && hasBeddingPolicy;
 }
 
+const JEMINISE_EXCLUDED_OUTDOOR_BLANKET_RE =
+  /\b(?:picnic\s+(?:blankets?|mats?|rugs?|towels?)|camping\s+(?:mats?|pads?|sleeping\s+pads?|ground\s+sheets?)|beach\s+(?:blankets?|mats?)|outdoor\s+(?:picnic|camping|ground|throw)\s+(?:blankets?|mats?)|waterproof\s+(?:picnic|camping|outdoor|beach|ground)\s+(?:blankets?|mats?)|sand[\s-]*proof|waterproof\s+backing|carry(?:ing)?\s+(?:bag|strap|handle)|sleeping\s+bags?|(?:heated|electric|weighted)\s+blankets?|pet\s+(?:mats?|pads?|beds?))\b/i;
+
+export function isJeminiseProfile(profile: Pick<SeoStoreProfile, "profileId"> | undefined): boolean {
+  return profile?.profileId === "jeminise-bedding";
+}
+
+export function isJeminiseExcludedBlanketText(value: string | undefined): boolean {
+  return typeof value === "string" && JEMINISE_EXCLUDED_OUTDOOR_BLANKET_RE.test(value);
+}
+
 export const JEMINISE_BEDDING_PROFILE: SeoStoreProfile = Object.freeze({
   profileId: "jeminise-bedding",
   profileVersion: "2.2.0",
@@ -21,6 +32,7 @@ export const JEMINISE_BEDDING_PROFILE: SeoStoreProfile = Object.freeze({
     "The pipeline prepends the configured three-style paragraph for products whose type is Bedding; do not repeat or rewrite that paragraph.",
     "After the configured paragraph, write the Shopify product description only about the visible artwork, distinctive visual details, aesthetic appeal, and grounded reasons the design may interest a shopper.",
     "Outside the configured paragraph, do not mention materials, dimensions, care, construction, product formats, or Comforter, Quilt, Duvet Cover, or Blanket in the Shopify product description.",
+    "Blanket products for Jeminise are indoor fleece/sherpa/plush throw blankets only: if images show an outdoor picnic blanket/mat, waterproof camping mat, foldable mat with carry bag/strap, beach mat, sleeping bag, or heated/electric/weighted blanket, set reviewRequired: true to block via PRODUCT_IDENTITY_AMBIGUOUS instead of calling it an Outdoor Throw Blanket.",
   ]),
   prohibitedClaims: Object.freeze([
     "Do not infer size, materials, care, construction, or personalization from images alone.",

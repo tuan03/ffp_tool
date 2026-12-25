@@ -4,11 +4,17 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hashlib
 import hmac
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+
+OPERATOR_SESSION_COOKIE_NAME = "ffp_operator_session"
+OPERATOR_SESSION_LOGGED_OUT_VALUE = "logged_out"
+_SESSION_SIGNING_DOMAIN = b"ffp-operator-session-v1"
 
 from fastapi.responses import JSONResponse
 from sqlalchemy import DateTime, Integer, String
@@ -38,6 +44,58 @@ class OperatorCredentials:
             return False
         expected = f"{self.username}:{self.password}".encode("utf-8")
         return hmac.compare_digest(supplied, expected)
+
+    def _session_signing_key(self) -> bytes:
+        return hmac.new(
+            _SESSION_SIGNING_DOMAIN,
+            f"{self.username}\0{self.password}".encode("utf-8"),
+            hashlib.sha256,
+        ).digest()
+
+    def create_session_token(self, *, ttl_seconds: int = 86400, now: float | None = None) -> str:
+        expires_at = int((now if now is not None else time.time()) + ttl_seconds)
+        signature = hmac.new(
+            self._session_signing_key(),
+            f"v1.{self.username}.{expires_at}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return f"v1.{expires_at}.{signature}"
+
+    @staticmethod
+    def _extract_session_cookie(cookie_header: str) -> str:
+        if not cookie_header or len(cookie_header) > 16384:
+            return ""
+        for segment in cookie_header.split(";"):
+            key, sep, value = segment.strip().partition("=")
+            if sep and key.strip() == OPERATOR_SESSION_COOKIE_NAME:
+                return value.strip()
+        return ""
+
+    def accepts_cookie(self, cookie_header: str, *, now: float | None = None) -> bool:
+        token = self._extract_session_cookie(cookie_header)
+        if not token or token == OPERATOR_SESSION_LOGGED_OUT_VALUE or len(token) > 256:
+            return False
+        parts = token.split(".")
+        if len(parts) != 3 or parts[0] != "v1":
+            return False
+        if not parts[1].isdigit() or not re.fullmatch(r"[0-9a-f]{64}", parts[2]):
+            return False
+        expires_at = int(parts[1])
+        current_seconds = int(now if now is not None else time.time())
+        if expires_at <= current_seconds:
+            return False
+        expected = hmac.new(
+            self._session_signing_key(),
+            f"v1.{self.username}.{expires_at}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return hmac.compare_digest(parts[2], expected)
+
+    def accepts_request(self, headers) -> bool:
+        cookie_header = headers.get("cookie", "")
+        if self._extract_session_cookie(cookie_header) == OPERATOR_SESSION_LOGGED_OUT_VALUE:
+            return False
+        return self.accepts(headers.get("authorization", "")) or self.accepts_cookie(cookie_header)
 
 
 class OperatorAudit(Base):
@@ -82,7 +140,7 @@ def install_operator_authorization(app, sessions, credentials: OperatorCredentia
         if path in {"/api/v1/health", "/api/v1/ready", "/api/v1/agent-release", "/api/v1/operator/security"} or path.startswith(("/api/v1/worker/", "/api/v1/internal/")):
             # These have distinct worker/pipeline contracts, not operator rights.
             return await call_next(request)
-        operator_authenticated = bool(credentials and credentials.accepts(request.headers.get("authorization", "")))
+        operator_authenticated = bool(credentials and credentials.accepts_request(request.headers))
         review_authorization = getattr(app.state, "review_image_authorization", None)
         bridge_authenticated = bool(callable(review_authorization) and review_authorization(
             request.scope, request.headers.get("x-bridge-token", "")))
@@ -130,8 +188,10 @@ def install_operator_authorization(app, sessions, credentials: OperatorCredentia
             # No management side effect when mandatory audit cannot be persisted.
             return JSONResponse({"error": {"code": "OPERATOR_AUDIT_UNAVAILABLE"}}, status_code=503)
         if not allowed:
-            return JSONResponse({"error": {"code": denial_reason}}, status_code=denial_status,
-                headers={"WWW-Authenticate": 'Basic realm="FFP Operator"', "X-Request-Id": audit_id})
+            headers = {"X-Request-Id": audit_id}
+            if not request.headers.get("sec-fetch-mode"):
+                headers["WWW-Authenticate"] = 'Basic realm="FFP Operator"'
+            return JSONResponse({"error": {"code": denial_reason}}, status_code=denial_status, headers=headers)
         try:
             request.state.operator_audit_id = audit_id
             response = await call_next(request)

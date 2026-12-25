@@ -372,7 +372,7 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
   assert.ok(context.customizerAudit);
   const draft = { draft: { productTitle: "Floral blanket", intro: "A floral design.", closing: "Choose your name.",
     bullets: [{ label: "Motif", text: "Flowers" }, { label: "Detail", text: "Name panel" }],
-    productSeoTitle: "Floral blanket", productSeoDescription: "A blanket with a floral name panel.",
+    productSeoTitle: "Custom Floral Name Blanket", productSeoDescription: "A blanket with a floral name panel.",
     aeo_quick_summary: "A floral blanket.", aeo_faq: ["Design?", "Motif?", "Detail?"].map(question => ({ question, answer: "Floral." })) }, alts: {} };
   await assert.rejects(workflow.submit("token", lease, "missing", draft),
     (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_REQUIRED");
@@ -400,4 +400,103 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
   } finally { await client.close(); await server.close(); }
   assert.deepEqual((saved as { customizerAudit: { normalizedCustomization: unknown } }).customizerAudit.normalizedCustomization, current);
   assert.equal((saved as { customizerAudit: { auditStatus: unknown } }).customizerAudit.auditStatus, "verified_custom");
+});
+
+test("SEO submission rejects productSeoTitle identical to productTitle so Shopify does not clear seo.title", async () => {
+  const mainImageId = "image-a123abcd";
+  const target = job(mainImageId);
+  const repository = {
+    checkpointReceipt: async () => null,
+    readJob: async () => target,
+    saveCheckpoint: async () => ({ status: "VALIDATING" }),
+  } as unknown as SeoWorkerRepository;
+  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined });
+  const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
+  const context = await workflow.context("token", lease);
+  assert.ok(context.customizerAudit);
+  const sameTitleSubmission = {
+    draft: {
+      productTitle: "Rose Cross and Butterfly Handbag",
+      productSeoTitle: "  rose cross and butterfly handbag ",
+      intro: "A floral cross design.",
+      closing: "Explore this artwork.",
+      bullets: [{ label: "Motif", text: "Roses and cross" }],
+      productSeoDescription: "Discover a handbag with roses, cross and butterflies.",
+      aeo_quick_summary: "A handbag featuring roses and cross.",
+      aeo_faq: ["Design?", "Motif?", "Detail?"].map(question => ({ question, answer: "Roses and cross." })),
+    },
+    alts: {},
+    customizerAudit: {
+      version: 2 as const,
+      sourceHash: context.customizerAudit.sourceHash,
+      outcome: "valid" as const,
+      action: "keep_current" as const,
+      confidence: 0.95,
+      hasVisibleCustomizationEvidence: true,
+      reason: "Name field matches design",
+      sourceEvidence: ["current text input matches the design"],
+      imageEvidence: [{ imageId: mainImageId, observation: "Visible name panel" }],
+    },
+  };
+  await assert.rejects(
+    workflow.submit("token", lease, "same-seo-title", sameTitleSubmission),
+    (error: unknown) => error instanceof SeoWorkerError && error.code === "SEO_TITLE_SAME_AS_PRODUCT_TITLE",
+  );
+});
+
+test("Jeminise SEO worker blocks outdoor picnic/camping mats in analysis and draft titles while allowing indoor camping throw blankets", async () => {
+  const mainImageId = "image-a123abcd";
+  const target = job(mainImageId);
+  const repository = {
+    checkpointReceipt: async () => null,
+    readJob: async () => target,
+    saveCheckpoint: async () => ({ status: "VALIDATING" }),
+  } as unknown as SeoWorkerRepository;
+  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined });
+  const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
+
+  const context = await workflow.context("token", lease);
+  assert.match(context.input.storeProfile.contentRules.join(" "), /outdoor picnic blanket\/mat/i);
+
+  const picnicAnalysis = {
+    physicalProductIdentity: "Waterproof foldable camping picnic blanket with carry bag",
+    visualEntities: "Family sitting on a green mat on grass with camper graphic and zippered carry bag",
+    sceneContext: "Outdoor grassy lawn",
+    identityCandidates: ["picnic blanket", "camping mat"],
+    excludedSceneEntities: ["trees", "picnic basket"],
+    confidence: 0.95,
+    reviewRequired: false,
+    evidence: [
+      { imageId: mainImageId, observation: "Family seated on a waterproof camping mat on grass." },
+      { imageId: "second", observation: "Waterproof 3-layer diagram and zippered carry bag." },
+    ],
+    typography: { visibleTexts: [], styleSummary: "bold print" },
+    shoppingContext: { targetAudience: ["campers"], suitableOccasions: [], useCases: ["picnic"], buyerIntentKeywords: ["camping mat"] },
+  };
+  await assert.rejects(
+    workflow.analysis("token", lease, "picnic-analysis", picnicAnalysis),
+    (error: unknown) => error instanceof SeoWorkerError && error.code === "PRODUCT_IDENTITY_AMBIGUOUS",
+  );
+
+  const badDraft = checkExternalSeoDraft(
+    target.input,
+    {
+      productTitle: "Couple Camping Teardrop Camper Mint Gingham Outdoor Throw Blanket",
+      productSeoTitle: "Camping Teardrop Camper Mint Gingham Picnic Blanket",
+    },
+    undefined,
+    false,
+  );
+  assert.equal(badDraft.description.length, 2);
+
+  const okIndoorDraft = checkExternalSeoDraft(
+    target.input,
+    {
+      productTitle: "Couple Camping Teardrop Camper Mint Gingham Blanket",
+      productSeoTitle: "Mint Gingham Camper Couple Throw Blanket",
+    },
+    undefined,
+    false,
+  );
+  assert.equal(okIndoorDraft.description.length, 0);
 });

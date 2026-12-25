@@ -16,6 +16,7 @@ RUN apk add --no-cache apache2-utils && \
 
 # Copy built SPA artifacts and distribution packages
 COPY dist /usr/share/nginx/html
+COPY deploy/client/login.html /usr/share/nginx/html/login.html
 
 # Copy Nginx configuration
 COPY deploy/client/nginx.conf /etc/nginx/conf.d/default.conf

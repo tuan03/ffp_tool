@@ -78,3 +78,57 @@ test("publication operation respects preview, request IDs and cached replay", as
   await dispatcher.dispatch({ ...input, mode: "apply", requestId: "publish-2" });
   assert.equal(reads, 2);
 });
+
+test("excludeShopApp skips and unpublishes Shop channel while publishing all other sales channels", async () => {
+  const published = new Set<string>(["gid://shopify/Publication/shop"]);
+  const publishCalls: string[] = [];
+  const unpublishCalls: string[] = [];
+  const client = clientWithQuery(async (document, variables) => {
+    if (document.includes("query SalesChannels")) {
+      return {
+        publications: {
+          nodes: [
+            { id: "gid://shopify/Publication/1", name: "Online Store", catalog: { __typename: "AppCatalog" } },
+            { id: "gid://shopify/Publication/shop", name: "Shop", catalog: { __typename: "AppCatalog" } },
+            { id: "gid://shopify/Publication/3", name: "Point of Sale", catalog: { __typename: "AppCatalog" } },
+            { id: "gid://shopify/Publication/4", name: "Google & YouTube", catalog: { __typename: "AppCatalog" } },
+            { id: "gid://shopify/Publication/5", name: "Facebook & Instagram", catalog: { __typename: "AppCatalog" } },
+            { id: "gid://shopify/Publication/6", name: "Inbox", catalog: { __typename: "AppCatalog" } },
+          ],
+          pageInfo: { hasNextPage: false },
+        },
+      };
+    }
+    const pubId = String(variables?.publicationId ?? "");
+    if (document.includes("mutation PublishChannel")) {
+      publishCalls.push(pubId);
+      published.add(pubId);
+      return { publishablePublish: { userErrors: [] } };
+    }
+    if (document.includes("mutation UnpublishChannel")) {
+      unpublishCalls.push(pubId);
+      published.delete(pubId);
+      return { publishableUnpublish: { userErrors: [] } };
+    }
+    return { product: { status: "ACTIVE", publishedOnPublication: published.has(pubId) } };
+  });
+
+  const withCustomize = await executeProductPublishAll(store, client, {
+    productId: "gid://shopify/Product/1",
+    excludeShopApp: true,
+  });
+  assert.equal(withCustomize.status, "completed");
+  assert.equal(withCustomize.channels.length, 5);
+  assert.deepEqual(withCustomize.excludedChannels, ["Shop"]);
+  assert.deepEqual(unpublishCalls, ["gid://shopify/Publication/shop"]);
+  assert.ok(!publishCalls.includes("gid://shopify/Publication/shop"));
+
+  const withoutCustomize = await executeProductPublishAll(store, client, {
+    productId: "gid://shopify/Product/1",
+    excludeShopApp: false,
+  });
+  assert.equal(withoutCustomize.status, "completed");
+  assert.equal(withoutCustomize.channels.length, 6);
+  assert.equal(withoutCustomize.excludedChannels, undefined);
+  assert.ok(publishCalls.includes("gid://shopify/Publication/shop"));
+});

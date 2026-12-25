@@ -31,7 +31,9 @@ from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 
 from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
-MIGRATION_VERSION = 22
+from .draft_audit import Draft, AuditEvent
+
+MIGRATION_VERSION = 23
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -371,3 +373,7 @@ def _migrate_coordinator_connection(engine, connection) -> None:
             connection.execute(text("ALTER TABLE crawler_discovery_candidates ALTER COLUMN asin TYPE VARCHAR(20)"))
         connection.execute(MIGRATIONS.insert().values(version=22))
         versions.add(22)
+    if 23 not in versions:
+        for model in (Draft, AuditEvent):
+            model.__table__.create(connection, checkfirst=True)
+        connection.execute(MIGRATIONS.insert().values(version=23))

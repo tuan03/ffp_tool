@@ -1656,7 +1656,7 @@ class DistributedCrawlerAgent:
             await self.outbound_queue.put({
                 "type": "heartbeat",
                 "discoveryRelevance": True,
-                "seoCliVersion": 1,
+                "seoCliVersion": 1, "draftAuditVersion": 1,
                 "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True, "similarDiscovery": True, "etsyDiscovery": True},
                 "cliOccupied": bool(self._cli_task_count()),
                 "seoCliProof": self._seo_cli_proof,

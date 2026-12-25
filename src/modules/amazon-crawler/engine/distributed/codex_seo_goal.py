@@ -176,7 +176,8 @@ async def _native_attempt(work, directory, thread, url, prompt, *, probe_only):
             else:
                 session = await rpc.call("thread/start", options)
             scope = {"threadId": session["thread"]["id"]}
-            await wait_for_mcp(rpc, scope, "ffp_probe" if probe_only else "job_get_context")
+            expected = "review_get_context" if work.get("audit") else "job_get_context"
+            await wait_for_mcp(rpc, scope, "ffp_probe" if probe_only else expected)
             if probe_only:
                 return
             if (await rpc.call("thread/goal/get", scope)).get("goal"):

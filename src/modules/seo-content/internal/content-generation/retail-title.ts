@@ -3,7 +3,7 @@ import type { StoreProductTitleIdentity } from "../store-profiles/types";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import { fitProductTitle } from "./content-fitters";
 
-export const RETAIL_TITLE_GUIDANCE = "Write product and SEO titles as retail names. Lead with a distinctive, evidence-supported search phrase when it reads naturally. Name the sold product once, using an applicable catalog term. Distinguish the design with a concise detail. Use a dash only between independent phrases. Avoid image captions, strings of product synonyms, and claims inferred from a search keyword.";
+export const RETAIL_TITLE_GUIDANCE = "Write product and SEO titles as retail names. Keep productSeoTitle distinct from productTitle (Shopify clears seo.title when identical to product.title). Lead with a distinctive, evidence-supported search phrase when it reads naturally. Name the sold product once, using an applicable catalog term. Distinguish the design with a concise detail. Use a dash only between independent phrases. Avoid image captions, strings of product synonyms, and claims inferred from a search keyword.";
 
 function words(value: string): string[] {
   return value.toLowerCase().match(/[a-z0-9]+/g) ?? [];

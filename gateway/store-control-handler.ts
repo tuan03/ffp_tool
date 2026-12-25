@@ -11,6 +11,7 @@ import type { StoreProxyConfig } from "./types";
 export interface StoreControlHandlerOptions {
   readonly authToken?: string;
   readonly maxBodyBytes?: number;
+  readonly controlPlane?: StoreControlPlane;
 }
 
 export async function handleStoreSeoProfilesHttpRequest(
@@ -381,6 +382,7 @@ export async function handleProxyCheckHttpRequest(
   }
 
   const rec = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const storeId = typeof rec.storeId === "string" ? rec.storeId.trim() : undefined;
   const url = String(rec.url || rec.proxyUrl || "").trim();
   const username = typeof rec.username === "string" ? rec.username.trim() : (typeof rec.proxyUsername === "string" ? rec.proxyUsername.trim() : undefined);
   const password = typeof rec.password === "string" ? rec.password.trim() : (typeof rec.proxyPassword === "string" ? rec.proxyPassword.trim() : undefined);
@@ -398,13 +400,20 @@ export async function handleProxyCheckHttpRequest(
   }
 
   try {
-    const checkResult = await checkProxyConnection({ url, username, password });
+    const resolved = options?.controlPlane
+      ? await options.controlPlane.resolveProxyForCheck({ storeId, url, username, password })
+      : { url, username, password, usedSavedPassword: false };
+    const checkResult = await checkProxyConnection({
+      url: resolved.url,
+      username: resolved.username,
+      password: resolved.password,
+    });
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/json");
     res.end(
       JSON.stringify({
         success: checkResult.success,
-        data: checkResult,
+        data: { ...checkResult, usedSavedPassword: resolved.usedSavedPassword },
         error: checkResult.success ? undefined : { code: "PROXY_CHECK_FAILED", message: checkResult.error },
       }),
     );

@@ -26,6 +26,18 @@ try {
     const request = route.request();
     const url = new URL(request.url());
     const respond = json => route.fulfill({ status: 200, json });
+    if (url.pathname.endsWith("/drafts")) return respond({ rules: [], rows: [
+      { gid: "gid://shopify/Product/123", title: titles[0], revision: 1, status:"proposed", source:"amazon:example",
+        synced:"2026-01-01T00:00:00Z", report:{ findings: [{id:"one", code:"TITLE_REPEAT", field:"title", severity:"medium",
+          evidence:"Lặp từ", suggestion:"Bỏ từ lặp", before:"Rug Rug", after:"Rug"}] } },
+      { gid: "gid://shopify/Product/456", title: titles[1], revision: 1, status:"passed", source:"etsy:987",
+        synced:"2026-01-01T00:00:00Z", report:{} }
+    ] });
+    if (url.pathname.endsWith("/drafts/shopify")) return respond({products:[
+      {id:"gid://shopify/Product/123",title:titles[0],image:"https://fixture.invalid/rug.svg",status:"DRAFT",updatedAt:"t1"},
+      {id:"gid://shopify/Product/456",title:titles[1],status:"ACTIVE",updatedAt:"t1"}
+    ]});
+    if (url.pathname.includes("/operator/seo-cli/") && request.method()==="GET") return respond({machines:[], batches:[]});
     if (url.pathname === "/api/shopify" && request.postDataJSON()?.operation === "stores.list") return respond({ success: true,
       data: { stores: [{ storeId: "preview-store", shopDomain: "preview.example.myshopify.com" }, { storeId: "empty-store", shopDomain: "empty.example.myshopify.com" }] } });
     if (!["GET", "HEAD", "OPTIONS"].includes(request.method())) {
@@ -64,6 +76,19 @@ try {
   page.on("pageerror", error => errors.push(error.message));
   await mkdir(artifacts, { recursive: true });
   await page.goto(`${origin}/seo-review?storeId=preview-store`, { waitUntil: "networkidle" });
+  const dialog = page.getByRole("dialog");
+  page.on("dialog", async prompt => { errors.push("Native prompt"); await prompt.dismiss(); });
+  await page.getByRole("button",{name:"Xóa khỏi Shopify"}).click();
+  assert.equal(await dialog.getByRole("button",{name:"Xác nhận xóa"}).isEnabled(),true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Duyệt sửa", exact:true}).click();
+  assert.equal(await page.getByRole("button", { name: "Lưu 1 thay đổi lên Shopify" }).isEnabled(), true);
+  assert.match(await page.locator("article").first().innerText(), /Rug Rug/);
+  assert.match(await page.locator("article").first().innerText(), /Đề xuất sửa\s+Rug/);
+  await page.getByRole("button", { name: "Bỏ chọn", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Áp dụng cho sản phẩm này" }).isEnabled(), false);
+  await page.getByRole("button",{name:"Tùy chọn"}).click();
+  await page.getByRole("button", { name: "Lịch sử SEO" }).click();
   const reader = page.getByRole("region", { name: "Khung đọc kết quả SEO", exact: true });
   await reader.getByRole("heading", { name: titles[0], level: 3, exact: true }).waitFor();
   await reader.getByRole("tabpanel").getByRole("heading", { name: "Mô tả sản phẩm", exact: true }).waitFor();

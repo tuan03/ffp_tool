@@ -60,6 +60,7 @@ from .variant_presets import (
     build_jeminise_preset_variants,
     build_jeminise_variants,
     build_preaureum_handbag_variants,
+    detect_jeminise_excluded_blanket_signal,
     detect_preaureum_wallet_option,
     is_wallet_only_option_set,
 )
@@ -2537,15 +2538,34 @@ class AmazonCrawler:
                     source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
                                     if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
                                     for value in values]
+                    source_bullets = [
+                        str(item)
+                        for item in (family.get("bulletPoints") or representative.get("bulletPoints") or [])
+                        if isinstance(item, str)
+                    ]
+                    source_description = str(family.get("description") or representative.get("description") or "")
+                    excluded_blanket_signal = detect_jeminise_excluded_blanket_signal(
+                        title=family["sourceTitle"],
+                        categories=categories,
+                        bullets=source_bullets,
+                        description=source_description,
+                    )
                     final_variants, preset = build_jeminise_preset_variants(
                         group_key,
                         product_type=self.settings.product_type,
                         title=family["sourceTitle"],
                         categories=categories,
                         source_types=source_types,
+                        bullets=source_bullets,
+                        description=source_description,
                     )
                     if preset:
                         customization = remove_option_choosers(customization)
+                    elif excluded_blanket_signal:
+                        sync_blockers.append(
+                            f"Phát hiện dấu hiệu thảm picnic / lót ngồi ngoài trời hoặc chăn chuyên dụng ({excluded_blanket_signal}), "
+                            "không phù hợp preset Blanket (Fleece/Sherpa) của Jeminise."
+                        )
                     else:
                         sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
             else:

@@ -13,6 +13,7 @@ import {
 import { AppSidebar, NAVIGATION_GROUPS } from "./components/AppSidebar";
 import { NotificationPermissionBadge } from "./components/NotificationPermissionBadge";
 import { NotificationToastContainer } from "./components/NotificationToastContainer";
+import { OperatorSessionButton } from "./components/OperatorSessionButton";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { readSidebarCollapsed, saveSidebarCollapsed } from "./sidebar-preferences";
 
@@ -102,6 +103,7 @@ export function AppLayout(): React.JSX.Element {
             <NotificationPermissionBadge />
             <span title="Môi trường ứng dụng" className={`hidden rounded border px-2 py-0.5 text-xs font-medium uppercase tracking-wide sm:inline-block ${environment === "mock" ? "border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300" : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400"}`}>{environment}</span>
             <ThemeToggle />
+            <OperatorSessionButton />
           </div>
         </header>
         <main id="main-content" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 2xl:px-8">

@@ -159,6 +159,45 @@ export interface ProxyCheckResult {
  * Tests an HTTP/HTTPS proxy by querying Cloudflare trace endpoint.
  * Returns public IP, country code, and latency in milliseconds.
  */
+function describeProxyFailure(err: unknown): string {
+  const messages: string[] = [];
+  let cursor: unknown = err;
+  for (let depth = 0; depth < 4 && cursor; depth++) {
+    if (cursor instanceof Error) {
+      const code = (cursor as { code?: unknown }).code;
+      if (typeof code === "string" && code.trim()) messages.push(code.trim());
+      if (cursor.message) messages.push(cursor.message);
+      cursor = (cursor as { cause?: unknown }).cause;
+    } else if (typeof cursor === "object" && cursor !== null) {
+      const rec = cursor as Record<string, unknown>;
+      if (typeof rec.code === "string" && rec.code.trim()) messages.push(rec.code.trim());
+      if (typeof rec.message === "string" && rec.message.trim()) messages.push(rec.message.trim());
+      cursor = rec.cause;
+    } else {
+      break;
+    }
+  }
+  const combined = messages.join(" | ");
+  const lowered = combined.toLowerCase();
+  if (lowered.includes("407") || lowered.includes("proxy authentication")) {
+    return "Lỗi HTTP 407: Sai Username/Password hoặc Proxy đã hết hạn.";
+  }
+  if (lowered.includes("econnrefused")) {
+    return "Proxy từ chối kết nối (ECONNREFUSED) — kiểm tra IP:Port hoặc Proxy đã ngừng hoạt động.";
+  }
+  if (lowered.includes("enotfound") || lowered.includes("eai_again")) {
+    return "Không tìm thấy địa chỉ máy chủ Proxy (lỗi DNS).";
+  }
+  if (lowered.includes("etimedout") || lowered.includes("connect_timeout") || lowered.includes("timeout")) {
+    return "Kết nối tới Proxy bị quá thời gian (Timeout).";
+  }
+  if (lowered.includes("econnreset") || lowered.includes("socket") || lowered.includes("closed")) {
+    return "Proxy ngắt kết nối đột ngột — thường do Proxy đã hết hạn hoặc bị chặn.";
+  }
+  const primary = messages.find((m) => m.toLowerCase() !== "fetch failed") ?? messages[0] ?? "Proxy connection failed";
+  return sanitizeErrorMessage(primary, "Không thể kết nối tới proxy");
+}
+
 export async function checkProxyConnection(
   proxy: { url: string; username?: string; password?: string },
   timeoutMs = 8000,
@@ -196,7 +235,7 @@ export async function checkProxyConnection(
   }
 
   const normalizedProxyUrl = parsed.toString();
-  const agent = getOrCreateProxyAgent(normalizedProxyUrl);
+  const agent = new ProxyAgent(normalizedProxyUrl);
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -245,26 +284,20 @@ export async function checkProxyConnection(
     };
   } catch (err: unknown) {
     const latencyMs = Math.round(Date.now() - startTime);
-    if (err instanceof Error) {
-      if (err.name === "AbortError" || err.message.toLowerCase().includes("aborted")) {
-        return {
-          success: false,
-          latencyMs,
-          error: `Proxy timeout sau ${timeoutMs / 1000}s (Không thể kết nối hoặc proxy quá chậm)`,
-        };
-      }
+    if (err instanceof Error && (err.name === "AbortError" || err.message.toLowerCase().includes("aborted"))) {
       return {
         success: false,
         latencyMs,
-        error: `Không thể kết nối tới proxy: ${err.message}`,
+        error: `Proxy timeout sau ${timeoutMs / 1000}s (Không thể kết nối hoặc proxy quá chậm)`,
       };
     }
     return {
       success: false,
       latencyMs,
-      error: "Không thể kết nối tới proxy.",
+      error: describeProxyFailure(err),
     };
   } finally {
     clearTimeout(timeoutId);
+    void agent.close().catch(() => {});
   }
 }

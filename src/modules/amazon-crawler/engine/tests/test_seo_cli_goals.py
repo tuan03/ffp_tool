@@ -216,11 +216,12 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         turn.assert_not_awaited()
 
     async def test_native_codex_goal_is_scoped_and_cleared_and_unsupported_never_sends_a_turn(self):
-        for supported in (False, True):
+        for supported, audit in ((False, False), (True, False), (True, True)):
+            self.thread.unlink(missing_ok=True)
             def respond(method, params):
                 results = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
                            "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected",
-                                                            "tools": {"job_get_context": {}}}]},
+                                                            "tools": {"review_get_context" if audit else "job_get_context": {}}}]},
                            "thread/goal/get": {"goal": None}, "thread/goal/set": {}, "thread/goal/clear": {},
                            "turn/start": {"turn": {"id": "turn-one"}}}
                 if method == "thread/goal/get" and not supported:
@@ -232,7 +233,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
                     patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
                     patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=peer)):
-                call = codex_seo_goal.native_turn(self.work, self.cwd, self.thread, "http://localhost/mcp", "instructions")
+                call = codex_seo_goal.native_turn({**self.work, "audit": audit}, self.cwd, self.thread, "http://localhost/mcp", "instructions")
                 if not supported:
                     with self.assertRaises(codex_seo_goal.GoalUnsupported):
                         await call

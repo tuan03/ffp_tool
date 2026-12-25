@@ -15,6 +15,10 @@ import {
   getPreaureumWalletContext,
   preaureumHandbagIdentity,
 } from "./internal/store-profiles/preaureum-wallet-policy";
+import {
+  isJeminiseExcludedBlanketText,
+  isJeminiseProfile,
+} from "./internal/store-profiles/jeminise-bedding-profile";
 import { UnofficialGoogleSuggestClient } from "./internal/search-suggestions/google-suggest-client";
 import {
   findExcludedLiterals,
@@ -51,17 +55,32 @@ export function getBlockingSeoKeywords(check: ExternalKeywordCheck): readonly st
 
 export function checkExternalSeoDraft(
   input: SeoContentInput, rawDraft: unknown, rawAnalysis: unknown, verifiedPersonalization: boolean,
-): { readonly description: readonly string[]; readonly personalization: readonly string[] } {
+): { readonly description: readonly string[]; readonly personalization: readonly string[]; readonly seoTitle: readonly string[] } {
   const draft = rawDraft && typeof rawDraft === "object" ? rawDraft as Partial<GeneratedContentDraft> : {};
   const description = input.storeProfile.productDescriptionPolicy?.mode === "visual-design-only"
-    ? describeVisualDesignDraftViolations(draft) : [];
+    ? [...describeVisualDesignDraftViolations(draft)] : [];
+  if (isJeminiseProfile(input.storeProfile)) {
+    for (const [label, value] of [
+      ["draft.productTitle", draft.productTitle],
+      ["draft.productSeoTitle", draft.productSeoTitle],
+    ] as const) {
+      if (isJeminiseExcludedBlanketText(value)) {
+        description.push(`${label} names an outdoor/picnic mat or non-throw blanket that is incompatible with Jeminise indoor Fleece/Sherpa Blanket`);
+      }
+    }
+  }
+  const rawTitle = typeof draft.productTitle === "string" ? draft.productTitle.trim() : "";
+  const rawSeoTitle = typeof draft.productSeoTitle === "string" ? draft.productSeoTitle.trim() : "";
+  const seoTitle = rawTitle && rawSeoTitle && rawTitle.toLowerCase() === rawSeoTitle.toLowerCase()
+    ? ["draft.productSeoTitle must differ from draft.productTitle because Shopify clears seo.title when identical to product.title"]
+    : [];
   const personalization = describePersonalizationDraftViolations(draft);
-  if (!rawAnalysis || !personalization.length) return { description, personalization: [] };
+  if (!rawAnalysis || !personalization.length) return { description, personalization: [], seoTitle };
   const analysis = validateExternalSeoAnalysis(input, rawAnalysis);
   const facts = buildContentFactSheet(evolveContext(createInitialContext(input), {
     productUnderstanding: analysis.understanding, shoppingContext: analysis.shopping, verifiedPersonalization,
   }));
-  return { description, personalization: facts.personalizationSupported ? [] : personalization };
+  return { description, personalization: facts.personalizationSupported ? [] : personalization, seoTitle };
 }
 
 function object(value: unknown): Record<string, unknown> {

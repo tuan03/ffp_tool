@@ -269,6 +269,41 @@ def build_jeminise_blanket_variants(source_id: str) -> list[dict[str, Any]]:
 
 _BEDDING_FORMAT = re.compile(r"\b(?:bedding sets?|bed sets?|duvet covers?|comforters?|quilts?)\b", re.I)
 _BLANKET_FORMAT = re.compile(r"\b(?:throw blankets?|(?:fleece|sherpa|hooded|wearable|plush) (?:blankets?|throws?))\b", re.I)
+_JEMINISE_EXCLUDED_BLANKET_RE = re.compile(
+    r"\b(?:"
+    r"picnic\s+(?:blankets?|mats?|rugs?|towels?)"
+    r"|camping\s+(?:mats?|pads?|sleeping\s+pads?|ground\s+sheets?)"
+    r"|beach\s+(?:blankets?|mats?)"
+    r"|(?:outdoor|foldable|portable)\s+(?:picnic|camping|beach|ground)\s+(?:blankets?|mats?)"
+    r"|waterproof\s+(?:picnic|camping|outdoor|beach|ground)\s+(?:blankets?|mats?)"
+    r"|sand[\s-]*proof"
+    r"|waterproof\s+backing"
+    r"|carry(?:ing)?\s+(?:bag|strap|handle|tote)"
+    r"|fold(?:s|able)?\s+(?:into\s+a\s+)?(?:tote|bag|carry)"
+    r"|sleeping\s+bags?"
+    r"|(?:heated|electric|weighted)\s+blankets?"
+    r"|pet\s+(?:mats?|pads?|beds?)"
+    r")\b",
+    re.I,
+)
+
+
+def detect_jeminise_excluded_blanket_signal(
+    *,
+    title: str = "",
+    categories: list[str] | None = None,
+    bullets: list[str] | None = None,
+    description: str = "",
+) -> str | None:
+    """Return the matched signal when a source product is an outdoor/picnic mat or specialty non-throw blanket."""
+    haystacks = [title, *(categories or []), *(bullets or []), description]
+    for text in haystacks:
+        if not text:
+            continue
+        match = _JEMINISE_EXCLUDED_BLANKET_RE.search(str(text))
+        if match:
+            return match.group(0).strip()
+    return None
 
 
 def _type_label(value: str) -> str | None:
@@ -287,6 +322,8 @@ def build_jeminise_preset_variants(
     categories: list[str] | None = None,
     *,
     source_types: list[str] | None = None,
+    bullets: list[str] | None = None,
+    description: str = "",
 ) -> tuple[list[dict[str, Any]], str | None]:
     """Use the operator's selection or clear evidence of the source's sold format."""
     preset = _type_label(product_type)
@@ -302,6 +339,13 @@ def build_jeminise_preset_variants(
             return [], None
         preset = evidence.pop()
     if preset == BLANKET_PRESET_ID:
+        if detect_jeminise_excluded_blanket_signal(
+            title=title,
+            categories=categories,
+            bullets=bullets,
+            description=description,
+        ):
+            return [], None
         return build_jeminise_blanket_variants(source_id), BLANKET_PRESET_ID
     return build_jeminise_variants(source_id), BEDDING_PRESET_ID
 

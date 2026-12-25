@@ -184,6 +184,11 @@ async def ask(work, rows=None, image_sheet=None):
         "The search keyword and store collection names are retrieval hints, never product evidence. "
         "For leather handbags, genuine, PU, faux and vegan leather qualify unless explicitly restricted. "
         "A handbag-shaped purse qualifies; an actual tote, backpack, briefcase, wallet alone or charm does not. "
+        "For bedding/blanket stores (such as Jeminise), blankets mean indoor throw/fleece/sherpa/plush blankets only. "
+        "Reject outdoor picnic blankets, picnic mats, camping mats/pads, beach blankets/mats, waterproof or sandproof ground mats, "
+        "foldable outdoor mats with carry bags/straps/handles, sleeping bags, heated/electric blankets, weighted blankets, and pet mats "
+        "— even if the listing title says 'blanket' or 'camping'. When inspecting photos, reject items laid on grass/sand as a ground picnic mat, "
+        "folded into a zippered carry bag/strap, or showing waterproof/3-layer backing diagrams. "
         "An incidental SEO synonym does not establish shape. A holiday gifting phrase does not establish a holiday design. "
     )
     if work.get("sourceKind") == "similar" and work.get("seedAsin"):
