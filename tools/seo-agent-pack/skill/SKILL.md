@@ -58,7 +58,12 @@ For each job:
 4. Search Shopify taxonomy using `job_search_taxonomy_categories` and choose an
    exact leaf Category ID. Read `job_get_category_metafields` for that category.
    Assess every returned field as set/keep/missing with evidence and the supplied
-   sourceHash. Use exact store choice/reference IDs. Preserve unverified existing
+   sourceHash. Use exact store choice/reference IDs. Whenever `shopify.color-pattern`,
+   `shopify.age-group`, or `shopify.target-gender` are active with store choices
+   (especially for Apparel & Accessories / Handbags needed by Google Merchant Center),
+   actively populate them from the viewed images (1–3 clearly visible primary colors;
+   `Adults` + `Female` for women's handbags unless images clearly indicate kids/men/unisex).
+   Preserve unverified existing
    values. Report inactive definitions, unavailable choices or unsupported fields
    as missing/setup blockers; do not activate definitions or create metaobjects.
    Do not infer material, care, treatment or performance from appearance. Scoped

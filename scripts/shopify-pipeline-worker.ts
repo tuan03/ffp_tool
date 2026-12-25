@@ -7,6 +7,7 @@ import type { StoreConfig } from "../gateway/types";
 import type { ProductClassification } from "../gateway/seo-worker/product-classification";
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
+import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "../gateway/seo-worker/google-shopping-metafields";
 import { applySizeOptionNormalization } from "../gateway/seo-worker/size-option-normalization";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
@@ -1139,6 +1140,13 @@ async function processClaim(
         return;
       }
     }
+    const googleShoppingPlan = buildGoogleShoppingMetafields({
+      categoryId: classification?.taxonomyCategoryId,
+      categoryMetafields: classification?.categoryMetafields,
+      storeProfileId: storeProfile?.profileId,
+      storeId: claimStoreId,
+      title: shopifyProduct.title,
+    });
     finalChecksum = checksum({
       product: shopifyProduct,
       imageProfileRevision: imageProcessingSummary.profileRevision,
@@ -1148,6 +1156,7 @@ async function processClaim(
       classificationSeoTags: [...(classification?.derivedSeoTags ?? [])].sort(),
       taxonomyCategoryId: classification?.taxonomyCategoryId ?? null,
       categoryMetafields: classification?.categoryMetafields ?? null,
+      ...(googleShoppingPlan.variantMetafields.length > 0 ? { googleShoppingPlan } : {}),
       priceAddition,
       discountPercent,
       storeVendor,
@@ -1257,11 +1266,17 @@ async function processClaim(
         vendor: storeVendor,
         productType: customProductType,
       });
+      const mergedProductMetafields = mergeMetafieldWrites(
+        classification?.categoryMetafields ? buildCategoryMetafieldWrites(classification.categoryMetafields) : [],
+        googleShoppingPlan.fallbackCategoryMetafields,
+        googleShoppingPlan.productMetafields,
+      );
       let syncInput: ShopifySyncProductInput = {
         ...baseInput,
         vendor: storeVendor,
         ...buildClassificationSyncFields({ classification, collectionIds, tags: baseInput.tags ?? [] }),
-        ...(classification?.categoryMetafields ? { metafields: buildCategoryMetafieldWrites(classification.categoryMetafields) } : {}),
+        ...(mergedProductMetafields.length > 0 ? { metafields: mergedProductMetafields } : {}),
+        ...(googleShoppingPlan.variantMetafields.length > 0 ? { variantMetafields: googleShoppingPlan.variantMetafields } : {}),
         ...(customProductType ? { productType: customProductType } : {}),
       };
 

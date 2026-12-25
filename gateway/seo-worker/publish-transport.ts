@@ -8,6 +8,7 @@ import { SeoWorkerError } from "./protocol";
 import type { SeoPublishTransport } from "./publish-worker";
 import { revalidateCategoryMetafields } from "./category-metafields";
 import type { CategoryMetafieldContext } from "./category-metafields";
+import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "./google-shopping-metafields";
 import type { TaxonomyCategoryCandidate } from "./product-classification";
 import { revalidateAutoSeoTags } from "./auto-seo-tags";
 import type { AutoSeoTagContext } from "./auto-seo-tags";
@@ -71,14 +72,61 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
       } };
     },
     async write(op) {
+      const googleShoppingPlan = buildGoogleShoppingMetafields({
+        categoryId: op.fields.category ?? op.fields.categoryAssessment?.taxonomyCategoryId,
+        categoryMetafields: op.fields.categoryAssessment?.categoryMetafields,
+        storeId: op.storeId,
+        title: op.fields.title,
+      });
+      const productMetafields = op.fields.metafields
+        ? mergeMetafieldWrites(
+            op.fields.metafields,
+            googleShoppingPlan.fallbackCategoryMetafields,
+            googleShoppingPlan.productMetafields,
+          )
+        : mergeMetafieldWrites(
+            [],
+            googleShoppingPlan.fallbackCategoryMetafields,
+            googleShoppingPlan.productMetafields,
+          );
       try {
         const response = await dispatcher.dispatch({ storeId: op.storeId, operation: "products.update", mode: "apply", requestId: `seo-publish-${op.id}`,
           payload: { id: `gid://shopify/Product/${op.productId}`, expectedUpdatedAt: op.sourceVersion,
             product: { title: op.fields.title, descriptionHtml: op.fields.descriptionHtml, seo: op.fields.seo,
               ...(op.fields.category ? { categoryId: op.fields.category } : {}),
               ...(op.fields.tags ? { tags: op.fields.tags } : {}),
-              ...(op.fields.images ? { images: op.fields.images } : {}), ...(op.fields.metafields ? { metafields: op.fields.metafields } : {}) } } });
+              ...(op.fields.images ? { images: op.fields.images } : {}),
+              ...(productMetafields.length ? { metafields: productMetafields } : {}) } } });
         if (!response.success) throw new SeoWorkerError("PUBLISH_WRITE_UNCONFIRMED");
+
+        if (googleShoppingPlan.variantMetafields.length > 0) {
+          const updatedProduct = z.object({
+            product: z.object({
+              variants: z.array(z.object({ id: z.string().min(1) })).optional(),
+            }).nullable().optional(),
+          }).safeParse(response.data);
+          const variantIds = updatedProduct.success
+            ? [...new Set((updatedProduct.data.product?.variants ?? []).map((variant) => variant.id))]
+            : [];
+          if (variantIds.length > 0) {
+            const entries = variantIds.flatMap((ownerId) =>
+              googleShoppingPlan.variantMetafields.map((field) => ({
+                ownerId,
+                namespace: field.namespace,
+                key: field.key,
+                type: field.type,
+                value: field.value,
+              })),
+            );
+            await dispatcher.dispatch({
+              storeId: op.storeId,
+              operation: "metafields.set",
+              mode: "apply",
+              requestId: `seo-publish-${op.id}:gmc-variants`,
+              payload: { metafields: entries },
+            });
+          }
+        }
       } catch (error) {
         // Only definite local input rejection is safe to mark as not written.
         // Network, Shopify user errors and partial writes remain uncertain.

@@ -906,6 +906,45 @@ export async function syncSingleProduct(
       }
     }
 
+    if (product.variantMetafields && product.variantMetafields.length > 0) {
+      const variantIds = [
+        ...new Set([
+          ...syncedVariants.map((variant) => variant.id).filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+          ...(writtenProduct.managedResources?.variantIds ?? []).filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+        ]),
+      ];
+      for (const variantId of variantIds) {
+        for (const variantMetafield of product.variantMetafields) {
+          const variantMetaStartedAt = Date.now();
+          try {
+            throwIfCancelled();
+            const fieldType =
+              variantMetafield.type === "json" ||
+              variantMetafield.type === "multi_line_text_field" ||
+              variantMetafield.type === "url"
+                ? variantMetafield.type
+                : "single_line_text_field";
+            const result = await gateway.setProductMetafield({
+              productId: writtenProduct.productId,
+              ownerId: variantId,
+              namespace: variantMetafield.namespace,
+              key: variantMetafield.key,
+              type: fieldType,
+              value: variantMetafield.value,
+            });
+            if (!result.success) {
+              throw new Error(
+                `Failed to set variant ${variantMetafield.namespace}.${variantMetafield.key} metafield.`,
+              );
+            }
+            metafieldSet = true;
+          } finally {
+            metafieldMs += Date.now() - variantMetaStartedAt;
+          }
+        }
+      }
+    }
+
     return {
       success: true,
       sourceId: product.id,
