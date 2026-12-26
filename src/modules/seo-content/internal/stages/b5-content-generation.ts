@@ -15,12 +15,7 @@ import { HeuristicContentGenerator } from "../content-generation/heuristic-conte
 import { GeminiSeoContentGenerator } from "../content-generation/gemini-content-generator";
 import { FallbackContentGenerator } from "../content-generation/fallback-content-generator";
 import { GoogleGenAIVertexContentGenerator } from "../product-understanding/gemini-content-generator";
-import { buildBeddingSeoDescription } from "../content-generation/heuristic-content-generator";
-import { extractVisionDesignConcept, fitGroundedProductTitle } from "../content-generation/heuristic-title-builder";
-import {
-  isJeminiseBeddingProduct,
-  JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
-} from "../store-profiles";
+import { fitGroundedProductTitle } from "../content-generation/heuristic-title-builder";
 import { buildJsonLdSchema } from "../content-generation/json-ld-builder";
 import type {
   ContentConstraints,
@@ -29,6 +24,7 @@ import type {
 
 export interface B5ContentGenerationOptions {
   readonly generator?: ContentGenerator;
+  readonly profileSpecifications?: string;
   readonly constraints?: Partial<ContentConstraints>;
 }
 
@@ -81,7 +77,7 @@ export function buildB5ContentInput(context: SeoPipelineContext, options: B5Cont
   };
 
   // 1. Build verified fact sheet from context
-  const facts = buildContentFactSheet(context);
+  const facts = { ...buildContentFactSheet(context), profileSpecifications: options.profileSpecifications };
 
   const comparatorContext = {
     physicalProductIdentity: facts.physicalProductIdentity,
@@ -147,60 +143,16 @@ export async function executeB5ContentGeneration(
   // 5. Finalize, fit, and format content fields
   const isVisualDesignOnlyDescription =
     facts.storeProfile?.productDescriptionPolicy?.mode === "visual-design-only";
-  if (
-    facts.storeProfile?.bedding
-    && !isVisualDesignOnlyDescription
-    && (!draft.styleOptions || draft.styleOptions.length < 3)
-  ) {
-    draft = {
-      ...draft,
-      styleOptions: facts.storeProfile.bedding.options.map((opt) => ({
-        name: opt.name,
-        description: `${opt.shortDescription}. ${opt.detailedFeatures}`,
-      })),
-    };
-  }
-
   const productTitle = fitGroundedProductTitle(draft.productTitle, facts, 80, keywords.primary, draft.productSeoTitle);
   const productSeoTitle = fitGroundedProductTitle(draft.productSeoTitle, facts, constraints.maxSeoTitleLength, keywords.primary, productTitle);
 
-  let productSeoDescription: string;
-  if (facts.storeProfile?.bedding) {
-    const hasAllKeywords =
-      draft.productSeoDescription.includes("Comforter") &&
-      draft.productSeoDescription.includes("Quilt") &&
-      draft.productSeoDescription.includes("Duvet Cover") &&
-      draft.productSeoDescription.length >= 155 &&
-      draft.productSeoDescription.length <= constraints.maxSeoDescriptionLength;
-
-    if (hasAllKeywords) {
-      productSeoDescription = draft.productSeoDescription;
-    } else {
-      productSeoDescription = buildBeddingSeoDescription(
-        productTitle,
-        extractVisionDesignConcept(facts),
-        constraints.maxSeoDescriptionLength,
-      );
-    }
-  } else {
-    productSeoDescription = fitSeoDescription(
-      draft.productSeoDescription,
-      constraints.maxSeoDescriptionLength,
-    );
-  }
-
-  const generatedProductDescription = formatProductDescriptionHtml(draft, {
+  const productSeoDescription = fitSeoDescription(draft.productSeoDescription, constraints.maxSeoDescriptionLength);
+  const productDescription = formatProductDescriptionHtml(draft, {
     includeStyleOptions: !isVisualDesignOnlyDescription,
     includeGuidance: !isVisualDesignOnlyDescription,
     // Normalized labels such as "Use & Care" introduce topics artwork copy excludes.
     normalizeBulletLabels: !isVisualDesignOnlyDescription,
   });
-  const productDescription = isJeminiseBeddingProduct(
-    facts.storeProfile?.profileId,
-    Boolean(facts.storeProfile?.bedding),
-  )
-    ? `${JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML}\n\n${generatedProductDescription}`
-    : generatedProductDescription;
   const contentResult: ContentResult = {
     productTitle,
     productDescription,

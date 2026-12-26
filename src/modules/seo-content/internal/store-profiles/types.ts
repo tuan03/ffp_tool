@@ -7,19 +7,6 @@ import type {
   SeoStoreProfile,
 } from "../../types";
 
-export interface StoreVariantOptionSpec {
-  readonly name: string;
-  readonly shortDescription: string;
-  readonly detailedFeatures: string;
-}
-
-export interface StoreBeddingProfileConfig {
-  readonly options: readonly StoreVariantOptionSpec[];
-  readonly fabricMaterial: string;
-  readonly printTechnology: string;
-  readonly careGuidance: string;
-}
-
 export interface StoreProductTitleIdentity {
   readonly policyId: string;
   readonly preferredTerm: string;
@@ -42,12 +29,6 @@ export interface StoreContentProfile {
   readonly productDescriptionPolicy?: SeoProductDescriptionPolicy;
   readonly titleIdentity?: StoreProductTitleIdentity;
   readonly titleIdentityConflict?: StoreProductTitleIdentityConflict;
-  readonly bedding?: StoreBeddingProfileConfig;
-  readonly descriptionGuidelines?: readonly string[];
-  readonly seoDescriptionGuidelines?: {
-    readonly mandatoryKeywords: readonly string[];
-    readonly maxCharacters: number;
-  };
 }
 
 const MINIMUM_FALLBACK_IDENTITY_CONFIDENCE = 0.8;
@@ -154,25 +135,20 @@ export function findApplicableCatalogPolicy(
   if (!identity || identity.toLowerCase() === "unknown") return undefined;
 
   return profile.catalogPolicies?.find((policy) =>
-    includesNormalized(niche, policy.applicableNiches)
+    policy.policyId !== "jeminise-three-bedding-offerings-v2"
+    && includesNormalized(niche, policy.applicableNiches)
     && includesNormalized(identity, policy.productIdentityTerms)
     && confidence !== undefined
     && confidence >= policy.minimumIdentityConfidence,
   );
 }
 
-/**
- * Projects the versioned public store profile into the legacy formatter view.
- * The bedding view is activated only when grounded B1 identity plus niche match
- * the policy. Store identity by itself is deliberately insufficient.
- */
 export function projectStoreContentProfile(
   profile: SeoStoreProfile,
   physicalProductIdentity: string | undefined,
   niche: string,
   confidence: number | undefined,
 ): StoreContentProfile {
-  const policy = findApplicableCatalogPolicy(profile, physicalProductIdentity, niche, confidence);
   const titleIdentity = resolveProductTitleIdentity(
     profile,
     physicalProductIdentity,
@@ -191,10 +167,6 @@ export function projectStoreContentProfile(
     && confidence >= MINIMUM_FALLBACK_IDENTITY_CONFIDENCE
       ? { productType: niche, physicalProductIdentity: identity }
       : undefined;
-  const fabricMaterial = policy?.allowedClaims.find((claim) => claim.startsWith("material:"))?.slice("material:".length).trim();
-  const printTechnology = policy?.allowedClaims.find((claim) => claim.startsWith("print:"))?.slice("print:".length).trim();
-  const careGuidance = policy?.allowedClaims.find((claim) => claim.startsWith("care:"))?.slice("care:".length).trim();
-
   return {
     profileId: profile.profileId,
     profileVersion: profile.profileVersion,
@@ -207,18 +179,5 @@ export function projectStoreContentProfile(
       : {}),
     ...(titleIdentity ? { titleIdentity } : {}),
     ...(titleIdentityConflict ? { titleIdentityConflict } : {}),
-    ...(policy && fabricMaterial && printTechnology && careGuidance ? {
-      bedding: {
-        options: policy.offerings,
-        fabricMaterial,
-        printTechnology,
-        careGuidance,
-      },
-      descriptionGuidelines: policy.requiredContentRules,
-      seoDescriptionGuidelines: {
-        mandatoryKeywords: policy.offerings.map((offering) => offering.name),
-        maxCharacters: profile.seoConstraints.maxDescriptionCharacters,
-      },
-    } : {}),
   };
 }

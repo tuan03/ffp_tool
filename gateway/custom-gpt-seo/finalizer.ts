@@ -1,6 +1,7 @@
 import { finalizeExternalSeo, runSeoContentDetailed, registerSeoContentKeywords, SeoCorpusCommitCoordinator, FileSeoConflictCorpus } from "../../src/modules/seo-content";
 import type { SeoContentDetailedResult } from "../../src/modules/seo-content";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
+import { applyProfileTemplate, buildProfileSeoInput, readFinalizationProfile, summarizeProfileSpecText } from "../product-profiles/seo-input";
 import type { SeoQueue } from "./queue-contract";
 
 export type InlineFinalizationOutcome =
@@ -8,49 +9,41 @@ export type InlineFinalizationOutcome =
   | { readonly status: "NEEDS_CHANGES"; readonly error: string }
   | { readonly status: "VALIDATING" };
 
-function applyProductProfileDescriptionTemplate(descriptionHtml: string, submission: unknown): string {
-  if (!submission || typeof submission !== "object" || Array.isArray(submission)) return descriptionHtml;
-  const profile = (submission as Record<string, unknown>).productProfile;
-  if (!profile || typeof profile !== "object" || Array.isArray(profile)) return descriptionHtml;
-  const template = (profile as Record<string, unknown>).descriptionTemplate;
-  if (!template || typeof template !== "object" || Array.isArray(template)) return descriptionHtml;
-  const prefixHtml = typeof (template as Record<string, unknown>).prefixHtml === "string"
-    ? String((template as Record<string, unknown>).prefixHtml).trim()
-    : "";
-  const suffixHtml = typeof (template as Record<string, unknown>).suffixHtml === "string"
-    ? String((template as Record<string, unknown>).suffixHtml).trim()
-    : "";
-  let next = descriptionHtml.trim();
-  if (prefixHtml && !next.includes(prefixHtml)) {
-    next = next ? `${prefixHtml}\n${next}` : prefixHtml;
-  }
-  if (suffixHtml && !next.includes(suffixHtml)) {
-    next = next ? `${next}\n${suffixHtml}` : suffixHtml;
-  }
-  return next;
-}
-
 async function executeClaimedFinalization(
   queue: SeoQueue,
   job: GptSeoJob,
   finalize = finalizeExternalSeo,
 ): Promise<InlineFinalizationOutcome> {
   try {
+    const profile = job.execution.source === "auto_seo" ? undefined : readFinalizationProfile({
+      storeId: job.storeId, research: job.checkpoints.research, submission: job.checkpoints.submission,
+    });
+    const input = profile ? buildProfileSeoInput(job.input, profile) : job.input;
     let result: SeoContentDetailedResult;
     if (job.settings.provider === "gemini") {
       const prepared = await new SeoCorpusCommitCoordinator().prepare({
         corpusKey: new FileSeoConflictCorpus({ storeId: job.storeId }).getFilePath(),
-        runSeo: () => runSeoContentDetailed(job.input, { imageMode: "alt_only", execution: job.execution }),
-        register: execution => registerSeoContentKeywords(job.input, execution, { execution: job.execution }),
+        runSeo: () => runSeoContentDetailed(input, { imageMode: "alt_only", execution: job.execution }),
+        register: execution => registerSeoContentKeywords(input, execution, { execution: job.execution }),
       });
       result = prepared.execution;
     } else {
       const externalResult = await finalize(
-        job.input,
+        input,
         job.checkpoints.analysis,
         job.checkpoints.keywords,
         job.checkpoints.submission,
-        { execution: job.execution },
+        {
+          execution: job.execution,
+          ...(profile ? {
+            resolvedProductType: profile.shopifyProductType,
+            profileSpecifications: [
+              profile.shopifyProductType,
+              summarizeProfileSpecText(profile),
+              ...new Set(profile.variants.flatMap(variant => Object.values(variant.options))),
+            ].join(" "),
+          } : {}),
+        },
       );
       result = {
         ...externalResult,
@@ -64,7 +57,9 @@ async function executeClaimedFinalization(
       ...result,
       output: {
         ...result.output,
-        productDescription: applyProductProfileDescriptionTemplate(result.output.productDescription, job.checkpoints.submission),
+        productDescription: profile
+          ? applyProfileTemplate(result.output.productDescription, profile.descriptionTemplate)
+          : result.output.productDescription,
         productHandle: typeof original.handle === "string" ? original.handle : "",
       },
     };

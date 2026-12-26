@@ -239,8 +239,11 @@ export function getJobIssueSummary(job: GptSeoJob): string | null {
     }
   }
   const issue = job.error?.toLowerCase() ?? "";
-  if (job.error === "NEW_PRODUCT_PROFILE_REQUIRED") {
-    return "AI phát hiện loại sản phẩm mới chưa có trong hồ sơ của store. Mở tab Hồ sơ loại SP để bổ sung bảng size/giá/mô tả rồi thử lại.";
+  if (job.error === "NEW_PRODUCT_PROFILE_REQUIRED" || job.error === "PRODUCT_PROFILE_REQUIRED") {
+    return "Thiếu hồ sơ phù hợp đang bật hoặc bảng giá chưa có biến thể. Mở Hồ sơ loại SP để bổ sung rồi thử lại.";
+  }
+  if (job.error === "PRODUCT_PROFILE_INVALID") {
+    return "Hồ sơ sản phẩm không khớp với bản đã xác nhận. Kiểm tra Hồ sơ loại SP rồi chạy lại SEO.";
   }
   if (job.error === "PRODUCT_PROFILE_AMBIGUOUS") {
     return "AI chưa thể phân loại chắc chắn sản phẩm này từ hình ảnh và breadcrumb. Kiểm tra lại hình ảnh hoặc hồ sơ loại SP rồi thử lại.";

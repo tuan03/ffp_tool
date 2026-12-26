@@ -15,10 +15,6 @@ import {
   getPreaureumWalletContext,
   preaureumHandbagIdentity,
 } from "./internal/store-profiles/preaureum-wallet-policy";
-import {
-  isJeminiseExcludedBlanketText,
-  isJeminiseProfile,
-} from "./internal/store-profiles/jeminise-bedding-profile";
 import { UnofficialGoogleSuggestClient } from "./internal/search-suggestions/google-suggest-client";
 import {
   findExcludedLiterals,
@@ -32,6 +28,9 @@ import type { SeoContentDetailedOutput, SeoContentInput, SeoExecutionEnvelope } 
 export interface ExternalSeoOperationalOptions {
   readonly execution: SeoExecutionEnvelope;
   readonly corpus?: SeoConflictCorpus;
+  /** Server-selected sold format. Image observations still supply the design evidence. */
+  readonly resolvedProductType?: string;
+  readonly profileSpecifications?: string;
 }
 
 interface ExternalKeywordCheck {
@@ -59,16 +58,6 @@ export function checkExternalSeoDraft(
   const draft = rawDraft && typeof rawDraft === "object" ? rawDraft as Partial<GeneratedContentDraft> : {};
   const description = input.storeProfile.productDescriptionPolicy?.mode === "visual-design-only"
     ? [...describeVisualDesignDraftViolations(draft)] : [];
-  if (isJeminiseProfile(input.storeProfile)) {
-    for (const [label, value] of [
-      ["draft.productTitle", draft.productTitle],
-      ["draft.productSeoTitle", draft.productSeoTitle],
-    ] as const) {
-      if (isJeminiseExcludedBlanketText(value)) {
-        description.push(`${label} names an outdoor/picnic mat or non-throw blanket that is incompatible with Jeminise indoor Fleece/Sherpa Blanket`);
-      }
-    }
-  }
   const rawTitle = typeof draft.productTitle === "string" ? draft.productTitle.trim() : "";
   const rawSeoTitle = typeof draft.productSeoTitle === "string" ? draft.productSeoTitle.trim() : "";
   const seoTitle = rawTitle && rawSeoTitle && rawTitle.toLowerCase() === rawSeoTitle.toLowerCase()
@@ -284,12 +273,17 @@ export async function finalizeExternalSeo(input: SeoContentInput, analysisPayloa
   });
   const verifiedPersonalization = hasVerifiedSubmissionPersonalization(raw, options.execution);
   let context = evolveContext(createInitialContext(input), {
-    productUnderstanding: analysis.understanding,
+    productUnderstanding: options.resolvedProductType
+      ? { ...analysis.understanding, physicalProductIdentity: options.resolvedProductType }
+      : analysis.understanding,
     verifiedPersonalization,
     shoppingContext: analysis.shopping,
     conflictResult: check.autoSeoDecision ?? { approvedKeywords: keywords, discardedKeywords: [], conflictReasons: {}, corpusRevision: check.revision },
   });
-  context = await executeB5ContentGeneration(context, { generator: { generate: async () => draft } });
+  context = await executeB5ContentGeneration(context, {
+    profileSpecifications: options.profileSpecifications,
+    generator: { generate: async () => options.resolvedProductType ? { ...draft, styleOptions: undefined } : draft },
+  });
   context = evolveContext(context, { imageResult: { processedImages: imageOutputs } });
   const corpus = options.corpus ?? new FileSeoConflictCorpus({ storeId: options.execution.storeId, maxRegisteredKeywordsPerProduct: 1024 });
   if (!corpus.upsertProduct) throw new Error("Persistent corpus registration required");

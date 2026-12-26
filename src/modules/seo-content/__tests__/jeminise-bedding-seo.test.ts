@@ -4,24 +4,15 @@ import test from "node:test";
 import { checkClaimGrounding } from "../internal/content-generation/claim-guard";
 import type { ContentFactSheet } from "../internal/content-generation/content-generation-types";
 import { GeminiSeoContentGenerator } from "../internal/content-generation/gemini-content-generator";
-import {
-  HeuristicContentGenerator,
-  buildBeddingSeoDescription,
-} from "../internal/content-generation/heuristic-content-generator";
+import { HeuristicContentGenerator } from "../internal/content-generation/heuristic-content-generator";
 import { formatProductDescriptionHtml } from "../internal/content-generation/html-description-formatter";
-import { validateFinalContent } from "../internal/content-generation/content-result-validator";
 import { createInitialContext, evolveContext } from "../internal/pipeline-context";
 import { executeB5ContentGeneration } from "../internal/stages/b5-content-generation";
-import {
-  JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
-  JEMINISE_BEDDING_PROFILE,
-  isJeminiseBeddingProduct,
-  sanitizeBeddingTitle,
-} from "../internal/store-profiles";
+import { JEMINISE_BEDDING_PROFILE } from "../internal/store-profiles";
 import { projectStoreContentProfile } from "../internal/store-profiles/types";
 
 const KEYWORDS = {
-  primary: "Viking Quilt",
+  primary: "Viking Bedding",
   secondary: ["Norse Bedding"],
   supportingKeywords: [],
   framingConcepts: [],
@@ -58,27 +49,23 @@ function createFacts(confidence: number, productType = "Bedding"): ContentFactSh
   };
 }
 
-test("Jeminise bedding policy activates all three offerings only for grounded high-confidence identity", () => {
-  const applicable = createFacts(0.92).storeProfile;
-  assert.deepEqual(applicable?.bedding?.options.map((option) => option.name), [
-    "Comforter",
-    "Quilt",
-    "Duvet Cover",
-  ]);
-
-  const lowConfidence = createFacts(0.79).storeProfile;
-  assert.equal(lowConfidence?.bedding, undefined);
-
-  const wrongIdentity = projectStoreContentProfile(
-    JEMINISE_BEDDING_PROFILE,
-    "wall art",
-    "Bedding",
-    0.99,
-  );
-  assert.equal(wrongIdentity.bedding, undefined);
-
-  const blanket = createFacts(0.92, "Blanket").storeProfile;
-  assert.equal(blanket?.bedding, undefined);
+test("a saved Jeminise catalog policy cannot authorize other formats or materials", () => {
+  const stale = {
+    ...JEMINISE_BEDDING_PROFILE,
+    profileVersion: "2.2.0",
+    catalogPolicies: [{
+      policyId: "jeminise-three-bedding-offerings-v2",
+      applicableNiches: ["bedding"],
+      productIdentityTerms: ["bedding"],
+      minimumIdentityConfidence: 0.8,
+      offerings: [{ name: "Quilt", shortDescription: "plush", detailedFeatures: "woven" }],
+      allowedClaims: ["material:microfiber", "print:dye-sublimation", "care:machine wash"],
+      requiredContentRules: ["Sell all three styles"],
+    }],
+  };
+  const projected = projectStoreContentProfile(stale, "bedding set", "Bedding", 0.98);
+  assert.equal("bedding" in projected, false);
+  assert.equal("seoDescriptionGuidelines" in projected, false);
 });
 
 test("Jeminise heuristic description stays focused on visible design", async () => {
@@ -87,10 +74,8 @@ test("Jeminise heuristic description stays focused on visible design", async () 
 
   assert.equal(draft.productTitle.includes("Comforter, Quilt, Duvet Cover"), false);
   assert.equal(draft.styleOptions, undefined);
-  assert.match(draft.productSeoDescription, /Comforter/);
-  assert.match(draft.productSeoDescription, /Quilt/);
-  assert.match(draft.productSeoDescription, /Duvet Cover/);
-  assert.ok(draft.productSeoDescription.length >= 155 && draft.productSeoDescription.length <= 160);
+  assert.doesNotMatch(JSON.stringify([draft.productSeoDescription, draft.aeo_quick_summary, draft.aeo_faq]),
+    /Comforter|Duvet Cover|microfiber|zippered|sublimation/i);
 
   const html = formatProductDescriptionHtml(draft, {
     includeStyleOptions: false,
@@ -99,22 +84,22 @@ test("Jeminise heuristic description stays focused on visible design", async () 
   assert.doesNotMatch(html, /Comforter|Quilt|Duvet Cover|Blanket/i);
   assert.doesNotMatch(html, /microfiber|machine wash|size|dimension/i);
   assert.match(html, /Design/i);
-  assert.match(html, /Why It Stands Out/i);
+  assert.match(html, /raven shield/i);
 });
 
-test("Jeminise Bedding prepends the configured three-style paragraph", async () => {
+test("finalizing Duvet Cover preserves its own description and metadata without other formats", async () => {
   const context = evolveContext(createInitialContext({
     niche: "Bedding",
     storeProfile: JEMINISE_BEDDING_PROFILE,
     images: [{ id: "front", url: "https://example.com/bedding.jpg" }],
   }), {
     productUnderstanding: {
-      physicalProductIdentity: "bedding set",
+      physicalProductIdentity: "duvet cover set",
       visualEntities: "Viking warrior and raven artwork",
       sceneContext: "bedroom mockup",
       confidence: 0.95,
       reviewRequired: false,
-      identityCandidates: ["bedding set"],
+      identityCandidates: ["duvet cover set"],
       excludedSceneEntities: ["bed frame"],
       typography: { visibleTexts: [], styleSummary: "No visible text" },
     },
@@ -122,10 +107,10 @@ test("Jeminise Bedding prepends the configured three-style paragraph", async () 
       targetAudience: ["Viking art enthusiasts"],
       suitableOccasions: [],
       useCases: ["bedroom decor"],
-      buyerIntentKeywords: ["Viking bedding"],
+      buyerIntentKeywords: ["Viking duvet cover"],
     },
     conflictResult: {
-      approvedKeywords: ["Viking bedding"],
+      approvedKeywords: ["Viking duvet cover"],
       discardedKeywords: [],
       conflictReasons: {},
       corpusRevision: 1,
@@ -135,7 +120,7 @@ test("Jeminise Bedding prepends the configured three-style paragraph", async () 
     generator: {
       async generate() {
         return {
-          productTitle: "Viking Warrior Bedding",
+          productTitle: "Viking Warrior Duvet Cover Set",
           intro: "A Viking warrior and raven composition creates a dramatic visual focal point.",
           bullets: [
             { label: "Design", text: "A central warrior figure is framed by raven imagery." },
@@ -143,24 +128,20 @@ test("Jeminise Bedding prepends the configured three-style paragraph", async () 
           ],
           guidance: [],
           closing: "A distinctive design for Viking-art enthusiasts.",
-          productSeoTitle: "Viking Warrior Bedding",
-          productSeoDescription: "Viking warrior bedding with dramatic raven artwork for a distinctive bedroom focal point.",
+          productSeoTitle: "Viking Warrior Duvet Cover Set",
+          productSeoDescription: "Viking warrior duvet cover with dramatic raven artwork for a distinctive bedroom focal point.",
         };
       },
     },
   });
 
-  assert.ok(generated.contentResult?.productDescription.startsWith(JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML));
-  assert.equal(generated.contentResult?.productDescription.match(/Available in 3 Bedding Styles/g)?.length, 1);
+  assert.match(generated.contentResult?.productDescription ?? "", /^<p>A Viking warrior/);
+  assert.equal(generated.contentResult?.productSeoDescription,
+    "Viking warrior duvet cover with dramatic raven artwork for a distinctive bedroom focal point.");
+  assert.doesNotMatch(JSON.stringify(generated.contentResult), /3 Bedding Styles|Comforter|Quilt/i);
 });
 
-test("the configured three-style paragraph applies only to Jeminise Bedding", () => {
-  assert.equal(isJeminiseBeddingProduct("jeminise-bedding", true), true);
-  assert.equal(isJeminiseBeddingProduct("jeminise-bedding", false), false);
-  assert.equal(isJeminiseBeddingProduct("capozen-rugs", true), false);
-});
-
-test("Gemini receives the Jeminise visual-design-only description policy", async () => {
+test("Gemini never receives or generates the retired catalog offering", async () => {
   let capturedPrompt = "";
   const generator = new GeminiSeoContentGenerator({
     async generateStructuredText(options) {
@@ -171,17 +152,17 @@ test("Gemini receives the Jeminise visual-design-only description policy", async
           intro: "A grounded Viking warrior bedding design.",
           bullets: [
             { label: "Design", text: "Viking warrior and raven artwork." },
-            { label: "Fabric", text: "Ultra-soft brushed microfiber." },
+            { label: "Detail", text: "Runes frame the central figure." },
           ],
-          guidance: ["Machine wash cold on gentle cycle."],
+          guidance: [],
           closing: "A design-led bedroom centerpiece.",
           productSeoTitle: "Viking Warrior Raven Artwork",
-          productSeoDescription: buildBeddingSeoDescription("Viking Warrior Quilt Bedding Set", "Viking warrior", 160),
-          aeo_quick_summary: "Viking bedding available as a Comforter, Quilt, or Duvet Cover in microfiber.",
+          productSeoDescription: "Viking warrior artwork with a raven shield and bold runic lettering.",
+          aeo_quick_summary: "Viking warrior artwork with a raven shield.",
           aeo_faq: [
-            { question: "What is the difference between the options?", answer: "Comforter is plush, Quilt is lightweight, and Duvet Cover encases an insert." },
-            { question: "Is it suitable year-round?", answer: "Choose the offering suited to your preferred layering." },
-            { question: "How is it cared for?", answer: "Machine wash cold on a gentle cycle." },
+            { question: "What is the theme?", answer: "Norse mythology." },
+            { question: "What bird is shown?", answer: "A raven." },
+            { question: "What does it say?", answer: "Valhalla." },
             { question: "What is shown?", answer: "Visible Viking warrior and raven artwork." },
           ],
         }),
@@ -193,66 +174,13 @@ test("Gemini receives the Jeminise visual-design-only description policy", async
   });
 
   const draft = await generator.generate({ facts: createFacts(0.92), keywords: KEYWORDS, constraints: CONSTRAINTS });
-  assert.match(capturedPrompt, /<STORE_PRODUCT_OFFERING>/);
-  assert.match(capturedPrompt, /Comforter: Plush all-season warmth/);
-  assert.match(capturedPrompt, /<PRODUCT_DESCRIPTION_POLICY>/);
-  assert.match(capturedPrompt, /<PRODUCT_TITLE_IDENTITY_POLICY>/);
-  assert.match(capturedPrompt, /visual-design-only/);
+  assert.doesNotMatch(capturedPrompt, /STORE_PRODUCT_OFFERING|plush all-season warmth|three-style/i);
+  assert.doesNotMatch(JSON.stringify(draft), /Comforter|Duvet Cover|microfiber|zippered/i);
   assert.doesNotMatch(capturedPrompt, /variantLabel|variantSummary|Variant \/ Style/);
-  assert.equal(draft.productTitle, "Viking Warrior Raven Bedding");
-  assert.equal(draft.productSeoTitle, "Viking Warrior Raven Bedding");
   assert.equal(draft.styleOptions, undefined);
 });
 
-test("Jeminise rejects material or product-format text in Shopify description", () => {
-  const facts = createFacts(0.92);
-  const draft = {
-    productTitle: "Viking Warrior Bedding Set",
-    intro: "Viking warrior artwork with a raven shield.",
-    bullets: [
-      { label: "Design", text: "Bold runic lettering frames the central figure." },
-      { label: "Materials", text: "Brushed microfiber fabric." },
-    ],
-    guidance: [],
-    closing: "A distinctive focal point for the room.",
-    productSeoTitle: "Viking Warrior Bedding Set",
-    productSeoDescription: "Viking artwork offered as a Comforter, Quilt, or Duvet Cover for a bold bedroom focal point.",
-  };
-
-  assert.throws(
-    () => validateFinalContent({
-      productTitle: draft.productTitle,
-      productDescription: `${JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML}\n\n<p>Viking artwork.</p><ul><li><strong>Materials:</strong> Brushed microfiber fabric.</li></ul>`,
-      productSeoTitle: draft.productSeoTitle,
-      productSeoDescription: draft.productSeoDescription,
-    }, draft, facts, KEYWORDS, CONSTRAINTS),
-    (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.match(error.message, /visual-design-only policy/i);
-      assert.match(error.message, /found "Materials"/i);
-      assert.match(error.message, /found "microfiber"/i);
-      return true;
-    },
-  );
-});
-
-test("bedding SEO description and title sanitation preserve policy constraints", () => {
-  const description = buildBeddingSeoDescription(
-    "Norse Mythology Odin Ravens Tree of Life Quilt Bedding Set",
-    "Odin and ravens",
-    160,
-  );
-  assert.ok(description.length >= 155 && description.length <= 160);
-  assert.match(description, /Comforter/);
-  assert.match(description, /Quilt/);
-  assert.match(description, /Duvet Cover/);
-  assert.equal(
-    sanitizeBeddingTitle("Viking Dragon Bedding Set - Comforter, Quilt, Duvet Cover"),
-    "Viking Dragon Bedding Set",
-  );
-});
-
-test("claim guard allows claims supplied by the applicable Jeminise policy", () => {
+test("Jeminise store identity alone cannot support a machine washable claim", () => {
   const violations = checkClaimGrounding({
     productTitle: "Viking Bedding Set",
     intro: "A machine washable bedding set.",
@@ -262,5 +190,16 @@ test("claim guard allows claims supplied by the applicable Jeminise policy", () 
     productSeoTitle: "Viking Bedding Set",
     productSeoDescription: "Viking bedding in Comforter, Quilt, or Duvet Cover offerings.",
   }, createFacts(0.92));
-  assert.deepEqual(violations, []);
+  assert.ok(violations.length > 0);
+});
+
+test("only the selected profile can ground a technical claim, even when an image mentions it", () => {
+  const facts = { ...createFacts(0.96), visualEntities: "Label reading machine washable" };
+  const draft = {
+    productTitle: "Raven Duvet Cover Set", productSeoTitle: "Viking Raven Duvet Cover Set",
+    intro: "This set is machine washable.", productSeoDescription: "A raven motif.",
+    bullets: [], closing: "Browse this design.", guidance: [],
+  };
+  assert.ok(checkClaimGrounding(draft, { ...facts, profileSpecifications: "" }).length);
+  assert.deepEqual(checkClaimGrounding(draft, { ...facts, profileSpecifications: "Care: machine washable" }), []);
 });

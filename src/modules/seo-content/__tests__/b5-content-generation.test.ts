@@ -215,12 +215,10 @@ test("B5 HeuristicContentGenerator generates full AEO suite with quick summary, 
   assert.match(draft.aeo_faq[0].question, /How do I choose the right/i);
   assert.ok(draft.aeo_faq[0].answer.length > 20);
 
-  // Q2: Usability/Durability adapted for bedding
-  assert.match(draft.aeo_faq[1].question, /all-season|comfort/i);
-  assert.match(draft.aeo_faq[1].answer, /warmth|breathable|season/i);
-
-  // Q3: Care/Cleaning since personalizationSupported is false
-  assert.match(draft.aeo_faq[2].question, /cleaned|maintained/i);
+  // Neither a category name nor an image proves fabric performance or washing instructions.
+  assert.doesNotMatch(JSON.stringify(draft.aeo_faq), /breathable|all-season|machine wash|tumble dry/i);
+  assert.match(draft.aeo_faq[1].question, /design/i);
+  assert.match(draft.aeo_faq[2].question, /compare/i);
   assert.doesNotMatch(draft.aeo_faq[2].answer, /personalize|customized name/i);
 
   // Q4: USP Differentiation
@@ -281,11 +279,8 @@ test("B5 HeuristicContentGenerator adapts FAQ Q2 and Q3 for rugs and personaliza
   assert.ok(draft.aeo_faq);
   assert.equal(draft.aeo_faq.length, 4);
 
-  // Q2: Rug adapted
-  assert.match(draft.aeo_faq[1].question, /high-traffic/i);
-  assert.match(draft.aeo_faq[1].answer, /low-pile|foot traffic/i);
-
-  // Q3: Personalization supported
+  assert.doesNotMatch(JSON.stringify(draft.aeo_faq), /low-pile|high-traffic|easy to vacuum|machine wash/i);
+  assert.match(draft.aeo_faq[1].question, /design/i);
   assert.match(draft.aeo_faq[2].question, /personalize|customize/i);
   assert.match(draft.aeo_faq[2].answer, /personalization/i);
 });

@@ -1,6 +1,6 @@
 import type { ContentFactSheet, KeywordAllocation } from "./content-generation-types";
 import { ContentLengthViolationError } from "./content-generation-types";
-import { ensureProductIdentityInTitle, sanitizeBeddingTitle } from "../store-profiles";
+import { ensureProductIdentityInTitle } from "../store-profiles";
 import { buildAttributeEvidence, hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
 import { fitProductTitle, toTitleCase } from "./content-fitters";
 import { fitRetailDraft } from "./retail-title";
@@ -180,7 +180,7 @@ function containsPhrase(text: string, phrase: string): boolean {
 
 /** Fit both titles from the same evidence, reserving room for the identity and distinguishing design. */
 export function fitGroundedProductTitle(rawTitle: string, facts: ContentFactSheet, maxLength: number, primary?: string, alternate?: string): string {
-  const title = (facts.storeProfile?.bedding ? sanitizeBeddingTitle(rawTitle) : rawTitle)
+  const title = rawTitle
     .replace(/\s*[|–—-]\s*(?:shop online|quality & style|buy now|shop now)\s*$/i, "").trim();
   const policy = facts.storeProfile?.titleIdentity;
   const physicalType = facts.physicalProductIdentity?.trim();
@@ -203,7 +203,7 @@ export function fitGroundedProductTitle(rawTitle: string, facts: ContentFactShee
     !/\b(?:stands?|wears?|sits?|holds?|depicts?|shows?|features?)\b/i.test(subject) ? subject : "";
   const occasion = supportedOccasions.find(term => containsPhrase(title, term)) ?? supportedOccasions[0];
   if (policy) {
-    const fitted = fitRetailDraft({ title, alternate: facts.storeProfile?.bedding && alternate ? sanitizeBeddingTitle(alternate) : alternate,
+    const fitted = fitRetailDraft({ title, alternate,
       primary, identity: policy, physicalType, artwork: facts.visualEntities ?? "", occasions: supportedOccasions, maxLength });
     const needsSeason = occasion && motif && normalizedWords(motif) === normalizedWords(concept ?? "") &&
       fitted && !containsPhrase(fitted, occasion);

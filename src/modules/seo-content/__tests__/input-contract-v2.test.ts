@@ -114,7 +114,7 @@ test("B1 fails closed when cross-image identity confidence is low", async () => 
   );
 });
 
-test("Jeminise three-offering policy is not injected below its identity confidence threshold", () => {
+test("identity confidence never enables a legacy offer", () => {
   const input = createInput(JEMINISE_BEDDING_PROFILE);
   const context = evolveContext(createInitialContext(input), {
     productUnderstanding: {
@@ -129,14 +129,14 @@ test("Jeminise three-offering policy is not injected below its identity confiden
     },
   });
 
-  assert.equal(buildContentFactSheet(context).storeProfile?.bedding, undefined);
+  assert.equal(buildContentFactSheet(context).storeProfile?.titleIdentity, undefined);
   const understanding = context.productUnderstanding;
   assert.ok(understanding);
   const highConfidence = evolveContext(context, {
     productUnderstanding: { ...understanding, confidence: 0.95 },
   });
-  assert.deepEqual(
-    buildContentFactSheet(highConfidence).storeProfile?.bedding?.options.map((offering) => offering.name),
-    ["Comforter", "Quilt", "Duvet Cover"],
-  );
+  const profile = buildContentFactSheet(highConfidence).storeProfile;
+  assert.ok(profile);
+  assert.equal("bedding" in profile, false);
+  assert.equal(profile.titleIdentity?.preferredTerm, "Quilt Bedding Set");
 });

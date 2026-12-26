@@ -521,7 +521,7 @@ test("SEO submission rejects productSeoTitle identical to productTitle so Shopif
   );
 });
 
-test("Jeminise SEO worker blocks outdoor picnic/camping mats in analysis and draft titles while allowing indoor camping throw blankets", async () => {
+test("Jeminise leaves sold format eligibility to the active catalog, including outdoor profiles", async () => {
   const mainImageId = "image-a123abcd";
   const target = job(mainImageId);
   const repository = {
@@ -533,7 +533,7 @@ test("Jeminise SEO worker blocks outdoor picnic/camping mats in analysis and dra
   const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
 
   const context = await workflow.context("token", lease);
-  assert.match(context.input.storeProfile.contentRules.join(" "), /outdoor picnic blanket\/mat/i);
+  assert.doesNotMatch(context.input.storeProfile.contentRules.join(" "), /outdoor picnic blanket|three-style/i);
 
   const picnicAnalysis = {
     physicalProductIdentity: "Waterproof foldable camping picnic blanket with carry bag",
@@ -550,12 +550,13 @@ test("Jeminise SEO worker blocks outdoor picnic/camping mats in analysis and dra
     typography: { visibleTexts: [], styleSummary: "bold print" },
     shoppingContext: { targetAudience: ["campers"], suitableOccasions: [], useCases: ["picnic"], buyerIntentKeywords: ["camping mat"] },
   };
+  await assert.doesNotReject(workflow.analysis("token", lease, "picnic-analysis", picnicAnalysis));
   await assert.rejects(
-    workflow.analysis("token", lease, "picnic-analysis", picnicAnalysis),
+    workflow.analysis("token", lease, "ambiguous-analysis", { ...picnicAnalysis, reviewRequired: true }),
     (error: unknown) => error instanceof SeoWorkerError && error.code === "PRODUCT_IDENTITY_AMBIGUOUS",
   );
 
-  const badDraft = checkExternalSeoDraft(
+  const outdoorDraft = checkExternalSeoDraft(
     target.input,
     {
       productTitle: "Couple Camping Teardrop Camper Mint Gingham Outdoor Throw Blanket",
@@ -564,7 +565,7 @@ test("Jeminise SEO worker blocks outdoor picnic/camping mats in analysis and dra
     undefined,
     false,
   );
-  assert.equal(badDraft.description.length, 2);
+  assert.equal(outdoorDraft.description.length, 0);
 
   const okIndoorDraft = checkExternalSeoDraft(
     target.input,

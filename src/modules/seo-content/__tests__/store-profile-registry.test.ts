@@ -59,19 +59,11 @@ test("registry exposes safe profile choices and scopes an explicit profile to an
   assert.equal(resolveStoreProfile({ profileId: "missing-profile", storeId: "future-store" }), undefined);
 });
 
-test("Jeminise V2 profile is versioned and declares three structured offerings", () => {
-  assert.equal(JEMINISE_BEDDING_PROFILE.profileVersion, "2.2.0");
-  assert.deepEqual(
-    JEMINISE_BEDDING_PROFILE.catalogPolicies?.[0]?.offerings.map((offering) => offering.name),
-    ["Comforter", "Quilt", "Duvet Cover"],
-  );
-});
-
-test("Jeminise offering policy requires niche, grounded identity and minimum confidence", () => {
-  const deniedIdentity = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "fleece blanket", "bedding", 0.99);
-  const deniedConfidence = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "quilt bedding set", "bedding", 0.79);
-  const allowed = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "quilt bedding set", "bedding", 0.95);
-  assert.equal(deniedIdentity.bedding, undefined);
-  assert.equal(deniedConfidence.bedding, undefined);
-  assert.deepEqual(allowed.bedding?.options.map((offering) => offering.name), ["Comforter", "Quilt", "Duvet Cover"]);
+test("Jeminise store defaults do not define product offerings or override product profiles", () => {
+  assert.equal(JEMINISE_BEDDING_PROFILE.catalogPolicies, undefined);
+  assert.equal(JEMINISE_BEDDING_PROFILE.productTitleIdentityPolicies, undefined);
+  assert.equal(JEMINISE_BEDDING_PROFILE.productDescriptionPolicy, undefined);
+  assert.doesNotMatch(JSON.stringify(JEMINISE_BEDDING_PROFILE), /three-style|comforter|quilt|duvet cover/i);
+  const facts = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "duvet cover set", "Bedding", 0.95);
+  assert.equal(facts.titleIdentity?.preferredTerm, "Duvet Cover Set");
 });

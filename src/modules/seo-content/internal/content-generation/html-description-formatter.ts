@@ -81,7 +81,7 @@ export function formatProductDescriptionHtml(
     sections.push(`<p>${escapeHtml(draft.intro.trim())}</p>`);
   }
 
-  // 2. Style Options (e.g. Comforter, Quilt, Duvet Cover for Bedding stores)
+  // 2. Style options from the draft
   if (includeStyleOptions && draft.styleOptions && draft.styleOptions.length > 0) {
     const optionItems = draft.styleOptions
       .map((opt) => `  <li><strong>${escapeHtml(opt.name)}:</strong> ${escapeHtml(opt.description.trim())}</li>`)

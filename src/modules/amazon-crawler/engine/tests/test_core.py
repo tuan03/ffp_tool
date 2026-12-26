@@ -1979,11 +1979,11 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(variants), 8)
         self.assertEqual(build_jeminise_preset_variants("generic", title="Personalized Holiday Gift Blanket"), ([], None))
 
-    def test_jeminise_ai_profiles_defer_specific_bedding_but_keep_picnic_guard(self) -> None:
+    def test_jeminise_ai_profiles_ignore_legacy_product_type_and_blanket_rules(self) -> None:
         family = cache_family()
         family["sourceTitle"] = "Vintage Quilt Bedding"
         settings = CrawlSettings.from_api({"profileSlug": "jeminise", "applyJeminisePreset": True,
-                                           "useProductProfiles": True})
+                                           "useProductProfiles": True, "productType": "Bedding"})
         with tempfile.TemporaryDirectory() as directory:
             crawler = AmazonCrawler(root=Path(directory), settings=settings, browser_pool=FakeBrowser(PRODUCT_HTML))
             bedding, = crawler._products_from_family(family)
@@ -1992,8 +1992,9 @@ class CoreTests(unittest.TestCase):
             mat, = crawler._products_from_family(family)
         self.assertEqual(bedding.get("productProfileResolution"), "pending_ai")
         self.assertEqual(bedding["variants"], [])
-        self.assertTrue(any("picnic" in reason for reason in mat["syncBlockers"]))
-        self.assertNotIn("productProfileResolution", mat)
+        self.assertEqual(mat.get("productProfileResolution"), "pending_ai")
+        self.assertEqual(mat["variants"], [])
+        self.assertFalse(mat.get("syncBlockers"))
 
     def test_jeminise_preserves_source_when_sold_formats_conflict(self) -> None:
         family = cache_family()

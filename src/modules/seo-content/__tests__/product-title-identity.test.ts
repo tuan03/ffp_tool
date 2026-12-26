@@ -69,8 +69,8 @@ function createFacts(
 
 test("title identity policies cover the known Bedding, Blanket, Rug, and Handbag catalogs", () => {
   const cases = [
-    [JEMINISE_BEDDING_PROFILE, "quilt bedding set", "Bedding", "Bedding"],
-    [JEMINISE_BEDDING_PROFILE, "fleece blanket", "Blanket", "Blanket"],
+    [JEMINISE_BEDDING_PROFILE, "duvet cover set", "Duvet Cover Set", "Duvet Cover Set"],
+    [JEMINISE_BEDDING_PROFILE, "fleece blanket", "Blanket", "Fleece Blanket"],
     [CAPOZEN_RUG_PROFILE, "area rug", "Rug", "Area Rug"],
     [PREAUREUM_HANDBAG_PROFILE, "structured handbag", "Leather Handbag", "Handbag"],
     [PREAUREUM_HANDBAG_PROFILE, "structured handbag", "Handbag", "Handbag"],
@@ -176,8 +176,8 @@ test("title identity is not inferred from uncertain image recognition", () => {
 test("retail title rules use each catalog's identity and a grounded keyword across stores", () => {
   const cases = [
     [CAPOZEN_RUG_PROFILE, "rectangular area rug", "Rug", "Forest Fox Rug | Alpine Area Rug", "alpine area rug", "Alpine Area Rug – Forest Fox"],
-    [JEMINISE_BEDDING_PROFILE, "quilt bedding set", "Bedding", "Alpine Fox Bedding Set Bedding", "silk bedding", "Alpine Fox Bedding Set"],
-    [JEMINISE_BEDDING_PROFILE, "throw blanket", "Blanket", "Alpine Fox Throw Blanket | Fox Blanket", "alpaca blanket", "Alpine Fox Throw Blanket"],
+    [JEMINISE_BEDDING_PROFILE, "duvet cover set", "Duvet Cover Set", "Alpine Fox Duvet Cover Set", "silk bedding", "Alpine Fox Duvet Cover Set"],
+    [JEMINISE_BEDDING_PROFILE, "throw blanket", "Blanket", "Alpine Fox Throw Blanket", "alpaca blanket", "Alpine Fox Throw Blanket"],
     [CAPOZEN_RUG_PROFILE, "stoneware mug with a mountain illustration", "Mug", "Alpine Fox Stoneware Mug", "alpine fox stoneware mug", "Alpine Fox Stoneware Mug"],
   ] as const;
   for (const [store, identity, catalog, draft, keyword, expected] of cases) {
@@ -189,8 +189,8 @@ test("retail title rules use each catalog's identity and a grounded keyword acro
 
 test("a multi-category store niche still allows its other catalog types and unrelated confident identities", () => {
   const { niche } = JEMINISE_BEDDING_PROFILE;
-  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "fleece throw blanket", niche, 0.95).titleIdentity?.preferredTerm, "Blanket");
-  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "throw blanket with matching bedding in the scene", niche, 0.95).titleIdentity?.preferredTerm, "Blanket");
+  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "fleece throw blanket", niche, 0.95).titleIdentity?.preferredTerm, "Fleece Throw Blanket");
+  assert.equal(projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "throw blanket with matching bedding in the scene", niche, 0.95).titleIdentity?.preferredTerm, "Throw Blanket");
   const mug = projectStoreContentProfile(JEMINISE_BEDDING_PROFILE, "ceramic coffee mug", niche, 0.95);
   assert.equal(mug.titleIdentity?.preferredTerm, "Ceramic Coffee Mug");
   assert.equal(mug.titleIdentityConflict, undefined);
@@ -198,14 +198,14 @@ test("a multi-category store niche still allows its other catalog types and unre
 
 test("a confident conflict between Shopify type and image identity requires review", () => {
   const storeProfile = projectStoreContentProfile(
-    JEMINISE_BEDDING_PROFILE,
+    CAPOZEN_RUG_PROFILE,
     "wall art",
-    "Bedding",
+    "Rug",
     0.96,
   );
   assert.equal(storeProfile.titleIdentity, undefined);
   assert.deepEqual(storeProfile.titleIdentityConflict, {
-    productType: "Bedding",
+    productType: "Rug",
     physicalProductIdentity: "wall art",
   });
 
@@ -237,23 +237,23 @@ test("identity policies match whole product phrases rather than substrings", () 
 test("artwork-only titles are rewritten as product titles within their length limits", () => {
   const bedding = projectStoreContentProfile(
     JEMINISE_BEDDING_PROFILE,
-    "quilt bedding set",
-    "Bedding",
+    "duvet cover set",
+    "Duvet Cover Set",
     0.95,
   ).titleIdentity;
   assert.ok(bedding);
 
   assert.equal(
     ensureProductIdentityInTitle("Red and Blue Wolves Face-to-Face Artwork", bedding, 80),
-    "Red and Blue Wolves Face-to-Face Bedding",
+    "Red and Blue Wolves Face-to-Face Duvet Cover Set",
   );
   assert.equal(
     ensureProductIdentityInTitle("Red and Blue Wolves Design | Shop Online", bedding, 45),
-    "Red and Blue Wolves Bedding",
+    "Red and Blue Wolves Duvet Cover Set",
   );
   assert.equal(
-    ensureProductIdentityInTitle("Red and Blue Wolves Bedding Set", bedding, 80),
-    "Red and Blue Wolves Bedding Set",
+    ensureProductIdentityInTitle("Red and Blue Wolves Duvet Cover Set", bedding, 80),
+    "Red and Blue Wolves Duvet Cover Set",
   );
 });
 

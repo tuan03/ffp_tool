@@ -115,7 +115,11 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
       checkpoints: {},
       input: {
         niche: "Bedding",
-        storeProfile,
+        storeProfile: {
+          ...storeProfile,
+          contentRules: ["Retired rule from a persisted crawl"],
+          productDescriptionPolicy: { mode: "visual-design-only", excludedTopics: ["formats"] },
+        },
         images: [{ id: "img-1", url: "https://cdn.shopify.com/img-1.jpg" }],
       },
       original: {
@@ -133,6 +137,8 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
           categories,
           leafCategory: categories[categories.length - 1],
           productProfileResolution: "pending_ai",
+          crawlerConfiguredProductType: "Bedding",
+          crawlerUseProductProfiles: false,
           crawlerClassificationMode: "automatic",
           variants: [],
         },
@@ -198,6 +204,8 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
       sourceBreadcrumb?: { leafBreadcrumb: string; fullBreadcrumb: string };
     };
     assert.equal(ws1.productProfileCatalog?.length, 7);
+    assert.equal("fixedProductType" in ws1, false);
+    assert.doesNotMatch(JSON.stringify(ws1), /Retired rule|visual-design-only/);
     assert.equal(ws1.productProfileCatalog?.[0]?.variants, undefined, "Never send full variant matrices to AI context");
     assert.equal(ws1.sourceBreadcrumb?.leafBreadcrumb, "Throws");
 
@@ -244,6 +252,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
     };
     assert.equal(authoring1.resolvedProductProfile?.profileKey, "throw-blanket");
     assert.equal(authoring1.resolvedProductProfile?.variantCount, 8);
+    assert.match(analyze1.envelope.nextAction?.instructions ?? "", /only source of product specifications/i);
     assert.deepEqual(authoring1.resolvedProductProfile?.optionValues?.Material, ["Fleece", "Sherpa"]);
     assert.match(authoring1.resolvedProductProfile?.specSummary ?? "", /Plush Sherpa/);
     assert.equal(authoring1.classificationContext?.fixedProductType, "Blanket");

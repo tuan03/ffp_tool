@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   checkExternalSeoDraft, checkExternalSeoKeywords, extractEtsySeoContext, findPreaureumWalletReferences, findPreaureumWalletSubmissionViolations,
   getBlockingSeoKeywords,
-  getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isJeminiseExcludedBlanketText, isJeminiseProfile, isPreaureumHandbagProfile, researchExternalSeo,
+  getPreaureumWalletContext, hasBlockingSeoKeywordConflict, isPreaureumHandbagProfile, researchExternalSeo,
   resolveStoreProfile, RETAIL_TITLE_GUIDANCE, validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
@@ -116,7 +116,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       const savedAudit = customizerAudit ? getSavedCustomizerAudit(job) : undefined;
       const { customizerAudit: _audit, ...seoCheckpoints } = job.checkpoints;
       const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
-      const storeProfile = walletPolicy
+      const storeProfile = walletPolicy || job.input.storeProfile.profileId === "jeminise-bedding"
         ? resolveStoreProfile({ profileId: job.input.storeProfile.profileId, storeId: job.storeId }) ?? job.input.storeProfile
         : job.input.storeProfile;
       const etsySource = job.execution.source === "etsy"
@@ -135,11 +135,10 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
         "Submit all independently justified eligible matches together. Report CLASSIFICATION_AMBIGUOUS only if the available evidence cannot distinguish mutually exclusive interpretations. When a candidate cannot meet its membership rules, proceed with other independently eligible collections if any. Use CLASSIFICATION_RULES_NOT_MET, CLASSIFICATION_RULES_UNSUPPORTED or CLASSIFICATION_UNRESOLVED when no eligible collection remains. Supply relevant catalog IDs and preserve SEO checkpoints when repairing.",
         "Choose a concise English physical product type. Use the exact spelling of an equivalent store type, including a TYPE value in the applicable collection, when it accurately names the observed product. Preserve fixedProductType when supplied. After viewing the images call job_search_taxonomy_categories and submit the exact best leaf taxonomyCategoryId. This is required even when retaining an existing category.",
         ...(walletPolicy ? ["For PreAureum leather handbags, preserve fixedProductType ('Leather Handbag') when supplied and prefer the Shopify leaf taxonomy category Satchel Bags when the observed product is a handbag. Report PRODUCT_IDENTITY_AMBIGUOUS only if the images clearly show a plain fabric/canvas tote or a wallet-only item without a handbag."] : []),
-        ...(isJeminiseProfile(storeProfile) ? ["For Jeminise Blanket products, accept ONLY indoor fleece, sherpa, or plush throw blankets. If the images show an outdoor picnic blanket/mat laid on grass or sand, a waterproof/sandproof or 3-layer ground mat, a foldable camping mat with a carry bag/strap/handle, a sleeping bag, or a heated/electric/weighted blanket, DO NOT force fixedProductType ('Blanket') and DO NOT call it an 'Outdoor Throw Blanket' — set reviewRequired: true so PRODUCT_IDENTITY_AMBIGUOUS stops the item for operator review."] : []),
         "Submit seoTagProfile as classification context (product, theme, audience, occasion). Leave unsupported theme, audience or occasion empty.",
         etsySource ? "Set isPersonalized true only when etsySource.personalization.auditStatus is verified_custom."
           : "Set isPersonalized true only when customizerAudit.resolvedStatus is verified_custom. For Amazon judge personalization from firstImageId only.",
-        "Submit searchIntents: 9-50 distinct concise natural English search phrases, each with tag, intent (product/theme/style/season/use/recipient), imageIds and a product-specific reason. Cover each distinct, product-relevant buyer intent across supported groups, including confirmed personalization when applicable. Use viewed pixels and the recognized sold product as evidence. For tags only, use classification.searchIntentVariantOptions as scoped evidence of actual offered options, and offerings from a storeProfile catalogPolicy only when it applies to the image-confirmed sold identity. Cover each sold format with a useful motif-plus-format query (for example cat quilt, cat comforter, cat duvet cover), even if an applicable policy has not yet expanded formats into crawler variants. Never mechanically multiply all motifs and synonyms by all variants. Option labels cannot prove visual themes, materials, performance or personalization. Fifty is a payload safety ceiling, not a target.",
+        "Submit searchIntents: 9-50 distinct concise natural English search phrases, each with tag, intent (product/theme/style/season/use/recipient), imageIds and a product-specific reason. Cover each distinct, product-relevant buyer intent across supported groups, including confirmed personalization when applicable. Use viewed pixels and the recognized sold product as evidence. Use only formats confirmed by the selected product profile. Never mechanically multiply all motifs and synonyms by all variants. Option labels cannot prove visual themes, materials, performance or personalization. Fifty is a payload safety ceiling, not a target.",
         "Prefer product-plus-motif, supported style, season or use phrases; recipient intent needs an explicit visible motif connection. No mandatory audience or occasion: do not invent birthdays, Christmas, demographics, materials, claims or gifts to fill categories. Use at most 6 words and 60 characters per tag; no seo: prefixes, ASINs, source codes, sample names, slogans, marketing fluff or near-duplicate permutations. Reuse the same concise terminology for the same concept; allow a common synonym such as fall/autumn only when it adds a distinct plausible query. Custom/personalized phrases require verified_custom. The server normalizes and deduplicates tags; the four profile fields remain context and no longer generate tags.",
         "Submit classification with status ready, collections [{collectionId, evidence: {imageIds, matchBasis, visualTheme, collectionTheme}}], reason, seoTagProfile, productType and taxonomyCategoryId. Cite supporting evidence for each selected collection. Use only this job's image IDs. Preserve pricing.",
       ].join(" ");
@@ -221,9 +220,6 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
           if (!Array.isArray(candidate.excludedSceneEntities)) reasons.push("MISSING_SCENE_EXCLUSIONS");
           const identity = validated.understanding.physicalProductIdentity.trim();
           if (!identity || identity.toLowerCase() === "unknown") reasons.push("UNKNOWN_PRODUCT_IDENTITY");
-          if (isJeminiseProfile(job.input.storeProfile) && isJeminiseExcludedBlanketText(identity)) {
-            reasons.push("IDENTITY_REVIEW_REQUIRED");
-          }
           if (reasons.length) throw new SeoWorkerError("PRODUCT_IDENTITY_AMBIGUOUS", reasons);
           return isPreaureumHandbagProfile(job.input.storeProfile)
             ? { ...candidate, physicalProductIdentity: identity }

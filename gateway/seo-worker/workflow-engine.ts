@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from "node:crypto";
-import { z } from "zod";
 
 import { canonicalizeJson } from "../canonical-json";
 
@@ -17,6 +16,7 @@ import {
   resolveStoreProfile,
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
+import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
 import { compileProfileVariants, productProfilePresetKey, toAiCatalogSummary } from "../product-profiles";
 import type {
   AiProductProfileDecision,
@@ -242,24 +242,17 @@ function extractSourceBreadcrumb(job: GptSeoJob): {
   };
 }
 
-function configuredFixedProductType(job: GptSeoJob): string | undefined {
-  if (job.execution.source !== "amazon") return undefined;
-  const parsed = z.object({
-    crawlerConfiguredProductType: z.string().trim().min(1).max(255).optional(),
-    crawlerProfileSlug: z.string().trim().min(1).max(64).optional(),
-  }).passthrough().safeParse(job.execution.originalSnapshot);
-  if (!parsed.success) return undefined;
-  const normalizedStore = job.storeId.split("--")[0]?.toLowerCase() ?? "";
-  const isFixedTypeStore =
-    normalizedStore.startsWith("jeminise")
-    || normalizedStore.startsWith("preaureum")
-    || normalizedStore.startsWith("chillgen")
-    || parsed.data.crawlerProfileSlug === "chillgen";
-  return isFixedTypeStore ? parsed.data.crawlerConfiguredProductType : undefined;
+function pinnedProductProfile(job: GptSeoJob): ResolvedProductProfileSnapshot | undefined {
+  const research = job.checkpoints.research;
+  if (!isRecord(research) || !isRecord(research.engineMeta)) return undefined;
+  return (research.engineMeta as NonNullable<PersistedEngineResearchState["engineMeta"]>).resolvedProductProfile;
 }
 
-function categoryVariantEvidence(job: GptSeoJob): readonly { readonly id: string; readonly name: string; readonly value: string }[] {
-  return getSearchIntentVariantContext(job.execution.originalSnapshot).flatMap((option, groupIndex) =>
+function categoryVariantEvidence(job: GptSeoJob, profile?: ResolvedProductProfileSnapshot): readonly { readonly id: string; readonly name: string; readonly value: string }[] {
+  const options = profile
+    ? Object.entries(summarizeProfileOptionValues(profile)).map(([name, values]) => ({ name, values }))
+    : getSearchIntentVariantContext(job.execution.originalSnapshot);
+  return options.flatMap((option, groupIndex) =>
     option.values.map((value, valueIndex) => ({ id: `variant-${groupIndex}-${valueIndex}`, name: option.name, value })),
   );
 }
@@ -326,32 +319,40 @@ function summarizeProfileOptionValues(
   return Object.fromEntries(byOption.entries());
 }
 
-function summarizeProfileSpecText(profile: ResolvedProductProfileSnapshot): string {
-  const rawHtml = [profile.descriptionTemplate.prefixHtml, profile.descriptionTemplate.suffixHtml]
-    .filter(chunk => chunk.trim().length > 0)
-    .join(" ");
-  if (!rawHtml) return "";
-  return rawHtml
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 1200);
-}
-
 export function createWorkerWorkflowEngine(
   repository: SeoWorkerRepository,
   dependencies: WorkerWorkflowEngineDependencies,
 ) {
+  function requiresProfile(job: GptSeoJob): boolean {
+    return Boolean(dependencies.loadProductProfiles) && job.execution.source !== "auto_seo";
+  }
+
   async function loadStoreProductProfilesForJob(job: GptSeoJob): Promise<readonly StoreProductProfile[]> {
-    if (!dependencies.loadProductProfiles) return [];
-    if (job.execution.source !== "amazon" && job.execution.source !== "etsy") return [];
-    const snapshot = job.execution.originalSnapshot;
-    if (isRecord(snapshot) && snapshot.crawlerUseProductProfiles === false) return [];
-    if (configuredFixedProductType(job) || productProfilePresetKey(job.execution.source, snapshot)) return [];
+    if (!dependencies.loadProductProfiles || !requiresProfile(job)) return [];
     const profiles = await dependencies.loadProductProfiles(job.storeId);
-    return profiles.filter(profile => profile.isActive);
+    return profiles.filter(profile => profile.storeId === job.storeId && profile.isActive);
+  }
+
+  async function stopForMissingProfile(token: string, lease: WorkerLease, job: GptSeoJob): Promise<StepExecutionResult> {
+    await repository.release(token, lease, {
+      code: "NEW_PRODUCT_PROFILE_REQUIRED", retryable: false, requestId: randomUUID(),
+    });
+    const run = await repository.runStatus(token, lease.runId);
+    return {
+      envelope: {
+        contractVersion: WORKFLOW_CONTRACT_VERSION,
+        stage: "STOPPED",
+        storeId: job.storeId,
+        jobId: job.id,
+        status: "WAITING_INPUT",
+        runProgress: toRunProgress(run),
+        stopReason: "NEW_PRODUCT_PROFILE_REQUIRED",
+        nextAction: {
+          tool: run.state === "RUNNING" && run.successful < run.target ? "queue_claim_workspace" : null,
+          instructions: "The store needs an active profile with sellable variants for this product. Ask the operator to configure it before retrying.",
+        },
+      },
+    };
   }
 
   async function loadTagContext(job: GptSeoJob): Promise<AutoSeoTagContext> {
@@ -367,14 +368,15 @@ export function createWorkerWorkflowEngine(
     }
   }
 
-  async function loadCategoryMetafields(job: GptSeoJob, categoryId: string): Promise<CategoryMetafieldContext> {
+  async function loadCategoryMetafields(job: GptSeoJob, categoryId: string, profile = pinnedProductProfile(job)): Promise<CategoryMetafieldContext> {
     if (!dependencies.categoryMetafields) throw new SeoWorkerError("CATEGORY_METAFIELDS_UNAVAILABLE");
     try {
       const context = await dependencies.categoryMetafields(job.storeId, categoryId, job.execution.productId);
       if (context.storeId !== job.storeId || context.categoryId !== categoryId) throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
       return {
         ...context,
-        variantEvidence: [...(context.variantEvidence ?? []), ...categoryVariantEvidence(job)],
+        variantEvidence: profile ? categoryVariantEvidence(job, profile)
+          : [...(context.variantEvidence ?? []), ...categoryVariantEvidence(job)],
       };
     } catch (error) {
       if (error instanceof SeoWorkerError) throw error;
@@ -446,11 +448,18 @@ export function createWorkerWorkflowEngine(
 
     const workToken = encodeWorkToken(lease);
     const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
-    const storeProfile = walletPolicy
+    const activeProductProfiles = await loadStoreProductProfilesForJob(job);
+    const presetKey = productProfilePresetKey(job.execution.source, job.execution.originalSnapshot);
+    const needsProfile = requiresProfile(job);
+    if (needsProfile && (!activeProductProfiles.length || (presetKey &&
+        !activeProductProfiles.some(profile => profile.profileKey === presetKey && profile.variants.length)))) {
+      return stopForMissingProfile(token, lease, job);
+    }
+    const storeProfile = needsProfile ? buildProfileSeoInput(job.input).storeProfile : walletPolicy
       ? resolveStoreProfile({ profileId: job.input.storeProfile.profileId, storeId: job.storeId }) ?? job.input.storeProfile
       : job.input.storeProfile;
 
-    if (job.status === "NEEDS_CHANGES" && job.checkpoints.submission) {
+    if (job.status === "NEEDS_CHANGES" && job.checkpoints.submission && (!needsProfile || pinnedProductProfile(job))) {
       const workerResult = await repository.jobResult(token, job.id);
       const fieldErrors = parseFinalizerErrorToFieldErrors(workerResult.error ?? "Draft requires revision");
       return {
@@ -487,11 +496,9 @@ export function createWorkerWorkflowEngine(
     const etsySource = job.execution.source === "etsy"
       ? extractEtsySeoContext(job.execution.originalSnapshot)
       : undefined;
-    const fixedProductType = configuredFixedProductType(job);
-    const activeProductProfiles = await loadStoreProductProfilesForJob(job);
-    const productProfileCatalog = activeProductProfiles.length > 0 ? toAiCatalogSummary(activeProductProfiles) : undefined;
+    const productProfileCatalog = activeProductProfiles.length && !presetKey ? toAiCatalogSummary(activeProductProfiles) : undefined;
     const sourceBreadcrumb = productProfileCatalog ? extractSourceBreadcrumb(job) : undefined;
-    const variantOptions = getSearchIntentVariantContext(job.execution.originalSnapshot)
+    const variantOptions = needsProfile ? [] : getSearchIntentVariantContext(job.execution.originalSnapshot)
       .filter(option => !findPreaureumWalletReferences(job.input.storeProfile, option).length);
     const autoSeoTagSummary = job.execution.source === "auto_seo"
       ? await loadTagContext(job)
@@ -523,20 +530,18 @@ export function createWorkerWorkflowEngine(
             hasWalletPolicy: Boolean(walletPolicy),
             hasEtsySource: Boolean(etsySource),
             remainingImagesCount: remainingImageIds.length,
-            fixedProductType,
             hasProductProfileCatalog: Boolean(productProfileCatalog),
           }),
         },
         workspace: {
           schemaVersion: SEO_WORKER_SCHEMA_VERSION,
           source: job.execution.source,
-          niche: walletPolicy ? storeProfile.niche : job.input.niche,
+          niche: needsProfile || walletPolicy ? storeProfile.niche : job.input.niche,
           storeProfile,
           imageIds: job.input.images.map((image, idx) => image.id || `image-${idx + 1}`),
           firstImageId: job.input.images[0]?.id || "image-1",
           remainingImageIds,
           ...(variantOptions.length > 0 ? { variantOptions } : {}),
-          ...(fixedProductType ? { fixedProductType } : {}),
           ...(productProfileCatalog ? { productProfileCatalog } : {}),
           ...(sourceBreadcrumb ? { sourceBreadcrumb } : {}),
           ...(walletPolicy ? { walletPolicy } : {}),
@@ -664,10 +669,13 @@ export function createWorkerWorkflowEngine(
       throw new SeoWorkerError("CHECKPOINT_REQUIRED");
     }
 
+    const resolvedProductProfile = researchState.engineMeta?.resolvedProductProfile;
+    if (requiresProfile(job) && !resolvedProductProfile) throw new SeoWorkerError("PRODUCT_PROFILE_REQUIRED");
+    const seoInput = resolvedProductProfile ? buildProfileSeoInput(job.input, resolvedProductProfile) : job.input;
     requireWalletFreeFields(job, { keywords: input.keywords.selected });
     const keywordCheck = await (dependencies.checkKeywords ?? checkExternalSeoKeywords)(
       [...input.keywords.selected],
-      { execution: job.execution, input: job.input, analysis: job.checkpoints.analysis },
+      { execution: job.execution, input: seoInput, analysis: job.checkpoints.analysis },
     );
     if (hasBlockingSeoKeywordConflict(keywordCheck)) {
       const rejectedKeywords = keywordCheck.conflicts
@@ -683,14 +691,14 @@ export function createWorkerWorkflowEngine(
 
     const imageIds = job.input.images.map((image, idx) => image.id || `image-${idx + 1}`);
     const expandedSearchIntents = expandSearchIntentGroups(input.searchIntentGroups);
-    const sizeOptions = normalizeSizeOptionsDeterministically(job);
+    const sizeOptions = resolvedProductProfile ? undefined : normalizeSizeOptionsDeterministically(job);
     const lockedCustomizerAudit = researchState.engineMeta?.customizerAudit;
     if (buildCustomizerControlDigest(job) && !lockedCustomizerAudit) {
       throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
     }
     const etsySource = job.execution.source === "etsy" ? extractEtsySeoContext(job.execution.originalSnapshot) : undefined;
     const verifiedPersonalization = (lockedCustomizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus) === "verified_custom";
-    const violations = checkExternalSeoDraft(job.input, input.draft, job.checkpoints.analysis, verifiedPersonalization);
+    const violations = checkExternalSeoDraft(seoInput, input.draft, job.checkpoints.analysis, verifiedPersonalization);
     if (violations.seoTitle.length) throw new SeoWorkerError("SEO_TITLE_SAME_AS_PRODUCT_TITLE", violations.seoTitle.slice(0, 5));
     if (violations.description.length) throw new SeoWorkerError("SEO_DESCRIPTION_POLICY", violations.description.slice(0, 20));
     if (violations.personalization.length) throw new SeoWorkerError("SEO_PERSONALIZATION_UNVERIFIED", violations.personalization.slice(0, 20));
@@ -720,9 +728,6 @@ export function createWorkerWorkflowEngine(
       variantIds: (categoryContext.variantEvidence ?? []).map(entry => entry.id),
     });
 
-    const resolvedProductProfile = isRecord(job.checkpoints.research) && isRecord(job.checkpoints.research.engineMeta)
-      ? (job.checkpoints.research.engineMeta as NonNullable<PersistedEngineResearchState["engineMeta"]>).resolvedProductProfile
-      : undefined;
     const baseSubmission: Record<string, unknown> = {
       draft: input.draft,
       alts: input.alts,
@@ -785,7 +790,7 @@ export function createWorkerWorkflowEngine(
       if (!catalog) throw new SeoWorkerError("CLASSIFICATION_CATALOG_UNAVAILABLE");
 
       const effectiveAuditStatus = lockedCustomizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
-      const fixedProductType = resolvedProductProfile?.shopifyProductType ?? configuredFixedProductType(job);
+      const fixedProductType = resolvedProductProfile?.shopifyProductType;
       const isPersonalized = effectiveAuditStatus === "verified_custom";
 
       const rawClassification = {
@@ -914,8 +919,8 @@ export function createWorkerWorkflowEngine(
               hasPurchasedDesignForm: customizerDigest?.hasPurchasedDesignForm,
               hasWalletPolicy: Boolean(walletPolicy),
               remainingImagesCount: remainingImageIds.length,
-              fixedProductType: configuredFixedProductType(job),
-              hasProductProfileCatalog: activeProductProfiles.length > 0,
+              hasProductProfileCatalog: activeProductProfiles.length > 0
+                && !productProfilePresetKey(job.execution.source, job.execution.originalSnapshot),
             }),
           },
           workspace: { remainingImageIds },
@@ -967,12 +972,11 @@ export function createWorkerWorkflowEngine(
       const snapshot = latestJob.execution.originalSnapshot;
       const imageEvidenceIds = latestJob.input.images.map((image, idx) => image.id || `image-${idx + 1}`);
       const presetKey = productProfilePresetKey(latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
-      const lockedPreset = presetKey && dependencies.loadProductProfiles
-        && !(isRecord(snapshot) && snapshot.crawlerUseProductProfiles === false)
-        ? (await dependencies.loadProductProfiles(latestJob.storeId)).find(profile =>
-            profile.isActive && profile.profileKey === presetKey && profile.variants.length > 0)
-        : undefined;
-      const activeProductProfiles = lockedPreset ? [lockedPreset] : await loadStoreProductProfilesForJob(latestJob);
+      const activeProductProfiles = await loadStoreProductProfilesForJob(latestJob);
+      const lockedPreset = activeProductProfiles.find(profile => profile.profileKey === presetKey);
+      if (requiresProfile(latestJob) && (!activeProductProfiles.length || (presetKey && !lockedPreset))) {
+        return stopForMissingProfile(token, lease, latestJob);
+      }
       let resolvedProductProfile: ResolvedProductProfileSnapshot | undefined;
       if (activeProductProfiles.length > 0) {
         const decision = lockedPreset ? {
@@ -1050,6 +1054,7 @@ export function createWorkerWorkflowEngine(
         if (!matchedProfile || decision.confidence < 0.75) {
           throw new SeoWorkerError("PRODUCT_PROFILE_INVALID");
         }
+        if (!matchedProfile.variants.length) return stopForMissingProfile(token, lease, latestJob);
         resolvedProductProfile = {
           storeId: matchedProfile.storeId,
           profileKey: matchedProfile.profileKey,
@@ -1086,7 +1091,7 @@ export function createWorkerWorkflowEngine(
           if (filteredForWallet.length > 0) {
             const screen = await (dependencies.checkKeywords ?? checkExternalSeoKeywords)(filteredForWallet, {
               execution: latestJob.execution,
-              input: latestJob.input,
+              input: resolvedProductProfile ? buildProfileSeoInput(latestJob.input, resolvedProductProfile) : latestJob.input,
               analysis: preparedAnalysis,
             });
             if (screen.autoSeoDecision) {
@@ -1138,7 +1143,7 @@ export function createWorkerWorkflowEngine(
         if (!leaf) continue;
         if (idx < MAX_PRELOADED_LEAF_CATEGORIES && dependencies.categoryMetafields) {
           try {
-            const mfContext = await loadCategoryMetafields(latestJob, leaf.id);
+            const mfContext = await loadCategoryMetafields(latestJob, leaf.id, resolvedProductProfile);
             const pre = preResolveCategoryMetafields(mfContext);
             preloadedCategoriesMeta[leaf.id] = {
               categoryName: leaf.name,
@@ -1168,7 +1173,7 @@ export function createWorkerWorkflowEngine(
         });
       }
 
-      const fixedProductType = resolvedProductProfile?.shopifyProductType ?? configuredFixedProductType(latestJob);
+      const fixedProductType = resolvedProductProfile?.shopifyProductType;
       let eligibleCollections: readonly FilteredCollectionSummary[] | undefined;
       let existingProductTypes: readonly string[] | undefined;
       if (requiresProductClassification(latestJob)) {
@@ -1241,7 +1246,7 @@ export function createWorkerWorkflowEngine(
                 shopifyProductType: resolvedProductProfile.shopifyProductType,
                 variantCount: resolvedProductProfile.variants.length,
                 optionValues: summarizeProfileOptionValues(resolvedProductProfile),
-                specSummary: summarizeProfileSpecText(resolvedProductProfile),
+                specSummary: summarizeProfileSpecText(resolvedProductProfile).slice(0, 1200),
                 aiCopyRules: resolvedProductProfile.descriptionTemplate.aiCopyRules,
                 hasPrefixHtml: Boolean(resolvedProductProfile.descriptionTemplate.prefixHtml.trim()),
                 hasSuffixHtml: Boolean(resolvedProductProfile.descriptionTemplate.suffixHtml.trim()),

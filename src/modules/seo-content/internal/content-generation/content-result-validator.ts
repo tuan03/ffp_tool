@@ -6,8 +6,6 @@ import {
 import {
   hasDistinctiveTitleMotif,
   hasProductIdentityInTitle,
-  isJeminiseBeddingProduct,
-  JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML,
 } from "../store-profiles";
 import { checkClaimGrounding, containsPersonalizationClaim } from "./claim-guard";
 import { hasUnsupportedOccasion } from "../conflict-control/product-attribute-evidence";
@@ -229,20 +227,7 @@ export function validateFinalContent(
   keywords: KeywordAllocation,
   constraints: ContentConstraints,
 ): void {
-  const requiresJeminiseBeddingPrefix = isJeminiseBeddingProduct(
-    facts.storeProfile?.profileId,
-    Boolean(facts.storeProfile?.bedding),
-  );
-  if (
-    requiresJeminiseBeddingPrefix
-    && !result.productDescription.startsWith(JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML)
-  ) {
-    throw new ContentGenerationSchemaError("Jeminise Bedding description is missing its configured three-style paragraph");
-  }
-  const descriptionBodyHtml = requiresJeminiseBeddingPrefix
-    ? result.productDescription.slice(JEMINISE_BEDDING_DESCRIPTION_PREFIX_HTML.length).trimStart()
-    : result.productDescription;
-  const descriptionText = extractDescriptionText(descriptionBodyHtml);
+  const descriptionText = extractDescriptionText(result.productDescription);
   const walletFields = findPreaureumWalletReferences(facts.storeProfile, {
     productTitle: result.productTitle,
     productSeoTitle: result.productSeoTitle,

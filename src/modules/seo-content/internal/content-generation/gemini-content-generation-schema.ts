@@ -36,13 +36,13 @@ export const GEMINI_CONTENT_DRAFT_SCHEMA: Record<string, unknown> = {
     styleOptions: {
       type: "ARRAY",
       description:
-        "Optional list of style options (e.g. Comforter, Quilt, Duvet Cover) when specified by the store profile offering.",
+        "Optional list of style options explicitly confirmed for this product.",
       items: {
         type: "OBJECT",
         properties: {
           name: {
             type: "STRING",
-            description: "Option style name, e.g. 'Comforter', 'Quilt', or 'Duvet Cover'.",
+            description: "Exact option name in the matched product profile.",
           },
           description: {
             type: "STRING",

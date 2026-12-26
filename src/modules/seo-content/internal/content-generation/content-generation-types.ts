@@ -5,6 +5,8 @@ import type { KeywordComparisonResult } from "../keyword-comparator";
 export type { ContentGenerationMetadata, ContentResult };
 
 export interface ContentFactSheet {
+  /** When present, only this store-approved text can ground technical claims. */
+  readonly profileSpecifications?: string;
   readonly originalTitle: string;
   readonly originalDescription: string;
   readonly existingHandle?: string;

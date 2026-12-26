@@ -9,7 +9,6 @@ import { createCategoryMetafieldService } from "../gateway/seo-worker/category-m
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
 import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "../gateway/seo-worker/google-shopping-metafields";
 import { syncGoogleShoppingVariantMetafields } from "../gateway/seo-worker/google-shopping-variant-metafields";
-import { applySizeOptionNormalization } from "../gateway/seo-worker/size-option-normalization";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
 import { createPipelineHealth, shutdownPipeline, waitForCoordinator } from "./pipeline-worker-lifecycle";
@@ -35,6 +34,7 @@ import {
 } from "../gateway/index";
 import { getAutoSeoDatabaseUrl } from "../gateway/auto-seo-database-url";
 import { productProfilePresetKey } from "../gateway/product-profiles";
+import { readFinalizationProfile } from "../gateway/product-profiles/seo-input";
 import {
   normalizeCustomizationProduct,
   type CrawlProduct,
@@ -593,7 +593,6 @@ async function processClaim(
   let gptSyncToken: string | undefined;
   let externalSeoExecution: SeoContentDetailedOutput | undefined;
   let externalClassification: unknown;
-  let externalSizeOptions: unknown;
   let galleryJob: GptSeoJob | undefined;
   let externalCustomizerAudit: unknown;
   let baseNormalizedProduct = claim.product;
@@ -640,7 +639,6 @@ async function processClaim(
         galleryJob = externalJob;
         externalSeoExecution = externalJob.result as SeoContentDetailedOutput;
         externalClassification = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.classification;
-        externalSizeOptions = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.sizeOptions;
         externalCustomizerAudit = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.customizerAudit;
       } catch (error) {
         await failClaim(claim, workerId, error, { retryable: isRetryableSeoGatewayError(error), phase: "seo", timings });
@@ -779,43 +777,9 @@ async function processClaim(
             original: {
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
-              ...(typeof claim.settings.useProductProfiles === "boolean"
-                ? { crawlerUseProductProfiles: claim.settings.useProductProfiles } : {}),
+              crawlerUseProductProfiles: true,
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
-              ...(baseNormalizedProduct.productProfileResolution === "pending_ai"
-                ? {}
-                : (!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
-                ? {
-                    crawlerConfiguredProductType:
-                      String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_bedding_")
-                        ? "Bedding"
-                        : String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_blanket_")
-                        ? "Blanket"
-                        : claim.settings.productType === "Bedding" || claim.settings.productType === "Blanket"
-                        ? claim.settings.productType : baseNormalizedProduct.productType,
-                  }
-                : (
-                    (!isEtsyClaim && targetStore.toLowerCase().startsWith("preaureum"))
-                    || claim.settings.profileSlug === "preaurem"
-                    || claim.settings.profileSlug === "preaureum"
-                    || String(baseNormalizedProduct.preset ?? "").startsWith("preaureum_handbag_")
-                  )
-                ? {
-                    crawlerConfiguredProductType: "Leather Handbag",
-                  }
-                : String(baseNormalizedProduct.preset ?? "").startsWith("chillgen_")
-                ? {
-                    crawlerConfiguredProductType:
-                      baseNormalizedProduct.preset === "chillgen_doormat_v1"
-                        ? "Doormat"
-                        : baseNormalizedProduct.preset === "chillgen_kitchen_runner_v1"
-                          || baseNormalizedProduct.preset === "chillgen_hallway_runner_v1"
-                        ? "Runner Rug"
-                        : "Area Rug",
-                  }
-                : {}),
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
-              ...(baseNormalizedProduct.etsyCatalogOnly !== true && (claim.settings.profileSlug ?? "default") === "default" ? { crawlerSizeOptionsVersion: 1 } : {}),
               crawlerClassificationMode: claim.settings.classificationMode ?? (isEtsyClaim ? "automatic" : "manual"),
             },
         });
@@ -837,7 +801,6 @@ async function processClaim(
         galleryJob = externalJob;
         externalSeoExecution = externalJob.result as SeoContentDetailedOutput;
         externalClassification = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.classification;
-        externalSizeOptions = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.sizeOptions;
         externalCustomizerAudit = (externalJob.checkpoints.submission as Record<string, unknown> | undefined)?.customizerAudit;
       } catch (error) {
         if (await recoverUncertainSeoEnqueue({ error, recover: recoverExternalSeo,
@@ -924,8 +887,8 @@ async function processClaim(
       rawCollectionIds.unshift(legacyCollectionId);
     }
     let collectionIds = Array.from(new Set(rawCollectionIds));
-    let customProductType = typeof claim.settings?.productType === "string" && claim.settings.productType.trim()
-      ? claim.settings.productType.trim()
+    let customProductType = isSyncStage && typeof claim.product.productType === "string"
+      ? claim.product.productType.trim() || undefined
       : undefined;
 
     let classification: ProductClassification | undefined;
@@ -1030,56 +993,32 @@ async function processClaim(
       const seoExecution = externalSeoExecution;
       let seoProduct: CrawlProduct;
       try {
-        const submissionRecord = galleryJob?.checkpoints.submission && typeof galleryJob.checkpoints.submission === "object"
-          ? galleryJob.checkpoints.submission as Record<string, unknown>
-          : undefined;
-        const resolvedProfile = submissionRecord?.productProfile && typeof submissionRecord.productProfile === "object"
-          ? submissionRecord.productProfile as {
-              readonly profileKey?: string;
-              readonly shopifyProductType?: string;
-              readonly optionOrder?: readonly string[];
-              readonly variants?: CrawlProduct["variants"];
-            }
-          : undefined;
+        const profile = readFinalizationProfile({
+          storeId: claimStoreId, research: galleryJob?.checkpoints.research, submission: galleryJob?.checkpoints.submission,
+        });
         // Gallery evidence selects the handbag table first. Only apply the price snapshot
         // for that table, never an inferred wallet option from a different product.
         const catalogProduct = isEtsyClaim && baseNormalizedProduct.etsyCatalogOnly === true
           ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
           : baseNormalizedProduct;
-        if (catalogProduct.productProfileResolution === "pending_ai" && !resolvedProfile?.variants?.length) {
-          throw new Error("PRODUCT_PROFILE_VARIANTS_REQUIRED");
-        }
         const source = isEtsyClaim ? "etsy" : "amazon";
         const lockedPreset = productProfilePresetKey(source, catalogProduct);
-        const profilePreset = productProfilePresetKey(source, { preset: resolvedProfile?.profileKey });
-        if (resolvedProfile?.variants?.length && lockedPreset !== profilePreset) {
+        const profilePreset = productProfilePresetKey(source, { preset: profile.profileKey });
+        if (lockedPreset !== profilePreset) {
           throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
         }
-        const firstVariant = resolvedProfile?.variants?.[0];
-        const preset = isRecord(firstVariant) && isRecord(firstVariant.metadata)
-          ? firstVariant.metadata.preset : undefined;
-        const profileAppliedProduct: CrawlProduct = resolvedProfile?.variants?.length
-          ? {
-              ...catalogProduct,
-              variants: resolvedProfile.variants,
-              preset: lockedPreset ?? preset ?? catalogProduct.preset,
-              productType: resolvedProfile.shopifyProductType ?? catalogProduct.productType,
-              ...(resolvedProfile.optionOrder?.length ? { optionOrder: resolvedProfile.optionOrder } : {}),
-            }
-          : catalogProduct;
-        if (resolvedProfile?.shopifyProductType && !customProductType) {
-          customProductType = resolvedProfile.shopifyProductType;
-        }
-        const sizeNormalizedProduct = isEtsyClaim && profileAppliedProduct.etsyCatalogOnly === true
-          ? profileAppliedProduct
-          : applySizeOptionNormalization(
-              profileAppliedProduct,
-              (claim.settings.profileSlug ?? "default") === "default" && !resolvedProfile?.variants?.length ? externalSizeOptions : undefined,
-            );
+        const profileAppliedProduct: CrawlProduct = {
+          ...catalogProduct,
+          variants: profile.variants,
+          preset: lockedPreset ?? profile.variants[0]?.metadata.preset,
+          productType: profile.shopifyProductType,
+          optionOrder: profile.optionOrder,
+        };
+        customProductType = profile.shopifyProductType;
         const auditedProduct = isEtsyClaim
-          ? sizeNormalizedProduct
-          : applyCustomizerAudit(sizeNormalizedProduct, externalCustomizerAudit);
+          ? profileAppliedProduct
+          : applyCustomizerAudit(profileAppliedProduct, externalCustomizerAudit);
         seoProduct = applySeoContentToCustomizationProduct(
           auditedProduct,
           seoExecution.output,

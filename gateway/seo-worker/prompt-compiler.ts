@@ -128,8 +128,8 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Choose the exact best leaf taxonomyCategoryId from leafCategories. If its actionableMetafields are not yet preloaded, call job_inspect_category first; then return set/keep/missing with viewed imageIds/variantIds and reason for each actionable field. Never infer material, care, or performance from appearance.",
       "For active shopify.color-pattern, shopify.age-group and shopify.target-gender use exact store choices supported by evidence. Select 1-3 visible primary colors and the verified audience (Adults and Female for women's handbags). Preserve existing values if uncertain.",
       "Build searchIntentGroups covering 9-50 distinct natural English phrases (<=6 words, <=60 chars each; no technical prefixes, ASINs, slogans or near-duplicate permutations) across supported buyer intents (product, theme, style, season, use, recipient) and offered formats, grouping tags that share the exact same viewed imageIds and visual reason.",
-      "Product Title (<=70 chars) and SEO Title (<=70 chars) must name the physical product per storeProfile.productTitleIdentityPolicies (artwork/design words never replace product identity). Always craft productSeoTitle specifically for Google Search CTR and distinct from productTitle (e.g., tighter search-intent wording or appending ' | <Store Name>' within <=70 chars) so Shopify saves an explicit Page title instead of clearing it to default. Meta description <=160 chars; one alt <=125 chars per imageId; aeo_quick_summary 40-70 words; aeo_faq 3-5 grounded Q&A pairs.",
-      "Apply storeProfile.productDescriptionPolicy to intro, bullets, guidance and closing. Never quote any string listed in excludedLiteralTexts anywhere in titles, copy, FAQs, alts, keywords or tags.",
+      "Product Title (<=70 chars) and SEO Title (<=70 chars) must name the physical product using the resolved product type when supplied (artwork/design words never replace product identity). Always craft productSeoTitle specifically for Google Search CTR and distinct from productTitle (e.g., tighter search-intent wording or appending ' | <Store Name>' within <=70 chars) so Shopify saves an explicit Page title instead of clearing it to default. Meta description <=160 chars; one alt <=125 chars per imageId; aeo_quick_summary 40-70 words; aeo_faq 3-5 grounded Q&A pairs.",
+      "Apply the matched profile copy rules to intro, bullets, guidance and closing. When no product profile is in use, follow the provided store description policy. Never quote any string listed in excludedLiteralTexts anywhere in titles, copy, FAQs, alts, keywords or tags.",
     ];
     if (context.personalizationVerdict === "verified_custom") {
       parts.push("Personalization is locked as verified_custom: custom/personalized search intents and grounded personalization copy are permitted.");
@@ -142,7 +142,10 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       parts.push("Wallet policy active: keep titles, keywords, copy, category and search intents focused on the handbag. Picture a matching wallet only in its image alt text, and use walletPolicy.allowedFaq verbatim if a wallet FAQ is included.");
     }
     if (context.hasResolvedProductProfile) {
-      parts.push("A store product profile matched this product: you may ground Shopify Category Metafields (such as material, filler material, season, warmth rating) on authoringContext.resolvedProductProfile.optionValues and specSummary in addition to viewed images.");
+      parts.push(
+        "Use authoringContext.resolvedProductProfile as the only source of product specifications and available options. Use its shopifyProductType for titles and classification, optionValues and specSummary for supported facts and category metafields, and aiCopyRules for the design copy.",
+        "Use viewed images for the artwork and verified controls for personalization. Never import another profile's formats or claims from a previous item, seller, store default or search suggestion into copy, SEO, FAQ, tags, alts or keywords. Do not repeat the template or submit styleOptions. The server adds the profile HTML.",
+      );
     }
     if (context.productProfileCopyRules?.length) {
       parts.push(`Matched product profile copy rules: ${context.productProfileCopyRules.join(" ")}`);
