@@ -47,6 +47,80 @@ const metaobjectUpsertResponse = z.object({
   }).optional(),
 });
 
+type TaxonomyChoice = { readonly id: string; readonly name: string };
+type StoreChoice = { value: string; label: string };
+type CategoryClient = Pick<ShopifyGraphqlClient, "query">;
+
+async function readStoreChoices(client: CategoryClient, store: StoreConfig, type: string): Promise<StoreChoice[]> {
+  const choices: StoreChoice[] = [];
+  let after: string | null = null;
+  const seen = new Set<string>();
+  do {
+    const response = await client.query<unknown>(
+      store,
+      "query CategoryMetaobjectChoices($type: String!, $after: String) { metaobjects(type: $type, first: 100, after: $after) { nodes { id displayName } pageInfo { hasNextPage endCursor } } }",
+      { type, after },
+    );
+    const page = z.object({
+      metaobjects: z.object({
+        nodes: z.array(z.object({ id: z.string(), displayName: z.string() })),
+        pageInfo,
+      }),
+    }).parse(response).metaobjects;
+    choices.push(...page.nodes.map(node => ({ value: node.id, label: node.displayName })));
+    after = nextCursor(page.pageInfo, seen);
+  } while (after);
+  return choices;
+}
+
+const COLOR_PATTERN_TYPE = "shopify--color-pattern";
+// The standard Solid swatch is also valid for categories that don't expose a Pattern attribute.
+const SOLID_PATTERN_ID = "gid://shopify/TaxonomyValue/2874";
+
+async function ensureColorChoices(input: {
+  readonly client: CategoryClient;
+  readonly store: StoreConfig;
+  readonly choices: StoreChoice[];
+  readonly colors: readonly TaxonomyChoice[];
+  readonly solidPatternId: string;
+}): Promise<{ choices: StoreChoice[]; complete: boolean }> {
+  const { client, store, choices, colors, solidPatternId } = input;
+  const existing = new Set(choices.map(choice => choice.label.trim().toLowerCase()));
+  const missing = colors.filter(color => !existing.has(color.name.trim().toLowerCase()));
+  if (!missing.length) return { choices, complete: colors.length > 0 };
+
+  // Create only. Deterministic handles let concurrent workers converge without editing merchant swatches.
+  const variables: Record<string, unknown> = {};
+  const declarations: string[] = [];
+  const mutations: string[] = [];
+  for (const color of missing.slice(0, 20)) {
+    const id = /^gid:\/\/shopify\/TaxonomyValue\/(\d+)$/.exec(color.id)?.[1];
+    if (!id || !color.name.trim()) continue;
+    const alias = `color${mutations.length}`;
+    declarations.push(`$${alias}: MetaobjectCreateInput!`);
+    mutations.push(`${alias}: metaobjectCreate(metaobject: $${alias}) { userErrors { code } }`);
+    variables[alias] = {
+      type: COLOR_PATTERN_TYPE,
+      handle: `ffp-color-${id}`,
+      fields: [
+        { key: "label", value: color.name },
+        { key: "color_taxonomy_reference", value: JSON.stringify([color.id]) },
+        { key: "pattern_taxonomy_reference", value: solidPatternId },
+      ],
+    };
+  }
+  if (!mutations.length) return { choices, complete: false };
+  try {
+    await client.query<unknown>(store, `mutation CategoryColorCreate(${declarations.join(", ")}) { ${mutations.join(" ")} }`,
+      variables, { isWrite: true });
+  } catch {
+    // A timeout can leave a partial write. Reconcile from Shopify instead of replaying the mutation.
+  }
+  const confirmed = await readStoreChoices(client, store, COLOR_PATTERN_TYPE);
+  const labels = new Set(confirmed.map(choice => choice.label.trim().toLowerCase()));
+  return { choices: confirmed, complete: colors.every(color => labels.has(color.name.trim().toLowerCase())) };
+}
+
 function toMetaobjectHandle(label: string): string {
   const slug = label
     .trim()
@@ -184,7 +258,7 @@ export function createCategoryMetafieldService(
       }
 
       // Step 2: Load official Shopify Taxonomy choice values once when we need to materialize missing metaobject choices.
-      const taxonomyValuesByAttrName = new Map<string, readonly { readonly id: string; readonly name: string }[]>();
+      const taxonomyValuesByAttrName = new Map<string, readonly TaxonomyChoice[]>();
       const hasMetaobjectFields = [...definitions.values()].some(
         field => field.active && field.type.includes("metaobject_reference") && field.validations.some(r => r.name === "metaobject_definition_id" && Boolean(r.value)),
       );
@@ -199,6 +273,7 @@ export function createCategoryMetafieldService(
           for (const attr of parsed.success ? (parsed.data.node?.attributes?.nodes ?? []) : []) {
             if (attr.name && attr.values?.nodes?.length) {
               taxonomyValuesByAttrName.set(attr.name.trim().toLowerCase(), attr.values.nodes);
+              if (attr.id === "gid://shopify/TaxonomyAttribute/1") taxonomyValuesByAttrName.set("color", attr.values.nodes);
             }
           }
         } catch {
@@ -207,8 +282,9 @@ export function createCategoryMetafieldService(
       }
 
       const fields: CategoryMetafieldDefinition[] = [];
+      let colorsReady = true;
       for (const field of definitions.values()) {
-        const choices: { value: string; label: string }[] = [];
+        let choices: StoreChoice[] = [];
         const referenceId = field.validations.find(rule => rule.name === "metaobject_definition_id")?.value;
         if (field.type.includes("metaobject_reference") && referenceId) {
           const response = await client.query<unknown>(
@@ -221,27 +297,20 @@ export function createCategoryMetafieldService(
           }).parse(response).metaobjectDefinition?.type;
           if (!metaobjectType) throw new SeoWorkerError("CATEGORY_METAFIELDS_UNAVAILABLE");
 
-          let after: string | null = null;
-          const seen = new Set<string>();
-          do {
-            const response = await client.query<unknown>(
-              store,
-              "query CategoryMetaobjectChoices($type: String!, $after: String) { metaobjects(type: $type, first: 100, after: $after) { nodes { id displayName } pageInfo { hasNextPage endCursor } } }",
-              { type: metaobjectType, after },
-            );
-            const page = z.object({
-              metaobjects: z.object({
-                nodes: z.array(z.object({ id: z.string(), displayName: z.string() })),
-                pageInfo,
-              }),
-            }).parse(response).metaobjects;
-            choices.push(...page.nodes.map(node => ({ value: node.id, label: node.displayName })));
-            after = nextCursor(page.pageInfo, seen);
-          } while (after);
+          choices = await readStoreChoices(client, store, metaobjectType);
 
           // Materialize any missing official Shopify Taxonomy values as store metaobjects so AI always has the full choice list.
           const officialValues = shouldEnsure ? taxonomyValuesByAttrName.get(field.name.trim().toLowerCase()) : undefined;
-          if (officialValues?.length) {
+          if (metaobjectType === COLOR_PATTERN_TYPE) {
+            if (shouldEnsure && field.active && field.id === "shopify.color-pattern") {
+              const catalog = await ensureColorChoices({
+                client, store, choices, colors: taxonomyValuesByAttrName.get("color") ?? [],
+                solidPatternId: taxonomyValuesByAttrName.get("pattern")?.find(value => value.name.toLowerCase() === "solid")?.id ?? SOLID_PATTERN_ID,
+              });
+              choices = catalog.choices;
+              colorsReady = catalog.complete;
+            }
+          } else if (officialValues?.length) {
             const existingLabels = new Set(choices.map(choice => choice.label.trim().toLowerCase()));
             for (const taxVal of officialValues) {
               if (existingLabels.has(taxVal.name.trim().toLowerCase())) continue;
@@ -286,7 +355,9 @@ export function createCategoryMetafieldService(
         });
       }
 
-      if (shouldEnsure && fields.every(f => f.active)) {
+      if (!colorsReady || fields.some(field => field.id === "shopify.color-pattern" && !field.choices.length)) {
+        ensuredStoreCategories.delete(cacheKey);
+      } else if (shouldEnsure && fields.every(f => f.active)) {
         ensuredStoreCategories.add(cacheKey);
       }
 

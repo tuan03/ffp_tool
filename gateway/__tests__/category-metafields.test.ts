@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildCategoryMetafieldWrites, categoryMetafieldContextHash, revalidateCategoryMetafields, validateCategoryMetafieldProposal } from "../seo-worker/category-metafields";
+import { buildCategoryMetafieldWrites, categoryMetafieldContextHash, preResolveCategoryMetafields, revalidateCategoryMetafields, validateCategoryMetafieldProposal } from "../seo-worker/category-metafields";
 import { createCategoryMetafieldService } from "../seo-worker/category-metafield-service";
 import type { StoreConfig } from "../types";
 import type { CategoryMetafieldContext } from "../seo-worker/category-metafields";
@@ -166,6 +166,91 @@ test("category catalog auto-enables inactive standard definitions and materializ
   assert.equal(loaded.fields.length, 1);
   assert.equal(loaded.fields[0].active, true);
   assert.deepEqual(loaded.fields[0].choices.map(c => c.label), ["Spring", "Winter"]);
+});
+
+function colorCatalog(options: { autoActivate?: boolean; existingGray?: boolean; rejectFirst?: boolean } = {}) {
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const colors = [{ id: "gid://shopify/TaxonomyValue/8", name: "Gray" }, { id: "gid://shopify/TaxonomyValue/1", name: "Black" }];
+  const gray = { id: "gid://shopify/Metaobject/501", displayName: "Gray" };
+  const black = { id: "gid://shopify/Metaobject/502", displayName: "Black" };
+  const entries = options.existingGray ? [gray] : [];
+  const writes: Record<string, unknown>[] = [];
+  const service = createCategoryMetafieldService({ query: async <T>(_store: StoreConfig, document: string,
+    variables?: Record<string, unknown>): Promise<T> => {
+    const field = { name: "Color", namespace: "shopify", key: "color-pattern", type: { name: "list.metaobject_reference" },
+      validations: [{ name: "metaobject_definition_id", value: "gid://shopify/MetaobjectDefinition/42" }] };
+    if (document.includes("CategoryDefinitionTemplates")) return { standardMetafieldDefinitionTemplates: { nodes: [field], pageInfo } } as T;
+    if (document.includes("CategoryActiveDefinitions")) return { metafieldDefinitions: { nodes: [field], pageInfo } } as T;
+    if (document.includes("CategoryTaxonomyAttributes")) return { node: { attributes: { nodes: [
+      { name: "Color", values: { nodes: colors } },
+      { name: "Pattern", values: { nodes: [{ id: "gid://shopify/TaxonomyValue/2874", name: "Solid" }] } },
+    ] } } } as T;
+    if (document.includes("CategoryMetaobjectDefinition")) return { metaobjectDefinition: { type: "shopify--color-pattern" } } as T;
+    if (document.includes("CategoryMetaobjectChoices")) return { metaobjects: { nodes: [...entries], pageInfo } } as T;
+    if (document.includes("mutation")) {
+      writes.push(variables ?? {});
+      if (!document.includes("metaobjectCreate")) throw new Error("Never overwrite merchant-defined swatches");
+      const rejected = options.rejectFirst && writes.length === 1;
+      if (!rejected) {
+        if (!entries.length) entries.push(gray);
+        entries.push(black);
+      }
+      return Object.fromEntries(Object.keys(variables ?? {}).map(alias =>
+        [alias, { metaobject: null, userErrors: rejected ? [{ code: "INVALID", message: "Invalid color" }] : [] }])) as T;
+    }
+    throw new Error("Unexpected color catalog query");
+  } }, storeId => ({ storeId } as StoreConfig), { autoActivate: options.autoActivate ?? true });
+  return { service, writes, gray, black };
+}
+
+test("Book Covers with an empty color catalog expose swatches to SEO and write the evidenced color only", async () => {
+  const { service, writes, gray } = colorCatalog();
+  const categoryId = "gid://shopify/TaxonomyCategory/os-1-1";
+  const loaded = await service.load("sample", categoryId);
+  const { actionableFields, preResolvedFields } = preResolveCategoryMetafields(loaded);
+  assert.deepEqual(preResolvedFields, []);
+  assert.equal(actionableFields[0]?.choices.length, 2);
+  const inputs = Object.values(writes[0] ?? {}) as { type: string; fields: { key: string; value: string }[] }[];
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[0]?.type, "shopify--color-pattern");
+  assert.deepEqual(Object.fromEntries(inputs[0].fields.map(f => [f.key, f.value])), {
+    label: "Gray", color_taxonomy_reference: '["gid://shopify/TaxonomyValue/8"]',
+    pattern_taxonomy_reference: "gid://shopify/TaxonomyValue/2874",
+  });
+  const reviewed = validateCategoryMetafieldProposal({ version: 1, categoryId, sourceHash: loaded.sourceHash,
+    fields: [{ ...proposal.fields[0], values: [gray.id], reason: "Gray cover visible in the front image" }] },
+  loaded, { imageIds: ["front"], variantIds: [] });
+  const validated = revalidateCategoryMetafields(reviewed, await service.load("sample", categoryId));
+  assert.deepEqual(buildCategoryMetafieldWrites(validated), [{ namespace: "shopify", key: "color-pattern",
+    type: "list.metaobject_reference", value: JSON.stringify([gray.id]) }]);
+  assert.equal(writes.length, 1);
+});
+
+test("existing color entries are reused across categories, and read-only catalogs never create swatches", async () => {
+  const { service, writes, gray } = colorCatalog({ existingGray: true });
+  const loaded = await service.load("sample", context.categoryId);
+  assert.equal(loaded.fields[0].choices[0]?.value, gray.id);
+  assert.equal(loaded.fields[0].choices.length, 2);
+  assert.equal(Object.keys(writes[0]).length, 1);
+  assert.doesNotMatch(JSON.stringify(writes), /Gray/);
+  await service.load("sample", "gid://shopify/TaxonomyCategory/os-1-1");
+  assert.equal(writes.length, 1);
+  const disabled = colorCatalog({ autoActivate: false });
+  const empty = await disabled.service.load("sample", context.categoryId);
+  assert.equal(disabled.writes.length, 0);
+  assert.deepEqual(empty.fields[0].choices, []);
+});
+
+test("a rejected color creation does not cache an empty catalog as ready or invent color IDs", async () => {
+  const { service, writes } = colorCatalog({ rejectFirst: true });
+  const failed = await service.load("sample", context.categoryId);
+  assert.deepEqual(failed.fields[0].choices, []);
+  const blocked = preResolveCategoryMetafields(failed).preResolvedFields[0];
+  assert.equal(blocked?.decision, "missing");
+  assert.match(blocked?.reason ?? "", /shopify--color-pattern/);
+  const retry = await service.load("sample", context.categoryId);
+  assert.equal(retry.fields[0].choices.length, 2);
+  assert.equal(writes.length, 2);
 });
 
 test("existing products expose actual Shopify options only as category evidence and track changes", async () => {

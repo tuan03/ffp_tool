@@ -4,7 +4,7 @@
 
 Amazon/Etsy classification and Auto SEO jobs in every store use the selected Shopify taxonomy category. No store-specific attribute names, bedding schema, or industry defaults are configured. Auto SEO uses its own category task without changing collections or product type.
 
-After choosing a leaf category, call `job_get_category_metafields`. The read-only tool loads all pages of category-constrained standard templates and active product definitions, current values (for an existing product), and store-owned reference choices. `variantEvidence` exposes individual offered options only for this task, not as new SEO facts.
+After choosing a leaf category, call `job_get_category_metafields`. The service loads all pages of category-constrained standard templates and active product definitions, current values (for an existing product), and store-owned reference choices. `variantEvidence` exposes individual offered options only for this task.
 
 Submit `classification.categoryMetafields` with `version: 1`, `categoryId`, `sourceHash`, and one entry per returned field. Each entry has `id`, `decision` (`set`, `keep`, `missing`), `values`, `imageIds`, `variantIds`, and `reason`. `set` requires evidence; reference values must be exact IDs from this store's supplied choices. Never infer material, treatment, care or performance from appearance. Size labels may establish offered sizes. A readable product label in an image may substantiate its explicit facts.
 
@@ -24,7 +24,9 @@ On approved sync the pipeline reads the catalog/current values again. Store, cat
 
 ## Setup and supported values
 
-The integration does not activate metafield/metaobject definitions or create shared metaobject entries. Inactive templates and unavailable choices must be explicitly reported as setup blockers using `missing`. Activate the relevant standard definitions and entries in the store, then refresh/reassess the product. Reference choices require the app's existing metaobject read permissions; denied reads block catalog loading instead of returning a false empty catalog.
+By default the gateway can enable standard category definitions and create missing store choices during catalog loading. Set `autoActivate: false` on the service for read-only inspection. Inactive templates or unavailable choices are reported as setup blockers. Denied metaobject reads block catalog loading.
+
+For `shopify.color-pattern`, each standard color swatch needs a list of color references and a separate pattern reference. The gateway follows [Shopify's color pattern schema](https://shopify.dev/docs/apps/build/product-merchandising/products-and-collections/metafield-linked), creates missing single-color swatches with the Solid pattern, then reads the store catalog again. Creating swatches requires `write_metaobjects`. Existing entries are reused. The worker can only select confirmed store IDs backed by product evidence. If creation fails, the service retries missing choices on a later load. A new assessment is needed for products reviewed before choices became available.
 
 Supported writes include existing metaobject references, text, booleans and numbers with recognized validations. Unknown types/validations remain visible and must be reported missing. Semantic evidence still requires Codex review: ID/type validation cannot prove that a material claim is true.
 

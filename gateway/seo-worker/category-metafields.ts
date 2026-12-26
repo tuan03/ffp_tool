@@ -81,6 +81,9 @@ export function isActionableCategoryMetafield(definition: CategoryMetafieldDefin
     return { actionable: false, blockerReason: `Unsupported metafield type '${definition.type}'; preserved without modification.` };
   }
   if (scalarType === "metaobject_reference" && definition.choices.length === 0) {
+    if (definition.id === "shopify.color-pattern") {
+      return { actionable: false, blockerReason: "Shopify chưa có màu để chọn. Kiểm tra bảng màu shopify--color-pattern và quyền tạo metaobject của ứng dụng rồi chạy lại SEO." };
+    }
     return { actionable: false, blockerReason: "No store metaobject choices available for this attribute." };
   }
   for (const rule of definition.validations) {
