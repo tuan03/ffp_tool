@@ -707,6 +707,28 @@ class DurableBatchTests(unittest.TestCase):
 
 
 class BatchTests(unittest.TestCase):
+    def test_seo_routes_require_operator_session_even_when_crawler_is_public(self):
+        from fastapi.testclient import TestClient
+        from engine.distributed.coordinator_server import create_coordinator_app
+        from engine.distributed.operator_authorization import OperatorCredentials, OPERATOR_SESSION_COOKIE_NAME
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "FFP_OPERATOR_USERNAME": "tester", "FFP_OPERATOR_PASSWORD": "fixture",
+            "GATEWAY_AUTH_TOKEN": "fixture",
+        }):
+            app = create_coordinator_app(database_url="sqlite:///" + str(Path(tmp) / "test.db"), operator_auth_disabled=True)
+            token = OperatorCredentials("tester", "fixture").create_session_token()
+            path = "/api/v1/operator/seo-cli/fixture"
+            with TestClient(app) as client:
+                for endpoint in (path, path + "/drafts"):
+                    self.assertEqual(client.get(endpoint).status_code, 401)
+                    self.assertEqual(client.get(endpoint, auth=("tester", "fixture")).status_code, 200)
+                    for cookie, expected in (("invalid", 401), (token, 200)):
+                        headers = {"Cookie": f"{OPERATOR_SESSION_COOKIE_NAME}={cookie}"}
+                        self.assertEqual(client.get(endpoint, headers=headers).status_code, expected)
+                    logged_out = {"Cookie": f"{OPERATOR_SESSION_COOKIE_NAME}=logged_out"}
+                    self.assertEqual(client.get(endpoint, auth=("tester", "fixture"), headers=logged_out).status_code, 401)
+
     def test_one_socket_receives_both_batches_and_a_stale_result_cannot_clear_a_live_slot(self):
         import tempfile
         import time
@@ -852,32 +874,51 @@ class BatchTests(unittest.TestCase):
                 self.assertEqual(received_types["discovery_assignment"]["runner"], "agy")
                 self.assertEqual(received_types["discovery_assignment"]["id"], disc_run.json()["id"])
 
-    def test_packaged_prompt_loads_from_bundle_even_when_installed_at_drive_root(self):
+    def test_frozen_runner_requires_no_bundled_skill_file_and_uses_server_bootstrap_prompt(self):
         import tempfile
-        from pathlib import Path
         from engine.distributed import seo_cli_runner as runner
 
         with tempfile.TemporaryDirectory() as directory:
-            bundle = Path(directory)
             module = Path(directory).anchor + "FFP/_internal/engine/distributed/seo_cli_runner.py"
             with patch.object(runner, "__file__", module), patch.object(runner.sys, "frozen", True, create=True), \
                     patch.object(runner.sys, "_MEIPASS", directory, create=True):
-                (bundle / "SKILL.md").write_text("For each claim: Fixture instructions. The helper heartbeats", encoding="utf-8")
-                self.assertIn("Fixture instructions.", runner.prompt_for("job-1", True))
-                (bundle / "SKILL.md").unlink()
-                with self.assertRaisesRegex(runner.CliError, "CLI_PROMPT_UNAVAILABLE"):
-                    runner.prompt_for("job-2", True)
+                rendered = runner.prompt_for({"jobId": "job-1", "bootstrapPrompt": "Server SSoT instructions."}, True)
+                self.assertIn("Server SSoT instructions.", rendered)
+                fallback = runner.prompt_for("job-2", True)
+                self.assertIn("job_begin", fallback)
+
+    def test_legacy_agent_enters_the_same_fenced_workspace_and_receives_v2_image_batches(self):
+        calls = []
+        def rpc(token, method, params, assigned_work_token=None):
+            calls.append((method, params, assigned_work_token))
+            if method == "tools/list":
+                return {"result": {"tools": [{"name": name} for name in ("job_begin", "job_read_images", "queue_claim_workspace")]}}
+            return {"result": {"content": [{"type": "image"}]}}
+        gateway = SimpleNamespace(rpc=rpc)
+        lease = {"jobId": "chosen", "leaseId": "only", "leaseVersion": 3}
+        tools = scoped_rpc(gateway, "token", lease, {"id": 1, "method": "tools/list"})["result"]["tools"]
+        self.assertEqual({tool["name"] for tool in tools},
+                         {"job_begin", "job_read_images", "job_get_context", "job_report_blocker"})
+        reply = scoped_rpc(gateway, "token", lease, {"id": 2, "method": "tools/call", "params": {
+            "name": "job_get_context", "arguments": {"lease": {}, "workToken": "forged", "jobId": "other"}}})
+        self.assertEqual(calls[-1], ("tools/call", {"name": "job_begin", "arguments": {}}, "wk_only_v3"))
+        self.assertEqual(reply["result"]["content"][0]["type"], "image")
 
     def test_fences_tools_and_binds_image_to_current_job(self):
         calls = []
-        gateway = SimpleNamespace(rpc=lambda *args: calls.append(args) or {"result": {"content": [{"type": "image"}]}})
-        lease = {"jobId": "chosen"}
+        def fake_rpc(token, method, params, assigned_work_token=None, request_id=None):
+            calls.append((token, method, params, assigned_work_token))
+            return {"result": {"content": [{"type": "image"}]}}
+        gateway = SimpleNamespace(rpc=fake_rpc)
+        lease = {"jobId": "chosen", "leaseId": "lease-abc", "leaseVersion": 2}
         def call(name):
             return scoped_rpc(gateway, "token", lease, {"id": 1, "method": "tools/call",
-                "params": {"name": name, "arguments": {"lease": {"jobId": "other"}}}})
+                "params": {"name": name, "arguments": {"lease": {"jobId": "other"}, "workToken": "wk_forged_v9"}}})
+        self.assertIn("error", call("queue_claim_workspace"))
         self.assertIn("error", call("queue_claim_next"))
-        self.assertEqual(call("job_get_image")["result"]["content"][0]["type"], "image")
-        self.assertEqual(calls[0][2]["arguments"]["lease"], lease)
+        self.assertEqual(call("job_read_images")["result"]["content"][0]["type"], "image")
+        self.assertEqual(calls[0][3], "wk_lease-abc_v2")
+        self.assertEqual(calls[0][2]["arguments"], {})
 
     def test_machine_failure_preserves_cursor_product_failure_advances(self):
         batch = SimpleNamespace(state={"jobIds": ["b", "a"], "cursor": 0, "outcomes": []}, status="running", active_agent="machine")

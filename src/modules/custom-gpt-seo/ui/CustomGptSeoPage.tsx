@@ -14,6 +14,7 @@ import { StoreSelector } from "./StoreSelector";
 import { CliQueuePanel } from "./components/CliQueuePanel";
 import type { CliTarget } from "./components/CliQueuePanel";
 import { AgentAccessPanel } from "./AgentAccessPanel";
+import { ProductProfilesPanel } from "./ProductProfilesPanel";
 import {
   buildQueueSummaries,
   canDeleteQueueJob,
@@ -117,8 +118,17 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const viewingStore = useRef(storeId);
   viewingStore.current = storeId;
   const refreshController = useRef<AbortController | null>(null);
-  const [isAgentPanelOpen, setIsAgentPanelOpen] = useState(false);
-  const [hasOpenedAgentPanel, setHasOpenedAgentPanel] = useState(false);
+  const initialWorkspaceTab = searchParams.get("tab") === "profiles"
+    ? "profiles"
+    : searchParams.get("tab") === "agent"
+      ? "agent"
+      : "queue";
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"queue" | "agent" | "profiles">(initialWorkspaceTab);
+  const [hasOpenedAgentPanel, setHasOpenedAgentPanel] = useState(initialWorkspaceTab === "agent");
+  const [hasOpenedProfilesPanel, setHasOpenedProfilesPanel] = useState(initialWorkspaceTab === "profiles");
+  const isAgentPanelOpen = activeWorkspaceTab === "agent";
+  const isProfilesPanelOpen = activeWorkspaceTab === "profiles";
+  const setIsAgentPanelOpen = (open: boolean) => setActiveWorkspaceTab(open ? "agent" : "queue");
   const [hasQueueLoadError, setHasQueueLoadError] = useState(false);
   const [lastRefreshedAt, setLastRefreshedAt] = useState<string | null>(null);
   const jobDialogRef = useDialogFocus({ isOpen: selectedJobId !== null, onClose: () => setSelectedJobId(null) });
@@ -535,21 +545,30 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           <nav aria-label="Khu vực SEO Queue" className="inline-flex items-center gap-1.5">
             <button
               type="button"
-              aria-pressed={!isAgentPanelOpen}
+              aria-pressed={activeWorkspaceTab === "queue"}
               aria-controls="seo-queue-workspace"
-              onClick={() => setIsAgentPanelOpen(false)}
-              className={!isAgentPanelOpen ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
+              onClick={() => setActiveWorkspaceTab("queue")}
+              className={activeWorkspaceTab === "queue" ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
             >
               <AppIcon name="queue" />Hàng đợi
             </button>
             <button
               type="button"
-              aria-pressed={isAgentPanelOpen}
+              aria-pressed={activeWorkspaceTab === "agent"}
               aria-controls="seo-worker-workspace"
-              onClick={() => { setHasOpenedAgentPanel(true); setIsAgentPanelOpen(true); }}
-              className={isAgentPanelOpen ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
+              onClick={() => { setHasOpenedAgentPanel(true); setActiveWorkspaceTab("agent"); }}
+              className={activeWorkspaceTab === "agent" ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
             >
               <AppIcon name="code" />Máy & phiên chạy
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeWorkspaceTab === "profiles"}
+              aria-controls="seo-profiles-workspace"
+              onClick={() => { setHasOpenedProfilesPanel(true); setActiveWorkspaceTab("profiles"); }}
+              className={activeWorkspaceTab === "profiles" ? ACTIVE_BUTTON_CLASS_NAME : GHOST_BUTTON_CLASS_NAME}
+            >
+              <AppIcon name="settings" />Hồ sơ loại SP
             </button>
           </nav>
           <span role="status" className="text-xs text-slate-500 dark:text-slate-400">
@@ -572,7 +591,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
         </div>
       )}
 
-      <div id="seo-queue-workspace" hidden={isAgentPanelOpen} className="space-y-3">
+      <div id="seo-queue-workspace" hidden={activeWorkspaceTab !== "queue"} className="space-y-3">
       <div className="flex flex-wrap items-center gap-2" aria-label="Tổng quan hàng đợi của store">
         <button
           type="button"
@@ -798,6 +817,9 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
           </aside>
         </div>
       )}
+      <section id="seo-profiles-workspace" hidden={!isProfilesPanelOpen} className="space-y-4" aria-label="Hồ sơ loại sản phẩm của store">
+        {hasOpenedProfilesPanel && <ProductProfilesPanel key={storeId} storeId={storeId} />}
+      </section>
     </section>
   );
 }

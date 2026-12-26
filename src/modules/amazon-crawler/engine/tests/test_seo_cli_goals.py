@@ -200,7 +200,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         seen_new = []
         replies_new = iter([{"delivered": False, "status": "IN_PROGRESS"}, {"delivered": True}])
         async def next_job_turn(work, cwd, thread, url, prompt):
-            seen_new.append((thread.exists(), "1. Read context" in prompt))
+            seen_new.append((thread.exists(), "job_begin" in prompt))
             cli_process.remember(thread, "job-2-session")
         result = await seo_cli_runner.run_product(
             {**self.work, "jobId": "job-2"}, self.cwd, self.thread, "fixture", lambda _: next(replies_new), next_job_turn)
@@ -215,13 +215,28 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await seo_cli_runner.run_product(self.work, self.cwd, self.thread, "", lambda _: next(replies), turn), "delivered")
         turn.assert_not_awaited()
 
+    async def test_draft_audit_retries_keep_the_review_tools_and_ignore_queue_bootstrap(self):
+        work = {**self.work, "id": "batch", "audit": True, "bootstrapPrompt": "job_begin"}
+        replies = iter([{"delivered": False}, {"delivered": False, "stalled": 1}, {"delivered": True}])
+        prompts = []
+        async def turn(work, cwd, thread, url, prompt):
+            prompts.append(prompt)
+            cli_process.remember(thread, "draft-session")
+        outcome = await seo_cli_runner.run_product(work, self.cwd, self.thread, "", lambda _: next(replies), turn)
+        self.assertEqual(outcome, "delivered")
+        self.assertEqual(len(prompts), 2)
+        for prompt in prompts:
+            self.assertIn("review_get_context", prompt)
+            self.assertIn("review_submit_findings", prompt)
+            self.assertNotIn("job_begin", prompt)
+
     async def test_native_codex_goal_is_scoped_and_cleared_and_unsupported_never_sends_a_turn(self):
         for supported, audit in ((False, False), (True, False), (True, True)):
             self.thread.unlink(missing_ok=True)
             def respond(method, params):
                 results = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
                            "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected",
-                                                            "tools": {"review_get_context" if audit else "job_get_context": {}}}]},
+                                                            "tools": {"review_get_context" if audit else "job_begin": {}}}]},
                            "thread/goal/get": {"goal": None}, "thread/goal/set": {}, "thread/goal/clear": {},
                            "turn/start": {"turn": {"id": "turn-one"}}}
                 if method == "thread/goal/get" and not supported:
@@ -279,7 +294,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
     async def test_codex_waits_for_mcp_and_restarts_one_failed_handshake_before_a_turn(self):
         failed = self.codex_startup_peer(iter([{"runtimeStatus": "failed", "tools": {}}]))
         ready = self.codex_startup_peer(iter([{"runtimeStatus": "starting", "tools": {}},
-                                             {"runtimeStatus": "connected", "tools": {"job_get_context": {}}}]))
+                                             {"runtimeStatus": "connected", "tools": {"job_begin": {}}}]))
         with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
                 patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
                 patch.object(asyncio, "create_subprocess_exec", AsyncMock(side_effect=[failed, ready])):
@@ -319,7 +334,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         rpc.call.return_value = {"data": [{"name": "ffp_seo_job", "runtimeStatus": "starting", "tools": {}}]}
         with patch.object(codex_seo_goal, "_MCP_START_TIMEOUT", 0.01):
             with self.assertRaisesRegex(CliError, "^CLI_MCP_START_TIMEOUT$") as raised:
-                await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_get_context")
+                await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_begin")
         self.assertEqual(raised.exception.details["runtimeStatus"], "starting")
 
     async def test_stalled_followup_resets_conversation_and_includes_last_tool_error(self):

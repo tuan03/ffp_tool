@@ -6,6 +6,7 @@ import type { QueueListFilters } from "./queue";
 
 import type { ClearQueueOptions, ClearQueueResult, ExternalSeoProvider, GptCheckpointMutation, GptJobStatus, GptSeoBatch, GptSeoEnqueue, GptSeoJob, GptSeoSettings, SeoProvider } from "../../src/modules/custom-gpt-seo";
 import { canonicalizeJson } from "../canonical-json";
+import { ProductProfileRepository } from "../product-profiles";
 import { getWorkerProductKey, SeoWorkerError } from "../seo-worker/protocol";
 import type { WorkerDatabase } from "../seo-worker/database";
 import { SeoWorkerRepository } from "../seo-worker/repository";
@@ -42,7 +43,14 @@ function projectWorkerStatus(row: Record<string, unknown>): GptSeoJob {
   const workerError = (status === "WAITING_INPUT" || status === "FAILED") && typeof row.worker_error_code === "string"
     ? row.worker_error_code : undefined;
   const hasSpecificWorkerError = workerError?.startsWith("CLASSIFICATION_")
-    || ["KEYWORD_CONFLICT", "CUSTOMIZER_FORM_MISSING", "SEO_DESCRIPTION_POLICY", "SEO_PERSONALIZATION_UNVERIFIED"].some(code => code === workerError);
+    || [
+      "KEYWORD_CONFLICT",
+      "CUSTOMIZER_FORM_MISSING",
+      "SEO_DESCRIPTION_POLICY",
+      "SEO_PERSONALIZATION_UNVERIFIED",
+      "NEW_PRODUCT_PROFILE_REQUIRED",
+      "PRODUCT_PROFILE_AMBIGUOUS",
+    ].some(code => code === workerError);
   const error = hasSpecificWorkerError ? workerError : job.error ?? workerError;
   return status === job.status && error === job.error ? job : { ...job, status, error };
 }
@@ -56,6 +64,7 @@ const EFFECTIVE_STATUS_SQL = `CASE
 export class PostgresCustomGptQueue implements SeoQueue {
   private readonly db: PostgresQueueDatabase;
   readonly workers: SeoWorkerRepository;
+  readonly productProfiles: ProductProfileRepository;
   readonly publisher: SeoPublishRepository;
   readonly revisions: SeoRevisionRepository;
   readonly cutover: SeoCutoverRepository;
@@ -71,6 +80,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
     this.versioning = new SeoVersionRepository(workerDatabase, this.db.schema);
     this.publishVersioning = new SeoPublishVersioningIntegration(this.versioning);
     this.workers = new SeoWorkerRepository(workerDatabase, now);
+    this.productProfiles = new ProductProfileRepository(workerDatabase, now);
     this.publisher = new SeoPublishRepository(workerDatabase, now, this.publishVersioning);
     this.revisions = new SeoRevisionRepository({ transaction: operation => this.db.withClientTransaction(operation) }, (input, previousJobId) => this.enqueueRevision(input, previousJobId), now);
     this.cutover = new SeoCutoverRepository({ transaction: operation => this.db.withClientTransaction(operation) }, storeId => this.workers.enableStore(storeId), now, storeId => this.expire(storeId, "codex_mcp"));
@@ -644,6 +654,21 @@ export class PostgresCustomGptQueue implements SeoQueue {
         cleared += 1;
       }
       return { cleared, archived, preservedActive, preservedFailed };
+    });
+  }
+  async claimInlineFinalization(storeId: string, jobId: string, leaseMs = 15_000): Promise<GptSeoJob | null> {
+    return await this.transaction(async () => {
+      const row = await this.db.prepare(
+        "SELECT payload FROM gpt_jobs WHERE store_id=? AND id=? AND status='VALIDATING' AND COALESCE(json_extract(payload,'$.finalizerUntil'),0)<=?",
+      ).get(storeId, jobId, this.now());
+      if (!row) return null;
+      const job: GptSeoJob = {
+        ...(json(row.payload) as GptSeoJob),
+        finalizerToken: randomUUID(),
+        finalizerUntil: this.now() + leaseMs,
+      };
+      await this.write(job);
+      return job;
     });
   }
   async pendingFinalization(): Promise<readonly GptSeoJob[]> {

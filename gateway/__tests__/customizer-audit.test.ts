@@ -10,8 +10,10 @@ import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
 import { applyCustomizerAudit, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
 import { createWorkerMcpServer } from "../seo-worker/mcp-server";
+import { encodeWorkToken } from "../seo-worker/protocol-handshake";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
 import { createWorkerWorkflow } from "../seo-worker/workflow";
+import { createWorkerWorkflowEngine } from "../seo-worker/workflow-engine";
 
 const source = { hasCustomization: true, textInputs: [{ id: "name", label: "Name" }] };
 const current = { hasCustomization: true, textInputs: [{ id: "generic", label: "Customize Your Item" }] };
@@ -323,27 +325,52 @@ test("the Preaureum preflight locates disallowed description wording without blo
 });
 
 test("MCP returns only rejected target phrases and keeps research intact on keyword conflicts", async () => {
-  const target = { ...job(), checkpoints: { research: { suggestions: ["floral blanket", "garden throw"] } } };
+  const target = { ...job(), checkpoints: { analysis: { physicalProductIdentity: "Blanket" }, research: { suggestions: { seed: ["floral blanket", "garden throw"] }, source: "google_suggest" } } };
+  const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
   let didSave = false;
   const repository = {
+    resolveWorkToken: async () => ({ lease, job: target, repairCount: 0 }),
     checkpointReceipt: async () => null,
     readJob: async () => target,
-    saveCheckpoint: async () => { didSave = true; },
+    saveCombinedCheckpoints: async () => { didSave = true; return { jobId: target.id, status: "VALIDATING", repairCount: 0 }; },
     metrics: { record: async () => undefined },
   } as unknown as SeoWorkerRepository;
-  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined, checkKeywords: async () => ({
-    revision: 0, previousKeywords: [], semanticMode: "local_with_gpt_review",
-    conflicts: [{ keyword: "floral blanket", matches: [{ url: "https://example.test/other-product",
-      title: "Private product title", primaryKeyword: "floral blanket" }] }, { keyword: "garden throw", matches: [] }],
-  }) });
-  const server = createWorkerMcpServer(repository, workflow, "token");
+  const engine = createWorkerWorkflowEngine(repository, {
+    checkSource: async () => undefined,
+    checkKeywords: async () => ({
+      revision: 0, previousKeywords: [], semanticMode: "local_with_gpt_review",
+      conflicts: [{ keyword: "floral blanket", matches: [{ url: "https://example.test/other-product",
+        title: "Private product title", primaryKeyword: "floral blanket" }] }, { keyword: "garden throw", matches: [] }],
+    }),
+  });
+  const server = createWorkerMcpServer(repository, engine, "token");
   const client = new Client({ name: "keyword-feedback-test", version: "1" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const result = await client.callTool({ name: "job_choose_keywords", arguments: {
-      lease: { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 },
-      requestId: "keywords", keywords: ["floral blanket", "garden throw"], reason: "Visible garden design",
+    const result = await client.callTool({ name: "job_submit_draft", arguments: {
+      workToken: encodeWorkToken(lease),
+      keywords: { selected: ["floral blanket", "garden throw"], reason: "Visible garden design" },
+      taxonomy: { taxonomyCategoryId: "gid://shopify/TaxonomyCategory/hg-1", reason: "Blanket", actionableMetafields: [] },
+      searchIntentGroups: [{ intent: "product", imageIds: ["first"], reason: "Visible blanket", tags: ["floral blanket"] }],
+      draft: {
+        productTitle: "Floral Garden Blanket",
+        intro: "Floral blanket intro.",
+        bullets: [
+          { label: "Motif", text: "Floral pattern." },
+          { label: "Palette", text: "Balanced garden colors." },
+        ],
+        closing: "Cozy accent.",
+        productSeoTitle: "Floral Garden Blanket",
+        productSeoDescription: "Floral garden blanket description.",
+        aeo_quick_summary: "Summary text.",
+        aeo_faq: [
+          { question: "Q1?", answer: "A1." },
+          { question: "Q2?", answer: "A2." },
+          { question: "Q3?", answer: "A3." },
+        ],
+      },
+      alts: { first: "Floral blanket", second: "Floral detail" },
     } });
     assert.equal(result.isError, true);
     const response = JSON.stringify(result.content);
@@ -356,18 +383,32 @@ test("MCP returns only rejected target phrases and keeps research intact on keyw
 test("SEO submission requires and checkpoints the customizer audit for versioned crawler jobs", async () => {
   const mainImageId = "image-a123abcd";
   const target = job(mainImageId);
-  let saved: unknown;
-  const repository = {
-    checkpointReceipt: async () => null,
-    readJob: async () => target,
-    saveCheckpoint: async (_token: string, _lease: unknown, input: { payload: unknown }) => {
-      saved = input.payload;
-      return { status: "VALIDATING" };
-    },
-  } as unknown as SeoWorkerRepository;
-  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined });
+  let combinedResearch: unknown;
   const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease",
     leaseVersion: 1, expiresAt: 10 };
+  const repository = {
+    metrics: { record: async () => undefined },
+    checkpointReceipt: async () => null,
+    readJob: async () => ({
+      ...target,
+      checkpoints: combinedResearch ? { ...target.checkpoints, research: combinedResearch } : target.checkpoints,
+    }),
+    resolveWorkToken: async () => ({
+      lease,
+      job: {
+        ...target,
+        checkpoints: combinedResearch ? { ...target.checkpoints, research: combinedResearch } : target.checkpoints,
+      },
+      repairCount: 0,
+    }),
+    viewedImageIds: async () => new Set([mainImageId, "second"]),
+    saveCombinedCheckpoints: async (_token: string, _lease: unknown, input: { stages: { research?: unknown } }) => {
+      if (input.stages.research) combinedResearch = input.stages.research;
+      return { jobId: target.id, status: "IN_PROGRESS", repairCount: 0 };
+    },
+    saveCheckpoint: async () => ({ status: "VALIDATING" }),
+  } as unknown as SeoWorkerRepository;
+  const workflow = createWorkerWorkflow(repository, { checkSource: async () => undefined });
   const context = await workflow.context("token", lease);
   assert.ok(context.customizerAudit);
   const draft = { draft: { productTitle: "Floral blanket", intro: "A floral design.", closing: "Choose your name.",
@@ -376,30 +417,66 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
     aeo_quick_summary: "A floral blanket.", aeo_faq: ["Design?", "Motif?", "Detail?"].map(question => ({ question, answer: "Floral." })) }, alts: {} };
   await assert.rejects(workflow.submit("token", lease, "missing", draft),
     (error: unknown) => error instanceof SeoWorkerError && error.code === "CUSTOMIZER_AUDIT_REQUIRED");
-  const customizerAudit = { version: 2 as const, sourceHash: context.customizerAudit.sourceHash,
-    outcome: "valid" as const, action: "keep_current" as const, confidence: 0.95,
-    hasVisibleCustomizationEvidence: true,
-    reason: "The current name control matches the editable design slot",
-    sourceEvidence: ["current text input matches the design"] };
-  const server = createWorkerMcpServer(repository, workflow, "token");
-  const client = new Client({ name: "customizer-audit-test", version: "1" });
+
+  const engine = createWorkerWorkflowEngine(repository, {
+    checkSource: async () => undefined,
+    research: async () => ({ "floral blanket": ["floral blanket"] }),
+    checkKeywords: async () => ({ revision: 1, previousKeywords: [], conflicts: [], semanticMode: "local_with_gpt_review" as const }),
+    classificationCatalog: async () => ({ collections: [{ id: "gid://shopify/Collection/1", title: "Blankets", description: "" }], productTypes: ["Blanket"] }),
+    taxonomyCategorySearch: async () => [{ id: "gid://shopify/TaxonomyCategory/hg-1", name: "Blankets", fullName: "Home & Garden > Blankets", isLeaf: true, isRoot: false, isArchived: false, level: 2 }],
+    categoryMetafields: async (_storeId, categoryId) => ({
+      version: 1 as const,
+      storeId: "jeminise",
+      categoryId,
+      sourceHash: "a".repeat(64),
+      fields: [],
+    }),
+  });
+  const server = createWorkerMcpServer(repository, engine, "token");
+  const client = new Client({ name: "customizer-audit-test", version: "2.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const submit = (ids: string[]) => client.callTool({ name: "job_submit_draft", arguments: {
-      lease, requestId: "images-" + ids.join("-"), submission: { ...draft, customizerAudit: {
-        ...customizerAudit, imageEvidence: ids.map(imageId => ({ imageId, observation: "Visible name panel" })),
-      } },
-    } });
-    for (const ids of [[], [""], ["second"], [mainImageId, "second"]]) {
-      assert.equal((await submit(ids)).isError, true);
-      assert.equal(saved, undefined);
+    const analyze = (mainId: string) => client.callTool({
+      name: "job_analyze_and_research",
+      arguments: {
+        workToken: "wk_lease_v1",
+        analysis: {
+          physicalProductIdentity: "Floral blanket",
+          visualEntities: "floral motif and name panel",
+          sceneContext: "studio backdrop",
+          identityCandidates: ["floral blanket"],
+          excludedSceneEntities: [],
+          confidence: 0.95,
+          reviewRequired: false,
+          typography: { visibleTexts: [], customizationSampleTexts: ["Emma"], styleSummary: "script name panel" },
+          shoppingContext: { targetAudience: ["families"], suitableOccasions: ["birthday"], useCases: ["home"], buyerIntentKeywords: ["floral blanket"] },
+          evidence: [{ imageId: mainImageId, observation: "Floral blanket with script name slot" }, { imageId: "second", observation: "Detail shot" }],
+        },
+        keywordSeeds: ["floral blanket"],
+        taxonomyQueries: ["blanket"],
+        customizerAssessment: {
+          mainImageId: mainId,
+          hasVisibleCustomizationEvidence: true,
+          imageObservation: "Visible name panel",
+          confidence: 0.95,
+          reason: "The current name control matches the editable design slot",
+          sourceEvidence: ["current text input matches the design"],
+          decision: { action: "keep_current" as const },
+        },
+      },
+    });
+    for (const badId of ["", "second"]) {
+      assert.equal((await analyze(badId)).isError, true);
+      assert.equal(combinedResearch, undefined);
     }
-    const response = await submit([mainImageId]);
+    const response = await analyze(mainImageId);
     assert.notEqual(response.isError, true, JSON.stringify(response.content));
   } finally { await client.close(); await server.close(); }
-  assert.deepEqual((saved as { customizerAudit: { normalizedCustomization: unknown } }).customizerAudit.normalizedCustomization, current);
-  assert.equal((saved as { customizerAudit: { auditStatus: unknown } }).customizerAudit.auditStatus, "verified_custom");
+  const compiledAudit = (combinedResearch as { engineMeta?: { customizerAudit?: { normalizedCustomization: unknown; auditStatus: unknown } } })?.engineMeta?.customizerAudit;
+  assert.ok(compiledAudit);
+  assert.deepEqual(compiledAudit.normalizedCustomization, current);
+  assert.equal(compiledAudit.auditStatus, "verified_custom");
 });
 
 test("SEO submission rejects productSeoTitle identical to productTitle so Shopify does not clear seo.title", async () => {

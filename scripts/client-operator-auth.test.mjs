@@ -15,26 +15,19 @@ test("merged client preserves worker and review routes without duplicating stati
 test("production client challenges operators before serving the SPA and protected APIs", async () => {
   const nginxConfig = await readFile("deploy/client/nginx.conf", "utf8");
 
-  assert.match(
-    nginxConfig,
-    /location \/ \{\s+auth_basic "FFP Tool";\s+auth_basic_user_file \/etc\/nginx\/\.htpasswd;\s+try_files/s,
-  );
-  assert.match(
-    nginxConfig,
-    /location \^~ \/api\/seo-performance\/ \{\s+auth_basic "FFP Tool";\s+auth_basic_user_file \/etc\/nginx\/\.htpasswd;/s,
-  );
-  assert.match(
-    nginxConfig,
-    /location \^~ \/api\/seo-review\/ \{\s+auth_basic "FFP Tool";\s+auth_basic_user_file \/etc\/nginx\/\.htpasswd;/s,
-  );
-  assert.match(
-    nginxConfig,
-    /location \^~ \/api\/v1\/gpt-seo\/admin\/ \{\s+auth_basic "FFP Tool";\s+auth_basic_user_file \/etc\/nginx\/\.htpasswd;/s,
-  );
-  assert.match(
-    nginxConfig,
-    /location ~ \^\/api\/\(shopify\|stores\|auto-seo\|proxy\|review-images\|amazon-reviews\) \{\s+auth_basic "FFP Tool";\s+auth_basic_user_file \/etc\/nginx\/\.htpasswd;/s,
-  );
+  assert.match(nginxConfig, /location = \/_auth_verify \{\s+internal;/);
+  assert.match(nginxConfig, /location @login_redirect \{\s+return 302 \/login\?next=\$request_uri;/);
+  for (const route of ["location /", "location = /index.html"]) {
+    const block = nginxConfig.split(route + " {")[1]?.split("\n    }")[0] ?? "";
+    assert.match(block, /auth_request \/_auth_verify;\s+error_page 401 = @login_redirect;/, route);
+  }
+  for (const route of [
+    "location ^~ /api/seo-performance/", "location ^~ /api/seo-review/", "location ^~ /api/product-profiles",
+    "location ^~ /api/v1/gpt-seo/admin/", "location ~ ^/api/(shopify|stores|auto-seo|proxy|review-images|amazon-reviews)",
+  ]) {
+    const block = nginxConfig.split(route + " {")[1]?.split("\n    }")[0] ?? "";
+    assert.match(block, /auth_request \/_auth_verify;\s+error_page 401 = @api_unauthorized;/, route);
+  }
   assert.match(
     nginxConfig,
     /location = \/mcp\/seo-worker \{[\s\S]*?auth_basic off;[\s\S]*?proxy_pass http:\/\/server:3001;/s,

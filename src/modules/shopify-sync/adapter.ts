@@ -88,17 +88,22 @@ function orderedVariantOptions(
   variantOptions: Readonly<Record<string, unknown>>,
 ): readonly (readonly [string, unknown])[] {
   const entries = Object.entries(variantOptions);
-  if (typeof product.preset !== "string") {
-    return entries;
-  }
+  const dynamicOptionOrder = (product as unknown as Record<string, unknown>).optionOrder;
+  const customOrder = Array.isArray(dynamicOptionOrder)
+    ? dynamicOptionOrder.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+    : [];
 
-  const order = JEMINISE_BEDDING_PRESETS.has(product.preset)
-    ? JEMINISE_BEDDING_OPTION_ORDER
-    : PREAUREUM_HANDBAG_PRESETS.has(product.preset)
-      ? PREAUREUM_HANDBAG_OPTION_ORDER
-      : CHILLGEN_RUG_PRESETS.has(product.preset)
-        ? CHILLGEN_RUG_OPTION_ORDER
-        : undefined;
+  const order = customOrder.length > 0
+    ? customOrder
+    : typeof product.preset === "string"
+      ? (JEMINISE_BEDDING_PRESETS.has(product.preset)
+        ? JEMINISE_BEDDING_OPTION_ORDER
+        : PREAUREUM_HANDBAG_PRESETS.has(product.preset)
+          ? PREAUREUM_HANDBAG_OPTION_ORDER
+          : CHILLGEN_RUG_PRESETS.has(product.preset)
+            ? CHILLGEN_RUG_OPTION_ORDER
+            : undefined)
+      : undefined;
   if (!order) {
     return entries;
   }

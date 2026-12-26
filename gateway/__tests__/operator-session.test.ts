@@ -8,6 +8,7 @@ import {
   verifyOperatorSessionToken,
 } from "../operator-session";
 import { startGatewayServer } from "../server";
+import { ShopifyGraphqlClient } from "../shopify-graphql-client";
 
 describe("Operator session cookie authentication", () => {
   it("creates, verifies, and expires signed session tokens deterministically", () => {
@@ -31,7 +32,17 @@ describe("Operator session cookie authentication", () => {
     assert.equal(isOperatorSessionCookieAuthorized("theme=dark", "admin", "secret-pass", nowMs + 1000), false);
   });
 
-  it("handles /api/auth/login, /api/auth/verify, /api/auth/session, /api/auth/logout and protected /api/shopify", async () => {
+  it("handles /api/auth/login, /api/auth/verify, /api/auth/session, /api/auth/logout and protected /api/shopify", async (context) => {
+    const previousStores = process.env.GATEWAY_STORES;
+    const shopDomain = "operator-session-test.myshopify.com";
+    process.env.GATEWAY_STORES = JSON.stringify([{ storeId: "operator-session-test", shopDomain, staticToken: "test-only" }]);
+    context.after(() => {
+      if (previousStores === undefined) delete process.env.GATEWAY_STORES;
+      else process.env.GATEWAY_STORES = previousStores;
+    });
+    const shopQuery = context.mock.method(ShopifyGraphqlClient.prototype, "query", async () => ({
+      shop: { name: "Test shop", myshopifyDomain: shopDomain, currencyCode: "USD" },
+    }));
     const server = startGatewayServer({
       port: 0,
       host: "127.0.0.1",
@@ -105,9 +116,10 @@ describe("Operator session cookie authentication", () => {
       const shopifyRes = await fetch(`${baseUrl}/api/shopify`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Cookie: cookiePair },
-        body: JSON.stringify({ storeId: "capozen", operation: "connection.test", payload: {} }),
+        body: JSON.stringify({ storeId: "operator-session-test", operation: "connection.test", payload: {} }),
       });
       assert.equal(shopifyRes.status, 200);
+      assert.equal(shopQuery.mock.callCount(), 1);
 
       // 7. Basic Auth still works on /api/auth/verify for scripts/tests
       const basicHeader = `Basic ${Buffer.from("ops-user:ops-password-123").toString("base64")}`;

@@ -17,7 +17,6 @@ analysis = Analysis(
     datas=[
         (certifi.where(), "certifi"),
         (str(browser_root), "ms-playwright"),
-        (str(repository_root / "tools/seo-agent-pack/skill/SKILL.md"), "."),
         (str(brand_assets / "ffp-logo.png"), "public"),
         (str(brand_assets / "favicon.ico"), "public"),
     ],

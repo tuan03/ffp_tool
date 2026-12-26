@@ -108,6 +108,14 @@ export default defineConfig({
         target: "http://127.0.0.1:3001",
         changeOrigin: true,
       },
+      "/api/product-profiles": {
+        target: "http://127.0.0.1:3001",
+        changeOrigin: true,
+      },
+      "/api/seo-agent": {
+        target: "http://127.0.0.1:3001",
+        changeOrigin: true,
+      },
       "/api/seo-performance": {
         target: process.env.SEO_PERFORMANCE_GATEWAY_URL || "http://127.0.0.1:3001",
         changeOrigin: true,

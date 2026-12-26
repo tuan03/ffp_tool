@@ -3,7 +3,9 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { finalizeSingleJobInline } from "./custom-gpt-seo/finalizer";
 import { getCustomGptRuntime } from "./custom-gpt-seo/runtime";
+import { handleProductProfilesHttp } from "./product-profiles";
 import { createSeoPublishTransport } from "./seo-worker/publish-transport";
 import {
   createDispatcherMediaPageSource,
@@ -15,8 +17,14 @@ import { handlePerformanceHttp } from "./seo-performance/http-handler";
 import { configureAdsGateway, handleAdsIntelligenceHttpRequest, handleAdsMcpHttpRequest } from "./ads-intelligence";
 import { handleSeoAgentHttp } from "./seo-worker/admin-handler";
 import { createSeoRevision } from "./seo-worker/revision-service";
-import { handleWorkerMcp } from "./seo-worker/mcp-handler";
+import {
+  handlePerformanceMcp,
+  handleWorkerControl,
+  handleWorkerHeartbeat,
+  handleWorkerMcp,
+} from "./seo-worker/mcp-handler";
 import { createWorkerWorkflow } from "./seo-worker/workflow";
+import { createWorkerWorkflowEngine } from "./seo-worker/workflow-engine";
 import { createWorkerSourceGuard } from "./seo-worker/source-guard";
 import { createClassificationCatalogLoader, createTaxonomyCategoryService } from "./seo-worker/product-classification";
 import { createCategoryMetafieldService } from "./seo-worker/category-metafield-service";
@@ -271,35 +279,83 @@ export function startGatewayServer(
       return;
     }
     if (url === "/mcp/gpt-seo" || url.startsWith("/mcp/gpt-seo?")) {
-      if (!getAutoSeoDatabaseUrl()) {
-        res.statusCode = 503;
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ error: { code: "SEO_QUEUE_DATABASE_URL_REQUIRED", message: "SEO Queue requires PostgreSQL configuration" } }));
-        return;
-      }
-      await getCustomGptRuntime().mcpHandler(req, res);
+      res.statusCode = 410;
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(JSON.stringify({
+        error: {
+          code: "WORKER_CLIENT_UPGRADE_REQUIRED",
+          message: "Legacy /mcp/gpt-seo is retired; upgrade to /mcp/seo-worker v2.",
+        },
+      }));
       return;
     }
-    if (url === "/mcp/seo-worker") {
+    if (
+      url === "/mcp/seo-worker" ||
+      url === "/mcp/seo-performance" ||
+      url === "/mcp/seo-worker/heartbeat" ||
+      url === "/mcp/seo-worker/control"
+    ) {
       try {
-        const runtime = getCustomGptRuntime(); await runtime.initialize();
-        await handleWorkerMcp(req, res, runtime.queue.workers, createWorkerWorkflow(runtime.queue.workers, {
+        const runtime = getCustomGptRuntime();
+        await runtime.initialize();
+        if (url === "/mcp/seo-worker/heartbeat") {
+          await handleWorkerHeartbeat(req, res, runtime.queue.workers);
+          return;
+        }
+        if (url === "/mcp/seo-performance") {
+          await handlePerformanceMcp(req, res, runtime.queue.workers, getPerformanceService);
+          return;
+        }
+        const workerDependencies = {
           checkSource: createWorkerSourceGuard(dispatcher),
           classificationCatalog,
           taxonomyCategorySearch: taxonomyCategories.search,
           taxonomyCategoryResolve: taxonomyCategories.resolve,
           categoryMetafields: categoryMetafields.load,
           tagContext: autoSeoTags.load,
-          performanceEvidence: async job => getPerformanceService()?.workerProductEvidence(
-            job.execution.storeId,
-            job.execution.productId ?? job.execution.sourceIdentity,
-          ) ?? { status: "disabled" },
-        }), getPerformanceService);
-      } catch { if (!res.headersSent) { res.writeHead(503, { "Content-Type": "application/json" }); res.end(JSON.stringify({ error: { code: "WORKER_UNAVAILABLE" } })); } }
+          performanceEvidence: async (job: { readonly execution: { readonly storeId: string; readonly productId?: string; readonly sourceIdentity: string } }) =>
+            getPerformanceService()?.workerProductEvidence(
+              job.execution.storeId,
+              job.execution.productId ?? job.execution.sourceIdentity,
+            ) ?? { status: "disabled" as const },
+        };
+        if (url === "/mcp/seo-worker/control") {
+          await handleWorkerControl(req, res, runtime.queue.workers, createWorkerWorkflow(runtime.queue.workers, workerDependencies));
+          return;
+        }
+        await handleWorkerMcp(req, res, runtime.queue.workers, createWorkerWorkflowEngine(runtime.queue.workers, {
+          ...workerDependencies,
+          loadProductProfiles: (storeId) => runtime.queue.productProfiles.ensureStoreDefaultsSeeded(storeId),
+          inlineFinalize: (storeId, jobId) => finalizeSingleJobInline(runtime.queue, storeId, jobId),
+        }));
+      } catch {
+        if (!res.headersSent) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "WORKER_UNAVAILABLE" } }));
+        }
+      }
       return;
     }
     if (hasOperatorAuthentication && !url.startsWith("/api/") && !url.startsWith("/mcp/") && !isAuthenticatedOperator) {
       requestOperatorAuthentication(res);
+      return;
+    }
+    if (url.startsWith("/api/product-profiles")) {
+      if (hasOperatorAuthentication && !isAuthenticatedOperator && !(authToken && isGatewayAuthorized(req.headers, authToken))) {
+        requestOperatorAuthentication(res);
+        return;
+      }
+      try {
+        const runtime = getCustomGptRuntime();
+        await runtime.initialize();
+        await handleProductProfilesHttp(req, res, runtime.queue.productProfiles);
+      } catch {
+        if (!res.headersSent) {
+          res.writeHead(503, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { code: "PRODUCT_PROFILES_UNAVAILABLE" } }));
+        }
+      }
       return;
     }
     if (url.startsWith("/api/seo-performance/")) {

@@ -56,6 +56,87 @@ export function categoryMetafieldContextHash(context: Omit<CategoryMetafieldCont
     ...(context.variantEvidence?.length ? { variantEvidence: context.variantEvidence } : {}) })).digest("hex");
 }
 
+const SUPPORTED_SCALAR_TYPES = new Set([
+  "metaobject_reference",
+  "single_line_text_field",
+  "multi_line_text_field",
+  "boolean",
+  "number_integer",
+  "number_decimal",
+]);
+const SUPPORTED_LIST_SCALAR_TYPES = new Set(["metaobject_reference", "single_line_text_field"]);
+
+export type CategoryMetafieldProposalEntry = z.infer<typeof categoryMetafieldProposalSchema>["fields"][number];
+
+export function isActionableCategoryMetafield(definition: CategoryMetafieldDefinition): {
+  readonly actionable: boolean;
+  readonly blockerReason?: string;
+} {
+  if (!definition.active) {
+    return { actionable: false, blockerReason: "Inactive definition in store; cannot write until activated by operator." };
+  }
+  const isList = definition.type.startsWith("list.");
+  const scalarType = isList ? definition.type.slice(5) : definition.type;
+  if (!SUPPORTED_SCALAR_TYPES.has(scalarType) || (isList && !SUPPORTED_LIST_SCALAR_TYPES.has(scalarType))) {
+    return { actionable: false, blockerReason: `Unsupported metafield type '${definition.type}'; preserved without modification.` };
+  }
+  if (scalarType === "metaobject_reference" && definition.choices.length === 0) {
+    return { actionable: false, blockerReason: "No store metaobject choices available for this attribute." };
+  }
+  for (const rule of definition.validations) {
+    if (rule.name === "metaobject_definition_id" && scalarType === "metaobject_reference") continue;
+    if (!["choices", "min", "max", "list.min", "list.max"].includes(rule.name)) {
+      return { actionable: false, blockerReason: `Unsupported validation constraint '${rule.name}'; preserved safely.` };
+    }
+  }
+  return { actionable: true };
+}
+
+export function preResolveCategoryMetafields(context: CategoryMetafieldContext): {
+  readonly actionableFields: readonly CategoryMetafieldDefinition[];
+  readonly preResolvedFields: readonly CategoryMetafieldProposalEntry[];
+} {
+  const actionableFields: CategoryMetafieldDefinition[] = [];
+  const preResolvedFields: CategoryMetafieldProposalEntry[] = [];
+  for (const field of context.fields) {
+    const status = isActionableCategoryMetafield(field);
+    if (status.actionable) {
+      actionableFields.push(field);
+    } else {
+      preResolvedFields.push({
+        id: field.id,
+        decision: field.currentValue !== null ? "keep" : "missing",
+        values: [],
+        imageIds: [],
+        variantIds: [],
+        reason: status.blockerReason ?? "Non-actionable field preserved by server.",
+      });
+    }
+  }
+  return { actionableFields, preResolvedFields };
+}
+
+export function mergePreResolvedCategoryMetafields(
+  context: CategoryMetafieldContext,
+  preResolvedFields: readonly CategoryMetafieldProposalEntry[],
+  aiActionableEntries: readonly CategoryMetafieldProposalEntry[],
+): z.infer<typeof categoryMetafieldProposalSchema> {
+  const byId = new Map<string, CategoryMetafieldProposalEntry>();
+  for (const entry of preResolvedFields) byId.set(entry.id, entry);
+  for (const entry of aiActionableEntries) {
+    if (!byId.has(entry.id)) byId.set(entry.id, entry);
+  }
+  return {
+    version: 1,
+    categoryId: context.categoryId,
+    sourceHash: context.sourceHash,
+    fields: context.fields.flatMap(field => {
+      const entry = byId.get(field.id);
+      return entry ? [entry] : [];
+    }),
+  };
+}
+
 function serializeValues(values: readonly string[], definition: CategoryMetafieldDefinition): string {
   const isList = definition.type.startsWith("list.");
   const scalarType = isList ? definition.type.slice(5) : definition.type;

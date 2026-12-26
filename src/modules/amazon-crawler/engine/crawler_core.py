@@ -108,6 +108,7 @@ class CrawlSettings:
     collection_id: str = ""
     collection_ids: tuple[str, ...] = ()
     product_type: str = ""
+    use_product_profiles: bool | None = None
 
     @classmethod
     def from_api(cls, payload: dict[str, Any]) -> "CrawlSettings":
@@ -177,6 +178,7 @@ class CrawlSettings:
             collection_id=effective_col_id,
             collection_ids=tuple(col_ids),
             product_type=str(payload.get("productType") or "").strip(),
+            use_product_profiles=payload.get("useProductProfiles") if isinstance(payload.get("useProductProfiles"), bool) else None,
         )
 
     def api_dict(self) -> dict[str, Any]:
@@ -203,6 +205,7 @@ class CrawlSettings:
             "collectionId": values["collection_id"],
             "collectionIds": list(values["collection_ids"]),
             "productType": values["product_type"],
+            **({"useProductProfiles": self.use_product_profiles} if self.use_product_profiles is not None else {}),
         }
 
 
@@ -2499,6 +2502,7 @@ class AmazonCrawler:
                     "surcharge": None,
                     "metadata": {"priceInference": deepcopy(variant.get("priceInference"))},
                 })
+            product_profile_resolution: str | None = None
             if uses_preset and not sync_blockers:
                 if uses_preaureum_preset:
                     include_wallet = detect_preaureum_wallet_option(
@@ -2550,15 +2554,17 @@ class AmazonCrawler:
                         bullets=source_bullets,
                         description=source_description,
                     )
-                    final_variants, preset = build_jeminise_preset_variants(
-                        group_key,
-                        product_type=self.settings.product_type,
-                        title=family["sourceTitle"],
-                        categories=categories,
-                        source_types=source_types,
-                        bullets=source_bullets,
-                        description=source_description,
-                    )
+                    final_variants, preset = [], None
+                    if self.settings.product_type or not self.settings.use_product_profiles:
+                        final_variants, preset = build_jeminise_preset_variants(
+                            group_key,
+                            product_type=self.settings.product_type,
+                            title=family["sourceTitle"],
+                            categories=categories,
+                            source_types=source_types,
+                            bullets=source_bullets,
+                            description=source_description,
+                        )
                     if preset:
                         customization = remove_option_choosers(customization)
                     elif excluded_blanket_signal:
@@ -2566,8 +2572,14 @@ class AmazonCrawler:
                             f"Phát hiện dấu hiệu thảm picnic / lót ngồi ngoài trời hoặc chăn chuyên dụng ({excluded_blanket_signal}), "
                             "không phù hợp preset Blanket (Fleece/Sherpa) của Jeminise."
                         )
-                    else:
+                    elif self.settings.use_product_profiles is False:
                         sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
+                    else:
+                        # Defer product-type selection to AI visual classification (images + leaf breadcrumb)
+                        # instead of trusting keyword-stuffed seller titles/descriptions.
+                        final_variants = []
+                        preset = None
+                        product_profile_resolution = "pending_ai"
             else:
                 final_variants = [] if sync_blockers else expand_paid_variants(
                     base_variants,
@@ -2626,6 +2638,8 @@ class AmazonCrawler:
                 "canonicalUrl": f"https://www.amazon.com/dp/{representative['asin']}",
                 "sourceTitle": family["sourceTitle"], "title": title, "description": description,
                 "bulletPoints": deepcopy(bullet_points), "categories": deepcopy(categories),
+                "leafCategory": categories[-1] if categories else None,
+                **({"productProfileResolution": product_profile_resolution} if product_profile_resolution else {}),
                 "productDetails": deepcopy(product_details), "media": product_media,
                 "sourceVariants": [{
                     key: deepcopy(variant.get(key))

@@ -30,12 +30,14 @@ class MachineCliTests(unittest.TestCase):
                                                  "params": {"name": "job_submit_draft"}}).json()
             self.assertEqual(blocked["error"]["code"], -32601)
 
-    def test_packaged_workflow_can_request_current_job_scoped_metadata(self):
-        from engine.distributed.seo_cli_gateway import JOB_TOOLS
-        from engine.distributed.seo_cli_runner import source_skill
-        for name in ("job_get_tag_context", "job_get_category_metafields"):
-            self.assertIn(name, source_skill())
-            self.assertIn(name, JOB_TOOLS)
+    def test_runner_uses_server_supplied_bootstrap_prompt_without_local_skill_file(self):
+        from engine.distributed.seo_cli_runner import DEFAULT_BOOTSTRAP_PROMPT, prompt_for
+
+        server_prompt = prompt_for({"jobId": "job-99", "bootstrapPrompt": "Server SSoT bootstrap prompt."}, True)
+        self.assertIn("Server SSoT bootstrap prompt.", server_prompt)
+        self.assertIn("job-99", server_prompt)
+        fallback_prompt = prompt_for({"jobId": "job-100"}, True)
+        self.assertIn(DEFAULT_BOOTSTRAP_PROMPT, fallback_prompt)
 
     def test_blank_paths_disable_ai_and_custom_paths_survive_reopen(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -5,7 +5,15 @@ import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
 
 import type { WorkerDatabase, WorkerSql } from "./database";
 import type { WorkerLease, WorkerPrincipal, WorkerRun } from "./protocol";
-import { getRetryDelay, getWorkerProductKey, SeoWorkerError, validateTargetCount, WORKER_DEFAULTS } from "./protocol";
+import {
+  getRetryDelay,
+  getWorkerProductKey,
+  SeoWorkerError,
+  validateTargetCount,
+  WORKER_DEFAULTS,
+  WORKER_STAGE_LEASE_MS,
+} from "./protocol";
+import { decodeWorkToken } from "./protocol-handshake";
 import type { AgentAccessPage, AgentRunPage } from "../../src/modules/custom-gpt-seo";
 import { SeoWorkerMetrics } from "./metrics";
 import { migrateLegacyWorkerJob } from "./job-migration";
@@ -81,13 +89,17 @@ export class SeoWorkerRepository {
     return { token, tokenId, expiresAt: null, isPermanent: true, allStores: true };
   }
 
-  private async authenticate(sql: WorkerSql, token: string): Promise<WorkerPrincipal> {
-    const row = (await sql.query("SELECT * FROM seo_worker_tokens WHERE token_hash=$1 FOR UPDATE", [digest(token)])).rows[0];
+  private async authenticate(sql: WorkerSql, token: string, options?: { readonly readOnly?: boolean }): Promise<WorkerPrincipal> {
+    const lockClause = options?.readOnly ? "" : " FOR UPDATE";
+    const row = (await sql.query(`SELECT * FROM seo_worker_tokens WHERE token_hash=$1${lockClause}`, [digest(token)])).rows[0];
     if (!row) throw new SeoWorkerError("INVALID_TOKEN");
     if (row.revoked_at !== null) throw new SeoWorkerError("TOKEN_REVOKED");
     const isPermanent = row.is_permanent === true;
-    if (!isPermanent && Number(row.expires_at) <= this.now()) throw new SeoWorkerError("TOKEN_EXPIRED");
-    await sql.query("UPDATE seo_worker_tokens SET last_used_at=$2 WHERE id=$1", [row.id, this.now()]);
+    const currentTime = this.now();
+    if (!isPermanent && Number(row.expires_at) <= currentTime) throw new SeoWorkerError("TOKEN_EXPIRED");
+    if (row.last_used_at === null || currentTime - Number(row.last_used_at) >= 30_000) {
+      await sql.query("UPDATE seo_worker_tokens SET last_used_at=$2 WHERE id=$1", [row.id, currentTime]);
+    }
     const storeIds = [...new Set([String(row.store_id), ...(Array.isArray(row.store_ids) ? row.store_ids.filter((value): value is string => typeof value === "string") : [])])];
     const storeId = String(row.selected_store_id ?? row.store_id);
     const allStores = row.all_stores === true;
@@ -97,7 +109,7 @@ export class SeoWorkerRepository {
   }
 
   async identify(token: string): Promise<WorkerPrincipal> {
-    return this.database.transaction(sql => this.authenticate(sql, token));
+    return this.database.transaction(sql => this.authenticate(sql, token, { readOnly: true }));
   }
 
   async selectStore(token: string, storeId: string, expectedStoreId: string, requestId: string): Promise<WorkerPrincipal> {
@@ -122,7 +134,7 @@ export class SeoWorkerRepository {
 
   async queueStatus(token: string): Promise<{ counts: Readonly<Record<string, number>> }> {
     return this.database.transaction(async sql => {
-      const principal = await this.authenticate(sql, token);
+      const principal = await this.authenticate(sql, token, { readOnly: true });
       const rows = (await sql.query(`SELECT w.state,count(*) AS count FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
         WHERE w.store_id=$1 AND j.provider='codex_mcp' GROUP BY w.state`, [principal.storeId])).rows;
       return { counts: Object.fromEntries(rows.map(row => [String(row.state), Number(row.count)])) };
@@ -201,10 +213,510 @@ export class SeoWorkerRepository {
   }
 
   async recordImage(token: string, lease: WorkerLease, imageId: string, sha256: string): Promise<void> {
+    await this.recordImagesBatch(token, lease, [{ imageId, sha256 }]);
+  }
+
+  async recordImagesBatch(
+    token: string,
+    lease: WorkerLease,
+    receipts: readonly { readonly imageId: string; readonly sha256: string }[],
+  ): Promise<void> {
+    if (receipts.length === 0) return;
     await this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
       await this.assertLease(sql, principal, lease);
-      await sql.query("INSERT INTO seo_worker_image_receipts(job_id,lease_version,image_id,sha256,viewed_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(job_id,lease_version,image_id) DO UPDATE SET sha256=excluded.sha256,viewed_at=excluded.viewed_at", [lease.jobId, lease.leaseVersion, imageId, sha256, this.now()]);
+      const viewedAt = this.now();
+      for (const receipt of receipts) {
+        await sql.query(
+          "INSERT INTO seo_worker_image_receipts(job_id,lease_version,image_id,sha256,viewed_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(job_id,lease_version,image_id) DO UPDATE SET sha256=excluded.sha256,viewed_at=excluded.viewed_at",
+          [lease.jobId, lease.leaseVersion, receipt.imageId, receipt.sha256, viewedAt],
+        );
+      }
+      await sql.query(
+        "UPDATE seo_worker_attempts SET mcp_calls=mcp_calls+1 WHERE job_id=$1 AND lease_version=$2 AND ended_at IS NULL",
+        [lease.jobId, lease.leaseVersion],
+      );
+    });
+  }
+
+  async viewedImageIds(token: string, lease: WorkerLease): Promise<ReadonlySet<string>> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token, { readOnly: true });
+      await this.assertLease(sql, principal, lease);
+      const rows = (await sql.query(
+        "SELECT image_id FROM seo_worker_image_receipts WHERE job_id=$1 AND lease_version=$2",
+        [lease.jobId, lease.leaseVersion],
+      )).rows;
+      return new Set(rows.map(row => String(row.image_id)));
+    });
+  }
+
+  async resetImageReceiptsForLease(token: string, lease: WorkerLease): Promise<void> {
+    await this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      await this.assertLease(sql, principal, lease);
+      await sql.query(
+        "DELETE FROM seo_worker_image_receipts WHERE job_id=$1 AND lease_version=$2",
+        [lease.jobId, lease.leaseVersion],
+      );
+    });
+  }
+
+  async resolveWorkToken(token: string, workToken: string): Promise<{
+    readonly principal: WorkerPrincipal;
+    readonly lease: WorkerLease;
+    readonly job: GptSeoJob;
+    readonly repairCount: number;
+  }> {
+    const decoded = decodeWorkToken(workToken);
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      const workerRow = (await sql.query(
+        `SELECT * FROM seo_worker_jobs WHERE lease_id=$1 AND lease_version=$2 AND token_id=$3 AND store_id=$4 AND worker_id=$5 FOR UPDATE`,
+        [decoded.leaseId, decoded.leaseVersion, principal.tokenId, principal.storeId, principal.workerId],
+      )).rows[0];
+      if (!workerRow || Number(workerRow.expires_at) <= this.now() || Number(workerRow.last_progress_at) + WORKER_DEFAULTS.idleMs <= this.now()) {
+        throw new SeoWorkerError("STALE_LEASE");
+      }
+      const lease = leaseOutput(workerRow);
+      await this.session(sql, principal, lease.sessionId);
+      const jobRow = (await sql.query("SELECT payload FROM gpt_jobs WHERE id=$1 AND store_id=$2", [lease.jobId, principal.storeId])).rows[0];
+      if (!jobRow) throw new SeoWorkerError("JOB_NOT_FOUND");
+      return {
+        principal,
+        lease,
+        job: JSON.parse(String(jobRow.payload)) as GptSeoJob,
+        repairCount: Number(workerRow.repair_count ?? 0),
+      };
+    });
+  }
+
+  async heartbeatWorkToken(token: string, workToken: string, requestId?: string): Promise<WorkerLease> {
+    const decoded = decodeWorkToken(workToken);
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      const workerRow = (await sql.query(
+        `SELECT * FROM seo_worker_jobs WHERE lease_id=$1 AND lease_version=$2 AND token_id=$3 AND store_id=$4 AND worker_id=$5 FOR UPDATE`,
+        [decoded.leaseId, decoded.leaseVersion, principal.tokenId, principal.storeId, principal.workerId],
+      )).rows[0];
+      if (!workerRow) throw new SeoWorkerError("STALE_LEASE");
+      const lease = leaseOutput(workerRow);
+      await this.assertLease(sql, principal, lease);
+      const renew = async (): Promise<WorkerLease> => {
+        const updated = (await sql.query(
+          "UPDATE seo_worker_jobs SET expires_at=LEAST($2,last_progress_at+$3),updated_at=$4 WHERE job_id=$1 RETURNING *",
+          [
+            lease.jobId,
+            principal.expiresAt === null
+              ? this.now() + WORKER_DEFAULTS.leaseMs
+              : Math.min(this.now() + WORKER_DEFAULTS.leaseMs, principal.expiresAt),
+            WORKER_DEFAULTS.idleMs,
+            this.now(),
+          ],
+        )).rows[0];
+        return leaseOutput(updated);
+      };
+      return requestId ? this.idempotent(sql, `${principal.tokenId}:heartbeat`, requestId, { workToken }, renew) : renew();
+    });
+  }
+
+  async saveCombinedCheckpoints(
+    token: string,
+    lease: WorkerLease,
+    input: {
+      readonly requestId: string;
+      readonly stages: Readonly<Partial<Record<GptStage, unknown>>>;
+      readonly expectedCheckpoints: unknown;
+      readonly requestPayload: unknown;
+    },
+  ): Promise<{ readonly jobId: string; readonly status: string; readonly repairCount: number }> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      await this.session(sql, principal, lease.sessionId);
+      const scope = `${principal.tokenId}:${lease.jobId}:${lease.leaseVersion}:checkpoint`;
+      return this.idempotent(sql, scope, input.requestId, input.requestPayload, async () => {
+        const worker = await this.assertLease(sql, principal, lease);
+        const row = (await sql.query("SELECT payload FROM gpt_jobs WHERE id=$1 FOR UPDATE", [lease.jobId])).rows[0];
+        if (!row) throw new SeoWorkerError("JOB_NOT_FOUND");
+        const job = JSON.parse(String(row.payload)) as GptSeoJob;
+        if ("analysis" in input.stages && input.stages.analysis !== undefined) {
+          const receipts = (await sql.query(
+            "SELECT image_id FROM seo_worker_image_receipts WHERE job_id=$1 AND lease_version=$2",
+            [job.id, lease.leaseVersion],
+          )).rows;
+          if (job.input.images?.some((image, index) => !receipts.some(receipt => receipt.image_id === (image.id || `image-${index + 1}`)))) {
+            throw new SeoWorkerError("IMAGE_VIEW_REQUIRED");
+          }
+        }
+        if (!["IN_PROGRESS", "NEEDS_CHANGES"].includes(job.status)) throw new SeoWorkerError("JOB_NOT_EDITABLE");
+        if (digest(job.checkpoints) !== digest(input.expectedCheckpoints)) throw new SeoWorkerError("VERSION_CONFLICT");
+
+        const orderedStages = ["analysis", "research", "keywords", "submission"] as const;
+        const checkpoints: Record<string, unknown> = { ...job.checkpoints };
+        let earliestChangedIndex: number = orderedStages.length;
+        let latestChangedIndex = -1;
+        for (let idx = 0; idx < orderedStages.length; idx += 1) {
+          const stageName = orderedStages[idx];
+          if (stageName && stageName in input.stages && input.stages[stageName] !== undefined) {
+            earliestChangedIndex = Math.min(earliestChangedIndex, idx);
+            latestChangedIndex = Math.max(latestChangedIndex, idx);
+            checkpoints[stageName] = input.stages[stageName];
+          }
+        }
+        if (latestChangedIndex < 0) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
+        for (const later of orderedStages.slice(latestChangedIndex + 1)) {
+          delete checkpoints[later];
+        }
+        for (const requiredBefore of orderedStages.slice(0, latestChangedIndex + 1)) {
+          if (!checkpoints[requiredBefore]) throw new SeoWorkerError("CHECKPOINT_REQUIRED");
+        }
+        const isSubmitting = "submission" in input.stages && input.stages.submission !== undefined;
+        const wasNeedsChanges = job.status === "NEEDS_CHANGES";
+        if (wasNeedsChanges && Number(worker.repair_count) >= WORKER_DEFAULTS.maxRepairs) {
+          throw new SeoWorkerError("REPAIR_LIMIT_REACHED");
+        }
+        const repairIncrement = wasNeedsChanges && isSubmitting ? 1 : 0;
+        const nextRepairCount = Number(worker.repair_count ?? 0) + repairIncrement;
+        const status = isSubmitting ? "VALIDATING" : "IN_PROGRESS";
+        await sql.query(
+          "UPDATE gpt_jobs SET status=$2,payload=$3 WHERE id=$1",
+          [job.id, status, JSON.stringify({ ...job, status, checkpoints, error: undefined, updatedAt: this.now() })],
+        );
+        await sql.query(
+          `UPDATE seo_worker_jobs SET state=$2,last_progress_at=$3,updated_at=$3,repair_count=repair_count+$4 WHERE job_id=$1`,
+          [job.id, isSubmitting ? "SUBMITTING" : "PROCESSING", this.now(), repairIncrement],
+        );
+        await sql.query(
+          "UPDATE seo_worker_attempts SET mcp_calls=mcp_calls+1 WHERE job_id=$1 AND lease_version=$2 AND ended_at IS NULL",
+          [job.id, lease.leaseVersion],
+        );
+        return { jobId: job.id, status, repairCount: nextRepairCount };
+      });
+    });
+  }
+
+  async markInlineFinalized(token: string, lease: WorkerLease): Promise<WorkerRun> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      await sql.query(
+        "UPDATE seo_worker_attempts SET inline_finalized=true WHERE job_id=$1 AND lease_version=$2",
+        [lease.jobId, lease.leaseVersion],
+      );
+      await this.reconcileInTransaction(sql, principal.storeId);
+      return runOutput(await this.getRun(sql, principal, lease.runId));
+    });
+  }
+
+  async recordAttemptUsage(
+    token: string,
+    jobId: string,
+    leaseVersion: number,
+    usage: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    await this.database.transaction(async sql => {
+      await this.authenticate(sql, token);
+      await sql.query(
+        "UPDATE seo_worker_attempts SET token_usage=$3::jsonb WHERE job_id=$1 AND lease_version=$2",
+        [jobId, leaseVersion, JSON.stringify(usage)],
+      );
+    });
+  }
+
+  async renewLeaseActivity(token: string, lease: WorkerLease, ttlMs: number): Promise<WorkerLease> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      await this.assertLease(sql, principal, lease);
+      const targetExpiry = principal.expiresAt === null
+        ? this.now() + ttlMs
+        : Math.min(this.now() + ttlMs, principal.expiresAt);
+      const updated = (await sql.query(
+        "UPDATE seo_worker_jobs SET expires_at=LEAST($2,last_progress_at+$3),updated_at=$4 WHERE job_id=$1 RETURNING *",
+        [lease.jobId, targetExpiry, WORKER_DEFAULTS.idleMs, this.now()],
+      )).rows[0];
+      return leaseOutput(updated);
+    });
+  }
+
+  async heartbeatActiveTokenLease(token: string): Promise<WorkerLease | null> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      const active = (await sql.query(
+        "SELECT * FROM seo_worker_jobs WHERE token_id=$1 AND store_id=$2 AND worker_id=$3 AND lease_id IS NOT NULL FOR UPDATE",
+        [principal.tokenId, principal.storeId, principal.workerId],
+      )).rows[0];
+      if (!active) return null;
+      if (Number(active.expires_at) <= this.now() || Number(active.last_progress_at) + WORKER_DEFAULTS.idleMs <= this.now()) {
+        return null;
+      }
+      const targetExpiry = principal.expiresAt === null
+        ? this.now() + WORKER_STAGE_LEASE_MS.reasoning
+        : Math.min(this.now() + WORKER_STAGE_LEASE_MS.reasoning, principal.expiresAt);
+      const updated = (await sql.query(
+        "UPDATE seo_worker_jobs SET expires_at=LEAST($2,last_progress_at+$3),updated_at=$4 WHERE job_id=$1 RETURNING *",
+        [active.job_id, targetExpiry, WORKER_DEFAULTS.idleMs, this.now()],
+      )).rows[0];
+      await sql.query("UPDATE seo_worker_sessions SET last_seen_at=$2 WHERE id=$1", [active.session_id, this.now()]);
+      return leaseOutput(updated);
+    });
+  }
+
+  async closeActiveTokenSession(token: string): Promise<{ closed: boolean }> {
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token);
+      const activeLeases = (await sql.query(
+        "SELECT * FROM seo_worker_jobs WHERE token_id=$1 AND store_id=$2 AND worker_id=$3 AND lease_id IS NOT NULL FOR UPDATE",
+        [principal.tokenId, principal.storeId, principal.workerId],
+      )).rows;
+      for (const row of activeLeases) {
+        await this.endLease(sql, row, "WORKER_STOPPED", true);
+      }
+      await sql.query(
+        "UPDATE seo_worker_runs SET state='PARTIAL',stop_reason='WORKER_STOPPED',updated_at=$3 WHERE store_id=$1 AND worker_id=$2 AND state='RUNNING'",
+        [principal.storeId, principal.workerId, this.now()],
+      );
+      const closedSessions = await sql.query(
+        "UPDATE seo_worker_sessions SET active=false WHERE token_id=$1 AND store_id=$2 AND worker_id=$3 AND active RETURNING id",
+        [principal.tokenId, principal.storeId, principal.workerId],
+      );
+      return { closed: activeLeases.length > 0 || closedSessions.rows.length > 0 };
+    });
+  }
+
+  async readLastAttemptMutation(
+    token: string,
+    workToken: string,
+    mutationKey: string,
+  ): Promise<unknown | null> {
+    const decoded = decodeWorkToken(workToken);
+    return this.database.transaction(async sql => {
+      const principal = await this.authenticate(sql, token, { readOnly: true });
+      const row = (await sql.query(
+        `SELECT a.last_mutation_response
+         FROM seo_worker_attempts a
+         JOIN seo_worker_jobs w ON w.job_id=a.job_id
+         JOIN seo_worker_sessions s ON s.id=a.session_id
+         WHERE a.lease_version=$1 AND w.lease_version=$1
+           AND w.store_id=$2 AND w.worker_id=$3
+           AND s.token_id=$4
+           AND a.last_mutation_key=$5`,
+        [decoded.leaseVersion, principal.storeId, principal.workerId, principal.tokenId, mutationKey],
+      )).rows[0];
+      return row?.last_mutation_response ?? null;
+    });
+  }
+
+  async recordLastAttemptMutation(
+    token: string,
+    lease: WorkerLease,
+    mutationKey: string,
+    response: unknown,
+  ): Promise<void> {
+    await this.database.transaction(async sql => {
+      await this.authenticate(sql, token);
+      await sql.query(
+        "UPDATE seo_worker_attempts SET last_mutation_key=$3,last_mutation_response=$4::jsonb WHERE job_id=$1 AND lease_version=$2",
+        [lease.jobId, lease.leaseVersion, mutationKey, JSON.stringify(response)],
+      );
+    });
+  }
+
+  async claimWorkspace(
+    token: string,
+    input: {
+      readonly requestId?: string;
+      readonly storeId?: string;
+      readonly targetCount?: number;
+      readonly resumeRunId?: string;
+      readonly finishCurrentRun?: boolean;
+    },
+  ): Promise<{
+    readonly principal: WorkerPrincipal;
+    readonly sessionId: string;
+    readonly run: WorkerRun | null;
+    readonly lease: WorkerLease | null;
+    readonly stopReason?: string;
+  }> {
+    if (input.storeId !== undefined) requireLabel(input.storeId);
+    if (input.resumeRunId !== undefined) requireLabel(input.resumeRunId);
+    if (input.targetCount !== undefined) validateTargetCount(input.targetCount);
+    return this.database.transaction(async sql => {
+      let principal = await this.authenticate(sql, token);
+      const executeClaim = async () => {
+        await this.reconcileInTransaction(sql, principal.storeId);
+
+        if (input.finishCurrentRun) {
+          const running = (await sql.query(
+            "SELECT * FROM seo_worker_runs WHERE store_id=$1 AND worker_id=$2 AND state='RUNNING' FOR UPDATE",
+            [principal.storeId, principal.workerId],
+          )).rows[0];
+          if (running) {
+            for (const row of (await sql.query("SELECT * FROM seo_worker_jobs WHERE run_id=$1 AND lease_id IS NOT NULL FOR UPDATE", [running.id])).rows) {
+              await this.endLease(sql, row, "RUN_STOPPED", true);
+            }
+            const stopped = (await sql.query(
+              "UPDATE seo_worker_runs SET state='PARTIAL',stop_reason='OPERATOR_STOPPED',updated_at=$2 WHERE id=$1 RETURNING *",
+              [running.id, this.now()],
+            )).rows[0];
+            return { principal, sessionId: String(running.session_id), run: runOutput(stopped), lease: null, stopReason: "OPERATOR_STOPPED" };
+          }
+          return { principal, sessionId: "", run: null, lease: null, stopReason: "NO_ACTIVE_RUN" };
+        }
+
+        if (input.storeId && input.storeId !== principal.storeId) {
+          if (!principal.allStores && !principal.storeIds.includes(input.storeId)) {
+            throw new SeoWorkerError("STORE_NOT_AUTHORIZED");
+          }
+          const busy = (await sql.query(
+            `SELECT 1 FROM seo_worker_jobs WHERE token_id=$1 AND lease_id IS NOT NULL
+             UNION ALL SELECT 1 FROM seo_worker_runs WHERE state='RUNNING'
+             AND session_id IN (SELECT id FROM seo_worker_sessions WHERE token_id=$1) LIMIT 1`,
+            [principal.tokenId],
+          )).rows;
+          if (busy.length) throw new SeoWorkerError("WORKER_BUSY_FINISH_RUN_FIRST");
+          await sql.query("UPDATE seo_worker_sessions SET active=false WHERE token_id=$1", [principal.tokenId]);
+          await sql.query("UPDATE seo_worker_tokens SET selected_store_id=$2 WHERE id=$1", [principal.tokenId, input.storeId]);
+          principal = { ...principal, storeId: input.storeId };
+          await this.reconcileInTransaction(sql, principal.storeId);
+        }
+
+        const enabled = (await sql.query("SELECT enabled FROM seo_worker_stores WHERE store_id=$1", [principal.storeId])).rows[0];
+        if (!enabled?.enabled) throw new SeoWorkerError("WORKER_STORE_DISABLED");
+
+        await this.recoverInTransaction(sql);
+
+        let sessionRow = (await sql.query(
+          "SELECT * FROM seo_worker_sessions WHERE store_id=$1 AND worker_id=$2 AND active FOR UPDATE",
+          [principal.storeId, principal.workerId],
+        )).rows[0];
+        let sessionId: string;
+        if (sessionRow && String(sessionRow.token_id) === principal.tokenId) {
+          sessionId = String(sessionRow.id);
+          await sql.query("UPDATE seo_worker_sessions SET last_seen_at=$2 WHERE id=$1", [sessionId, this.now()]);
+        } else {
+          if (sessionRow) {
+            for (const oldLease of (await sql.query("SELECT * FROM seo_worker_jobs WHERE session_id=$1 AND lease_id IS NOT NULL FOR UPDATE", [sessionRow.id])).rows) {
+              await this.endLease(sql, oldLease, "SESSION_REPLACED", true);
+            }
+            await sql.query("UPDATE seo_worker_sessions SET active=false WHERE id=$1", [sessionRow.id]);
+            await sql.query("UPDATE seo_worker_runs SET state='PARTIAL',stop_reason='SESSION_REPLACED',updated_at=$2 WHERE session_id=$1 AND state='RUNNING'", [sessionRow.id, this.now()]);
+          }
+          sessionId = randomUUID();
+          await sql.query(
+            "INSERT INTO seo_worker_sessions(id,token_id,store_id,worker_id,active,created_at,last_seen_at) VALUES ($1,$2,$3,$4,true,$5,$5)",
+            [sessionId, principal.tokenId, principal.storeId, principal.workerId, this.now()],
+          );
+        }
+
+        let runRow: Record<string, unknown> | undefined;
+        if (input.resumeRunId) {
+          const targetRun = await this.getRun(sql, principal, input.resumeRunId);
+          if (targetRun.state === "COMPLETED") {
+            return { principal, sessionId, run: runOutput(targetRun), lease: null, stopReason: "TARGET_REACHED" };
+          }
+          const otherActive = (await sql.query(
+            "SELECT id FROM seo_worker_runs WHERE store_id=$1 AND worker_id=$2 AND state='RUNNING' AND id!=$3",
+            [principal.storeId, principal.workerId, input.resumeRunId],
+          )).rows[0];
+          if (otherActive) throw new SeoWorkerError("RUN_ALREADY_ACTIVE");
+          for (const stale of (await sql.query(
+            "SELECT * FROM seo_worker_jobs WHERE run_id=$1 AND session_id!=$2 AND lease_id IS NOT NULL FOR UPDATE",
+            [input.resumeRunId, sessionId],
+          )).rows) {
+            await this.endLease(sql, stale, "SESSION_REPLACED", true);
+          }
+          runRow = (await sql.query(
+            "UPDATE seo_worker_runs SET state='RUNNING',stop_reason=NULL,session_id=$2,updated_at=$3 WHERE id=$1 RETURNING *",
+            [input.resumeRunId, sessionId, this.now()],
+          )).rows[0];
+        } else {
+          runRow = (await sql.query(
+            "SELECT * FROM seo_worker_runs WHERE store_id=$1 AND worker_id=$2 AND state='RUNNING' FOR UPDATE",
+            [principal.storeId, principal.workerId],
+          )).rows[0];
+          if (runRow && String(runRow.session_id) !== sessionId) {
+            runRow = (await sql.query(
+              "UPDATE seo_worker_runs SET session_id=$2,updated_at=$3 WHERE id=$1 RETURNING *",
+              [runRow.id, sessionId, this.now()],
+            )).rows[0];
+          }
+          if (!runRow) {
+            if (input.targetCount === undefined) throw new SeoWorkerError("INVALID_TARGET");
+            runRow = (await sql.query(
+              `INSERT INTO seo_worker_runs(id,store_id,worker_id,session_id,target,state,created_at,updated_at)
+               VALUES ($1,$2,$3,$4,$5,'RUNNING',$6,$6) RETURNING *`,
+              [randomUUID(), principal.storeId, principal.workerId, sessionId, input.targetCount, this.now()],
+            )).rows[0];
+          }
+        }
+
+        const run = runOutput(runRow);
+        if (run.state !== "RUNNING" || run.successful >= run.target) {
+          return { principal, sessionId, run, lease: null, stopReason: run.stopReason ?? "TARGET_REACHED" };
+        }
+
+        const existingLeaseRow = (await sql.query(
+          "SELECT * FROM seo_worker_jobs WHERE store_id=$1 AND worker_id=$2 AND lease_id IS NOT NULL FOR UPDATE",
+          [principal.storeId, principal.workerId],
+        )).rows[0];
+        if (existingLeaseRow) {
+          if (String(existingLeaseRow.run_id) === run.id && String(existingLeaseRow.session_id) === sessionId) {
+            return { principal, sessionId, run, lease: leaseOutput(existingLeaseRow) };
+          }
+          throw new SeoWorkerError("LEASE_ALREADY_ACTIVE");
+        }
+
+        if (principal.expiresAt !== null && principal.expiresAt - this.now() < WORKER_DEFAULTS.leaseMs) {
+          throw new SeoWorkerError("TOKEN_EXPIRING_SOON");
+        }
+        const reservations = await hasCliReservations(sql);
+        const candidate = (await sql.query(
+          `SELECT w.* FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
+           WHERE w.store_id=$1 AND w.state='READY' AND j.status='PENDING' AND j.provider='codex_mcp'
+           AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')='' AND ($2::text IS NULL OR j.id=$2)
+           ${reservations ? CLAIM_OUTSIDE_OTHER_BATCHES : ""}
+           ORDER BY j.created_at,j.id LIMIT 1 FOR UPDATE OF w,j SKIP LOCKED`,
+          reservations ? [principal.storeId, null, principal.tokenId] : [principal.storeId, null],
+        )).rows[0];
+
+        if (!candidate) {
+          const counts = (await sql.query(
+            `SELECT w.state,count(*) AS count FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
+             WHERE w.store_id=$1 AND j.provider='codex_mcp' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''
+             AND (w.state!='READY' OR j.status='PENDING') GROUP BY w.state`,
+            [principal.storeId],
+          )).rows;
+          const retrying = counts.some(row => row.state === "RETRY_WAIT");
+          const busy = counts.some(row => ["READY", "LEASED", "PROCESSING", "SUBMITTING"].includes(String(row.state)));
+          const stopReason = busy ? "JOBS_BUSY" : retrying ? "RETRY_PENDING" : "QUEUE_EXHAUSTED";
+          const pausedRun = (await sql.query(
+            "UPDATE seo_worker_runs SET state='PARTIAL',stop_reason=$2,updated_at=$3 WHERE id=$1 RETURNING *",
+            [run.id, stopReason, this.now()],
+          )).rows[0];
+          return { principal, sessionId, run: runOutput(pausedRun), lease: null, stopReason };
+        }
+
+        const leaseId = randomUUID();
+        const expiresAt = principal.expiresAt === null
+          ? this.now() + WORKER_STAGE_LEASE_MS.reasoning
+          : Math.min(this.now() + WORKER_STAGE_LEASE_MS.reasoning, principal.expiresAt);
+        const updated = (await sql.query(
+          `UPDATE seo_worker_jobs SET state='LEASED',attempt_count=attempt_count+1,
+           repair_count=0,lease_version=lease_version+1,lease_id=$2,session_id=$3,run_id=$4,token_id=$5,
+           expires_at=$6,last_progress_at=$7,updated_at=$7,retry_at=NULL,last_error_code=NULL,worker_id=$8
+           WHERE job_id=$1 RETURNING *`,
+          [candidate.job_id, leaseId, sessionId, run.id, principal.tokenId, expiresAt, this.now(), principal.workerId],
+        )).rows[0];
+        await sql.query(
+          `INSERT INTO seo_worker_attempts(id,job_id,session_id,run_id,lease_version,started_at,mcp_calls)
+           VALUES ($1,$2,$3,$4,$5,$6,1)`,
+          [randomUUID(), candidate.job_id, sessionId, run.id, updated.lease_version, this.now()],
+        );
+        await this.projectStatus(sql, String(candidate.job_id), "IN_PROGRESS");
+        return { principal, sessionId, run, lease: leaseOutput(updated) };
+      };
+      return input.requestId
+        ? this.idempotent(sql, `${principal.tokenId}:workspace`, input.requestId, input, executeClaim)
+        : executeClaim();
     });
   }
 

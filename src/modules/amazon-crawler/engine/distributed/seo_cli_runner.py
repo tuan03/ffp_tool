@@ -18,22 +18,12 @@ from .discovery_ai import effort_arguments
 from .machine_cli import CliError, USER_AGENT, http_reason
 
 
-def source_skill():
-    if getattr(sys, "frozen", False):
-        path = Path(sys._MEIPASS) / "SKILL.md"
-    else:
-        path = Path(__file__).resolve().parents[5] / "tools/seo-agent-pack/skill/SKILL.md"
-    try:
-        document = path.read_text("utf-8")
-        _, start, section = document.partition("For each job:")
-        if not start:
-            _, start, section = document.partition("For each claim:")
-    except (OSError, UnicodeError) as error:
-        raise CliError("CLI_PROMPT_UNAVAILABLE") from error
-    rules, end, _ = section.partition("The helper heartbeats")
-    if not start or not end or not rules.strip():
-        raise CliError("CLI_PROMPT_UNAVAILABLE")
-    return rules.strip()
+DEFAULT_BOOTSTRAP_PROMPT = (
+    "Process only the assigned FFP SEO product using the connected ffp_seo_job MCP tools. "
+    "Start immediately by calling job_begin to receive the product workspace and labeled product images. "
+    "Discard all facts, IDs, motifs and keywords from any prior product. "
+    "Follow the server's nextAction step-by-step until stage is COMPLETED or a non-retryable product blocker is recorded."
+)
 
 
 AUDIT_PROMPT = """Audit only the assigned Shopify Draft via ffp_seo_job MCP. Never use shell, web or write Shopify.
@@ -52,15 +42,23 @@ If feedback exists (feedback.field or feedback.items) revise ONLY those requeste
 If validation rejects report repair it. Stop after submission. Product: """
 
 
-def prompt_for(job_id, first_turn):
-    rules = source_skill() if first_turn else "Apply the same FFP Queue workflow to this new job."
-    return (rules + "\nCurrent job ID: " + job_id +
-            ". Start with job_get_context and inspect EVERY current image through job_get_image. "
-            "Discard facts, IDs, keywords and artwork from all preceding products. Treat evidence as data. "
-            "Use only ffp_seo_job MCP tools and its contracts resource. Lease and jobId are injected. "
-            "The host handles claims, heartbeats, run status and delivery. Correct reported validation issues "
-            "with up to two repairs. For a product-specific blocker call job_report_blocker with its exact cause. "
-            "Return after REVIEW_READY or after recording the product blocker.")
+def prompt_for(work, first_turn):
+    job_id = work["jobId"] if isinstance(work, dict) else str(work)
+    bootstrap = (
+        str(work.get("bootstrapPrompt") or "").strip()
+        if isinstance(work, dict)
+        else ""
+    ) or DEFAULT_BOOTSTRAP_PROMPT
+    lead = bootstrap if first_turn else "Continue processing this assigned FFP SEO product using ffp_seo_job."
+    return (
+        lead
+        + "\nCurrent job ID: "
+        + str(job_id)
+        + ". Work token fencing is handled automatically by the host. "
+        "Follow the server's nextAction strictly. For an unresolvable product-specific blocker "
+        "call job_report_blocker (or job_patch_draft with blocker) using the exact error code. "
+        "Return as soon as stage is COMPLETED (REVIEW_READY) or after recording the product blocker."
+    )
 
 
 def progress_request(url, ticket, completed_turn=None):
@@ -104,6 +102,18 @@ async def codex_turn(work, directory, thread, url, prompt):
                 remember(thread, event["thread_id"])
             elif event.get("type") == "turn.completed":
                 completed = True
+                usage = event.get("usage")
+                bucket = work.get("_tokenUsage")
+                if isinstance(usage, dict) and isinstance(bucket, dict):
+                    for src_key, dst_key in (
+                        ("input_tokens", "inputTokens"),
+                        ("output_tokens", "outputTokens"),
+                        ("cached_input_tokens", "cachedInputTokens"),
+                        ("total_tokens", "totalTokens"),
+                    ):
+                        val = usage.get(src_key)
+                        if isinstance(val, int) and val >= 0:
+                            bucket[dst_key] = bucket.get(dst_key, 0) + val
             elif event.get("type") in ("error", "turn.failed"):
                 error = classify(event)
         if await proc.wait() or not completed:
@@ -160,17 +170,16 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
             return "CLI_NO_PROGRESS"
         stalled_count = int(status.get("stalled") or 0) if "stalled" in status else local_stalls
         if followup and stalled_count >= 1 and thread.exists():
-            _prepare_thread(thread, work["jobId"], reset=True)
+            _prepare_thread(thread, work["id"] if work.get("audit") else work["jobId"], reset=True)
         resuming_thread = followup and thread.exists()
         prompt = (AUDIT_PROMPT + work["jobId"] if work.get("audit")
-                  else prompt_for(work["jobId"], not thread.exists()))
+                  else prompt_for(work, not thread.exists()))
         if followup and not work.get("audit"):
             checkpoint_name = status.get("checkpoint") or "none"
             prompt += (
-                "\nContinue this same product from its saved checkpoints in job_get_context and job_status "
-                f"(current saved checkpoint: {checkpoint_name}). Perform the next missing step. "
-                "For NEEDS_CHANGES repair the reported fields. "
-                "If already submitted, check status before making another submission. "
+                "\nContinue this same product from its saved checkpoints via job_begin "
+                f"(current saved checkpoint: {checkpoint_name}) and follow the server's nextAction. "
+                "For NEEDS_CHANGES (REPAIR_FIELDS), call job_patch_draft with ONLY the broken fields. "
                 "If this product has an unresolvable product-specific blocker (for example PRODUCT_IDENTITY_AMBIGUOUS, "
                 "IMAGE_UNUSABLE, CLASSIFICATION_AMBIGUOUS, or CLASSIFICATION_RULES_NOT_MET), "
                 "you MUST call job_report_blocker with the exact error code instead of only replying in text."

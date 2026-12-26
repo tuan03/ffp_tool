@@ -59,6 +59,7 @@ export interface AmazonCrawlerSettings {
   discountPercent?: number;
   collectionId?: string;
   collectionIds?: readonly string[];
+  useProductProfiles?: boolean;
   productType?: string;
 }
 
@@ -855,6 +856,7 @@ export interface AmazonCrawlerReviewTarget {
   readonly classificationReason?: string;
   readonly collectionIds: readonly string[];
   readonly productType?: string;
+  readonly derivedSeoTags?: readonly string[];
   readonly priceAddition: number;
   readonly discountPercent: number;
 }

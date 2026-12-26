@@ -64,6 +64,11 @@ export function getSeoWorkerSchemaSql(schema: string): string {
       lease_version INTEGER NOT NULL, started_at BIGINT NOT NULL, ended_at BIGINT,
       result TEXT, UNIQUE(job_id,lease_version)
     );
+    ALTER TABLE ${prefix}seo_worker_attempts ADD COLUMN IF NOT EXISTS mcp_calls INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE ${prefix}seo_worker_attempts ADD COLUMN IF NOT EXISTS inline_finalized BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE ${prefix}seo_worker_attempts ADD COLUMN IF NOT EXISTS token_usage JSONB;
+    ALTER TABLE ${prefix}seo_worker_attempts ADD COLUMN IF NOT EXISTS last_mutation_key TEXT;
+    ALTER TABLE ${prefix}seo_worker_attempts ADD COLUMN IF NOT EXISTS last_mutation_response JSONB;
     CREATE TABLE IF NOT EXISTS ${prefix}seo_worker_successes (
       job_id TEXT PRIMARY KEY REFERENCES ${prefix}gpt_jobs(id),
       run_id TEXT NOT NULL REFERENCES ${prefix}seo_worker_runs(id), completed_at BIGINT NOT NULL

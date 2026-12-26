@@ -8,6 +8,7 @@ import type { ProductClassification } from "../gateway/seo-worker/product-classi
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
 import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "../gateway/seo-worker/google-shopping-metafields";
+import { syncGoogleShoppingVariantMetafields } from "../gateway/seo-worker/google-shopping-variant-metafields";
 import { applySizeOptionNormalization } from "../gateway/seo-worker/size-option-normalization";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
@@ -33,6 +34,7 @@ import {
   InMemoryThrottleManager,
 } from "../gateway/index";
 import { getAutoSeoDatabaseUrl } from "../gateway/auto-seo-database-url";
+import { productProfilePresetKey } from "../gateway/product-profiles";
 import {
   normalizeCustomizationProduct,
   type CrawlProduct,
@@ -508,11 +510,12 @@ function productBlockers(product: CrawlProduct): string[] {
   })) {
     blockers.push("At least one source variant has no Amazon selling price.");
   }
+  const isPendingAiProfile = product.productProfileResolution === "pending_ai";
   const finalVariants = Array.isArray(product.variants) ? product.variants : [];
-  if (finalVariants.length === 0 || finalVariants.some((variant) => {
+  if (!isPendingAiProfile && (finalVariants.length === 0 || finalVariants.some((variant) => {
     if (!variant || typeof variant !== "object") return true;
     return (variant as Record<string, unknown>).price == null;
-  })) {
+  }))) {
     blockers.push("At least one final variant has no selling price.");
   }
   const warnings = Array.isArray(product.warnings) ? product.warnings : [];
@@ -776,8 +779,12 @@ async function processClaim(
             original: {
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
+              ...(typeof claim.settings.useProductProfiles === "boolean"
+                ? { crawlerUseProductProfiles: claim.settings.useProductProfiles } : {}),
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
-              ...((!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
+              ...(baseNormalizedProduct.productProfileResolution === "pending_ai"
+                ? {}
+                : (!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
                 ? {
                     crawlerConfiguredProductType:
                       String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_bedding_")
@@ -937,7 +944,7 @@ async function processClaim(
           ? await validateLiveProductClassification({ client: duplicateCheckClient, store: claimStoreConfig, candidate, catalog, taxonomyCategory })
           : validateProductClassification(candidate, catalog);
       } catch {
-        classification = { status: "needs_review", reason: "Không tải được danh mục store. Kiểm tra phân loại trước khi sync." };
+        classification = { status: "needs_review", reason: "KhÃ´ng táº£i Ä‘Æ°á»£c danh má»¥c store. Kiá»ƒm tra phÃ¢n loáº¡i trÆ°á»›c khi sync." };
       }
       // Shopify computes smart membership from the outgoing product fields.
       collectionIds = [...manualClassificationCollectionIds(classification)];
@@ -1023,12 +1030,52 @@ async function processClaim(
       const seoExecution = externalSeoExecution;
       let seoProduct: CrawlProduct;
       try {
-        const sizeNormalizedProduct = isEtsyClaim && baseNormalizedProduct.etsyCatalogOnly === true
+        const submissionRecord = galleryJob?.checkpoints.submission && typeof galleryJob.checkpoints.submission === "object"
+          ? galleryJob.checkpoints.submission as Record<string, unknown>
+          : undefined;
+        const resolvedProfile = submissionRecord?.productProfile && typeof submissionRecord.productProfile === "object"
+          ? submissionRecord.productProfile as {
+              readonly profileKey?: string;
+              readonly shopifyProductType?: string;
+              readonly optionOrder?: readonly string[];
+              readonly variants?: CrawlProduct["variants"];
+            }
+          : undefined;
+        // Gallery evidence selects the handbag table first. Only apply the price snapshot
+        // for that table, never an inferred wallet option from a different product.
+        const catalogProduct = isEtsyClaim && baseNormalizedProduct.etsyCatalogOnly === true
           ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
+          : baseNormalizedProduct;
+        if (catalogProduct.productProfileResolution === "pending_ai" && !resolvedProfile?.variants?.length) {
+          throw new Error("PRODUCT_PROFILE_VARIANTS_REQUIRED");
+        }
+        const source = isEtsyClaim ? "etsy" : "amazon";
+        const lockedPreset = productProfilePresetKey(source, catalogProduct);
+        const profilePreset = productProfilePresetKey(source, { preset: resolvedProfile?.profileKey });
+        if (resolvedProfile?.variants?.length && lockedPreset !== profilePreset) {
+          throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
+        }
+        const firstVariant = resolvedProfile?.variants?.[0];
+        const preset = isRecord(firstVariant) && isRecord(firstVariant.metadata)
+          ? firstVariant.metadata.preset : undefined;
+        const profileAppliedProduct: CrawlProduct = resolvedProfile?.variants?.length
+          ? {
+              ...catalogProduct,
+              variants: resolvedProfile.variants,
+              preset: lockedPreset ?? preset ?? catalogProduct.preset,
+              productType: resolvedProfile.shopifyProductType ?? catalogProduct.productType,
+              ...(resolvedProfile.optionOrder?.length ? { optionOrder: resolvedProfile.optionOrder } : {}),
+            }
+          : catalogProduct;
+        if (resolvedProfile?.shopifyProductType && !customProductType) {
+          customProductType = resolvedProfile.shopifyProductType;
+        }
+        const sizeNormalizedProduct = isEtsyClaim && profileAppliedProduct.etsyCatalogOnly === true
+          ? profileAppliedProduct
           : applySizeOptionNormalization(
-              baseNormalizedProduct,
-              (claim.settings.profileSlug ?? "default") === "default" ? externalSizeOptions : undefined,
+              profileAppliedProduct,
+              (claim.settings.profileSlug ?? "default") === "default" && !resolvedProfile?.variants?.length ? externalSizeOptions : undefined,
             );
         const auditedProduct = isEtsyClaim
           ? sizeNormalizedProduct
@@ -1135,7 +1182,7 @@ async function processClaim(
         const context = await categoryMetafields.load(claimStoreId, classification.taxonomyCategoryId ?? "", existingProductId);
         classification = { ...classification, categoryMetafields: revalidateCategoryMetafields(classification.categoryMetafields, context) };
       } catch {
-        await failClaim(claim, workerId, new Error("Category metafields đã thay đổi hoặc không thể xác minh. Kiểm tra lại bản Review trước khi sync."),
+        await failClaim(claim, workerId, new Error("Category metafields Ä‘Ã£ thay Ä‘á»•i hoáº·c khÃ´ng thá»ƒ xÃ¡c minh. Kiá»ƒm tra láº¡i báº£n Review trÆ°á»›c khi sync."),
           { retryable: false, phase: "classification", timings });
         return;
       }
@@ -1276,7 +1323,8 @@ async function processClaim(
         vendor: storeVendor,
         ...buildClassificationSyncFields({ classification, collectionIds, tags: baseInput.tags ?? [] }),
         ...(mergedProductMetafields.length > 0 ? { metafields: mergedProductMetafields } : {}),
-        ...(googleShoppingPlan.variantMetafields.length > 0 ? { variantMetafields: googleShoppingPlan.variantMetafields } : {}),
+        // With a live store the batched writer below owns all variant fields, including verified category values.
+        ...(!claimStoreConfig && googleShoppingPlan.variantMetafields.length > 0 ? { variantMetafields: googleShoppingPlan.variantMetafields } : {}),
         ...(customProductType ? { productType: customProductType } : {}),
       };
 
@@ -1314,6 +1362,35 @@ async function processClaim(
       });
       if (!syncResult.success && syncResult.productWriteNotStarted === true) {
         hasStartedShopifyWrite = false;
+      }
+    }
+
+    if (!isNoOp && syncResult.success && syncResult.productId && claimStoreConfig) {
+      try {
+        const gsResult = await syncGoogleShoppingVariantMetafields(
+          duplicateCheckClient,
+          claimStoreConfig,
+          syncResult.productId,
+          {
+            title: shopifyProduct.title,
+            preferredFields: googleShoppingPlan.variantMetafields,
+            inferAudience: googleShoppingPlan.variantMetafields.length > 0
+              || /\b(blankets?|bedding|duvet|quilts?|comforters?)\b/i.test(customProductType ?? (typeof shopifyProduct.productType === "string" ? shopifyProduct.productType : "")),
+            audience: classification?.seoTagProfile?.audience,
+            tags: classification?.derivedSeoTags ?? shopifyProduct.tags,
+          },
+        );
+        console.log(
+          `[Shopify pipeline] Set ${String(gsResult.metafieldsWritten)} Google Shopping variant metafields across ${String(gsResult.variantsCount)} variants for ${syncResult.productId}`,
+        );
+      } catch (gsError: unknown) {
+        const msg = gsError instanceof Error ? gsError.message : String(gsError);
+        if (googleShoppingPlan.variantMetafields.length > 0) {
+          // Keep the existing partial-write checkpoint path for required apparel fields.
+          syncResult = { ...syncResult, success: false, error: msg };
+        } else {
+          console.warn(`[Shopify pipeline] Optional Google Shopping fields failed for ${syncResult.productId}: ${msg}`);
+        }
       }
     }
 

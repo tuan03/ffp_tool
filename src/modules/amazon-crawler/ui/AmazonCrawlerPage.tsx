@@ -322,6 +322,11 @@ export function AmazonCrawlerPage({
   const [isClearingTemporaryData, setIsClearingTemporaryData] = useState(false);
   const [cacheAsin, setCacheAsin] = useState("");
   const [storeConfig, setStoreConfig] = useState<AmazonCrawlerStoreCrawlSettings | null>(null);
+  const [profilesStoreId, setProfilesStoreId] = useState("");
+  const [storeProductProfiles, setStoreProductProfiles] = useState<readonly { readonly profileKey: string; readonly displayName: string; readonly shopifyProductType: string; readonly isActive: boolean }[]>([]);
+  const [isLoadingProductProfiles, setIsLoadingProductProfiles] = useState(true);
+  const [productProfilesError, setProductProfilesError] = useState<string | null>(null);
+  const [productProfilesReloadTick, setProductProfilesReloadTick] = useState(0);
   const [cacheMessage, setCacheMessage] = useState<string | null>(null);
   const [isHandingOver, setIsHandingOver] = useState(false);
   const [handoverError, setHandoverError] = useState<string | null>(null);
@@ -1202,6 +1207,46 @@ export function AmazonCrawlerPage({
   const activeStoreId = selectedStoreProfile?.storeId || settings.storeId || "capozen";
   useEffect(() => { persistBrowserActiveStoreId(activeStoreId); }, [activeStoreId]);
   useEffect(() => {
+    let isCancelled = false;
+    setIsLoadingProductProfiles(true);
+    setProductProfilesError(null);
+    async function loadStoreProfiles(): Promise<void> {
+      try {
+        const response = await fetch(`/api/product-profiles?storeId=${encodeURIComponent(activeStoreId)}`, {
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${String(response.status)}`);
+        }
+        const payload = (await response.json()) as {
+          profiles?: readonly {
+            readonly profileKey: string;
+            readonly displayName: string;
+            readonly shopifyProductType: string;
+            readonly isActive: boolean;
+          }[];
+        };
+        if (isCancelled) return;
+        if (!Array.isArray(payload.profiles) || payload.profiles.some(profile =>
+          !profile || typeof profile.isActive !== "boolean" || typeof profile.shopifyProductType !== "string")) {
+          throw new Error("Dữ liệu hồ sơ loại sản phẩm không hợp lệ.");
+        }
+        setStoreProductProfiles(payload.profiles);
+      } catch (caught) {
+        if (isCancelled) return;
+        setStoreProductProfiles([]);
+        setProductProfilesError(caught instanceof Error ? caught.message : "Không tải được hồ sơ loại sản phẩm.");
+      } finally {
+        if (!isCancelled) {
+          setProfilesStoreId(activeStoreId);
+          setIsLoadingProductProfiles(false);
+        }
+      }
+    }
+    void loadStoreProfiles();
+    return () => { isCancelled = true; };
+  }, [activeStoreId, productProfilesReloadTick]);
+  useEffect(() => {
     setPendingFilterAsin(null);
     return () => {
       pendingAsinResolver.current?.(false);
@@ -1395,15 +1440,20 @@ export function AmazonCrawlerPage({
       setAsinPreflightError("Tải và lưu cấu hình Vendor, Profile cào và ảnh cho store trước khi cào.");
       return;
     }
+    if (productProfilesBlocker) {
+      setAsinPreflightError(productProfilesBlocker);
+      return;
+    }
     const sources = [...urls];
     const jobSettings = { ...settings, ...storeConfig.defaults, sequentialBatch: true, vendor: storeConfig.vendor ?? undefined,
       targetClientId: selectedTargetClientId || undefined,
       targetClientName: selectedTargetClient?.displayName || undefined,
       ...(isEtsy ? { sourcePlatform: "etsy" as const, profileSlug: "default" as const, applyJeminisePreset: false } : {}),
       storeCrawlSettingsUpdatedAt: storeConfig.updatedAt ?? undefined, autoSyncAfterSeo: settings.autoSyncAfterSeo ?? true,
-      ...(settings.classificationMode !== "manual" ? { classificationMode: "automatic" as const, collectionIds: [], collectionId: "", productType: "" } : {}),
-      ...(usesJeminisePreset ? { productType: jeminiseProductType } : {}),
-      ...(usesChillgenPreset ? { productType: chillgenProductType } : {}) };
+      ...(settings.classificationMode !== "manual" ? { classificationMode: "automatic" as const, collectionIds: [], collectionId: "" } : {}),
+      useProductProfiles: hasActiveProductProfiles,
+      productType: hasActiveProductProfiles ? "" : usesJeminisePreset ? jeminiseProductType
+        : usesChillgenPreset ? chillgenProductType : settings.classificationMode === "manual" ? settings.productType ?? "" : "" };
     await checkBeforeCrawl(sources, jobSettings.storeId || "capozen", async (
       allowedSources,
       existingShopifyAsins,
@@ -2527,7 +2577,16 @@ export function AmazonCrawlerPage({
       ? "Máy Windows Agent đã chọn chưa hỗ trợ cào Etsy. Chọn máy khác hoặc chuyển sang Tự động."
       : "Máy Windows Agent đã chọn hiện không trực tuyến. Chọn máy khác hoặc chuyển sang Tự động."
     : null;
-  const isStartDisabled = !hasSavedStoreConfig || urls.length === 0 || inputAnalysis.invalidEntries.length > 0 || isRunning || isCheckingAsins || isJobSnapshotStale
+  const activeStoreProductProfiles = storeProductProfiles.filter(profile => profile.isActive);
+  const isCheckingProfiles = isLoadingProductProfiles || profilesStoreId !== activeStoreId;
+  const hasActiveProductProfiles = !isCheckingProfiles && !productProfilesError && activeStoreProductProfiles.length > 0;
+  const productProfilesBlocker = isCheckingProfiles
+    ? "Đang kiểm tra hồ sơ loại sản phẩm."
+    : productProfilesError
+      ? "Chưa kiểm tra được hồ sơ loại sản phẩm. Kiểm tra kết nối rồi bấm Kiểm tra lại."
+      : null;
+  const useStorePresets = !productProfilesBlocker && !hasActiveProductProfiles;
+  const isStartDisabled = !hasSavedStoreConfig || Boolean(productProfilesBlocker) || urls.length === 0 || inputAnalysis.invalidEntries.length > 0 || isRunning || isCheckingAsins || isJobSnapshotStale
     || inputAnalysis.validCount > 200 || (isEtsy && !connectedClients.some(client => client.capabilities?.etsy))
     || Boolean(targetClientBlocker)
     || coordinatorActiveJob !== undefined || (amazonCrawlerJobs !== undefined && lastMonitorAt === null) || admissionGate?.state === "STOPPED"
@@ -2549,6 +2608,7 @@ export function AmazonCrawlerPage({
     isEtsy && !connectedClients.some(client => client.capabilities?.etsy) ? "Cần Agent đã cập nhật hỗ trợ Etsy và đang kết nối." : null,
     targetClientBlocker,
     !hasSavedStoreConfig ? "Tải và lưu cấu hình cào cho store này." : null,
+    productProfilesBlocker,
     urls.length === 0 ? `Nhập ít nhất một URL ${isEtsy ? "Etsy hoặc listing ID" : "Amazon hoặc ASIN"}.` : null,
     inputAnalysis.invalidEntries.length > 0 ? `Sửa ${inputAnalysis.invalidEntries.length} dòng chưa hợp lệ.` : null,
     isCheckingAsins ? `Đang kiểm tra ${sourceIdLabel} trước khi tạo phiên.` : null,
@@ -2865,7 +2925,58 @@ export function AmazonCrawlerPage({
                   );
                 })()}
 
-                <div className={`grid min-w-0 items-end gap-3 ${usesJeminisePreset || usesChillgenPreset ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
+                <div
+                  className={
+                    isCheckingProfiles
+                      ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300"
+                      : !productProfilesError
+                        ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                        : "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200"
+                  }
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    {isCheckingProfiles ? (
+                      <p>Đang kiểm tra bộ Hồ sơ loại sản phẩm của store <strong>{activeStoreId}</strong>…</p>
+                    ) : productProfilesError ? (
+                      <p><strong>Không kiểm tra được Hồ sơ loại sản phẩm:</strong> {productProfilesError}</p>
+                    ) : hasActiveProductProfiles ? (
+                      <>
+                        <p>
+                          <strong>{activeStoreProductProfiles.length} hồ sơ loại sản phẩm · {activeStoreId}</strong> · Giữ loại đã xác định khi cào, AI phân loại các mẫu còn lại.
+                        </p>
+                        <p className="truncate text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                          {activeStoreProductProfiles.map(profile => profile.shopifyProductType).filter((value, index, list) => list.indexOf(value) === index).join(" · ")}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p><strong>Đang dùng cấu hình cào và giá hiện có của store.</strong></p>
+                        <p>Chưa có hồ sơ loại sản phẩm đang bật. Bạn vẫn có thể bắt đầu cào.</p>
+                      </>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/gpt-seo?storeId=${encodeURIComponent(activeStoreId)}&tab=profiles`)}
+                      className={hasActiveProductProfiles ? CRAWLER_BTN_SECONDARY : CRAWLER_BTN_PRIMARY}
+                    >
+                      {hasActiveProductProfiles ? "Quản lý hồ sơ →" : `Nhập hồ sơ cho ${activeStoreId} →`}
+                    </button>
+                    {!hasActiveProductProfiles && (
+                      <button
+                        type="button"
+                        disabled={isCheckingProfiles}
+                        onClick={() => setProductProfilesReloadTick(value => value + 1)}
+                        className={CRAWLER_BTN_SECONDARY}
+                      >
+                        Kiểm tra lại
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className={`grid min-w-0 items-end gap-3 ${useStorePresets && (usesJeminisePreset || usesChillgenPreset) ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
                   <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                     <span>Collection</span>
                     <select aria-label="Chế độ phân loại" value={settings.classificationMode ?? "automatic"}
@@ -2876,7 +2987,7 @@ export function AmazonCrawlerPage({
                     </select>
                   </label>
 
-                  {usesJeminisePreset && (
+                  {useStorePresets && usesJeminisePreset && (
                     <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                       <span>Loại sản phẩm cho lô</span>
                       <select aria-label="Loại sản phẩm cho lô" value={jeminiseProductType} disabled={isRunning || isCheckingAsins}
@@ -2892,7 +3003,7 @@ export function AmazonCrawlerPage({
                     </label>
                   )}
 
-                  {usesChillgenPreset && (
+                  {useStorePresets && usesChillgenPreset && (
                     <label className="grid min-w-0 gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
                       <span>Loại thảm cho lô (Chillgen)</span>
                       <select aria-label="Loại thảm cho lô (Chillgen)" value={chillgenProductType} disabled={isRunning || isCheckingAsins}
@@ -3016,95 +3127,12 @@ export function AmazonCrawlerPage({
                   </div>
                 </div>
 
-                <div className={settings.classificationMode === "manual" ? "grid min-w-0 items-start gap-3 border-t border-slate-100 pt-3 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] dark:border-slate-800" : "hidden"}>
+                <div className={settings.classificationMode === "manual" ? "min-w-0 border-t border-slate-100 pt-3 dark:border-slate-800" : "hidden"}>
                   <div className="min-w-0">
                     <CrawlerCollectionPicker key={activeStoreId} collections={availableCollections} selectedIds={activeCollectionIds}
                       isLoading={isLoadingCollections} onToggle={toggleCollection} onSelectAll={handleSelectAllCollections} onClear={handleClearCollections} />
                   </div>
-
-                  {!usesJeminisePreset && !usesChillgenPreset && <div className="min-w-0 space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-800">
-                    <div className="flex items-center justify-between">
-                      <label className="text-xs font-semibold text-slate-900 dark:text-slate-100">Loại sản phẩm</label>
-                      {settings.productType ? (
-                        <button
-                          type="button"
-                          onClick={() => updateSetting("productType", "")}
-                          className="text-xs text-slate-600 transition-colors hover:text-rose-700 dark:text-slate-400 dark:hover:text-rose-300"
-                        >
-                          Theo gốc Amazon
-                        </button>
-                      ) : (
-                        <span className="text-xs text-slate-500 dark:text-slate-400">Mặc định Amazon</span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {currentStoreProductTypes.map((pill) => {
-                        const isActive = settings.productType?.toLowerCase() === pill.toLowerCase();
-                        return (
-                          <div key={pill} className="group relative inline-flex items-center">
-                            <button
-                              type="button"
-                              className={`rounded px-2 py-0.5 text-xs font-medium transition-colors ${
-                                isActive
-                                  ? "bg-slate-200 font-semibold text-slate-950 dark:bg-slate-700 dark:text-slate-100"
-                                  : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-700"
-                              }`}
-                              onClick={() => updateSetting("productType", isActive ? "" : pill)}
-                            >
-                              {pill}
-                            </button>
-                            {currentStoreProductTypes.length > 1 && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemoveProductType(pill);
-                                }}
-                                className="ml-0.5 hidden px-0.5 text-xs text-slate-500 hover:text-rose-700 group-hover:inline-flex dark:text-slate-400 dark:hover:text-rose-300"
-                                title={`Bỏ loại '${pill}' khỏi store ${currentStoreId}`}
-                              >
-                                ×
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-
-                      {isAddingNewType ? (
-                        <div className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs dark:border-slate-700 dark:bg-slate-900">
-                          <input
-                            type="text"
-                            autoFocus
-                            placeholder="Loại mới..."
-                            value={newProductTypeInput}
-                            onChange={(e) => setNewProductTypeInput(e.target.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleAddProductType(newProductTypeInput);
-                              } else if (e.key === "Escape") {
-                                setIsAddingNewType(false);
-                                setNewProductTypeInput("");
-                              }
-                            }}
-                            className="w-20 bg-transparent text-xs text-slate-900 placeholder:text-slate-500 focus-visible:ring-2 focus-visible:ring-blue-600/30 dark:text-slate-100"
-                          />
-                          <button type="button" onClick={() => handleAddProductType(newProductTypeInput)} className="text-xs font-bold text-slate-700 hover:text-slate-900 dark:text-slate-300">✓</button>
-                          <button type="button" onClick={() => { setIsAddingNewType(false); setNewProductTypeInput(""); }} className="text-xs text-slate-600 hover:text-slate-900 dark:text-slate-400">✕</button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setIsAddingNewType(true)}
-                          className="rounded border border-dashed border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
-                          title={`Thêm loại sản phẩm mới cho store ${currentStoreId}`}
-                        >
-                          + Thêm
-                        </button>
-                      )}
-                    </div>
-
+                  {useStorePresets && !usesJeminisePreset && !usesChillgenPreset && (
                     <div className="grid min-w-0 gap-1.5 sm:grid-cols-2">
                       <input
                         type="text"
@@ -3132,7 +3160,7 @@ export function AmazonCrawlerPage({
                         ))}
                       </select>
                     </div>
-                  </div>}
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
