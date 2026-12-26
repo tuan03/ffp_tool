@@ -1,0 +1,63 @@
+import unittest
+
+from engine.etsy_presets import apply_etsy_profile, can_use_etsy_listing_evidence
+from engine.customization_converter import prepare_cover_form
+
+
+class CoverProfileTests(unittest.TestCase):
+    def test_etsy_cover_preserves_custom_inputs_without_a_handbag_matrix(self):
+        raw = {"listingId": "123456789", "title": "Personalized Bible Cover", "images": ["main"],
+               "variants": [{"id": "one"}], "sourceVariants": [{"id": "one"}],
+               "variantMatrix": {"catalogListingVerified": True}, "personalization": {"label": "Name"},
+               "sourceMeta": {"state": "active", "listingType": "physical", "availableUnits": 1}}
+        self.assertTrue(can_use_etsy_listing_evidence(raw, "preaurem", use_profiles=True))
+        result = apply_etsy_profile(raw, "preaurem", use_profiles=True)
+        self.assertEqual(result["productProfileResolution"], "pending_ai")
+        self.assertFalse(result.get("preset"))
+        self.assertEqual(result["variants"], [])
+        self.assertTrue(result["sourceVariants"])
+        self.assertEqual(result["personalization"], raw["personalization"])
+        self.assertFalse(can_use_etsy_listing_evidence({**raw, "title": "Wallet only"}, "preaurem", use_profiles=True))
+
+    def test_only_store_choices_are_removed_from_cover_form(self):
+        form = {"optionGroups": [{"id": "s", "label": "Size"}, {"id": "c", "label": "Font Size"},
+                                {"id": "strap", "label": "Add Leather Strap?"}],
+                "pricing": {"paidOptionGroups": [{"id": "n", "label": "Add a matching Leather Notebook?"}]},
+                "textInputs": [{"id": "name", "label": "Your name"}]}
+        clean, blocker = prepare_cover_form(form)
+        self.assertFalse(blocker)
+        self.assertEqual([g["id"] for g in clean["optionGroups"]], ["c"])
+        self.assertEqual(clean["textInputs"], form["textInputs"])
+        self.assertNotIn("paidOptionGroups", clean.get("pricing", {}))
+        self.assertEqual(len(form["optionGroups"]), 3)
+        _, blocker = prepare_cover_form({**form, "componentParent": {"name": "n"}})
+        self.assertTrue(blocker)
+
+    def test_review_uses_only_the_approved_profile_matrix_for_cover(self):
+        from engine.distributed.draft_audit import store_variant_presets, find_store_variant_preset
+        key = "preaureum_bible_cover_v1"
+        rows = [{"options": {"Size": size, "Strap": strap, "Notebook": notebook},
+                 "metadata": {"profileKey": key}, "price": {"amount": 38.94 + index, "currency": "USD"}}
+                for index, size in enumerate(("M", "L", "XL", "2XL"))
+                for strap in ("No", "Yes") for notebook in ("NO", "YES")]
+        product = {"profileKey": key, "optionOrder": ["Strap", "Size", "Notebook"], "variants": rows}
+        presets = store_variant_presets("preaureum_real", product)
+        self.assertEqual([p["id"] for p in presets["presets"]], [key])
+        approved = find_store_variant_preset("preaureum_real", key, presets)
+        self.assertEqual(approved["variantCount"], 16)
+        self.assertEqual(approved["productOptions"][0]["name"], "Strap")
+        self.assertIsNone(find_store_variant_preset("preaureum_real", "preaureum_handbag_v1", presets))
+        self.assertIsNone(find_store_variant_preset("preaureum", key))
+        self.assertEqual(store_variant_presets("preaureum", {"productType": "Bible Cover"})["presets"], [])
+        self.assertEqual(store_variant_presets("preaureum", {**product, "variants": rows[:-1]})["presets"], [])
+
+    def test_legacy_gallery_never_submits_untested_prices_or_rebuilds_a_missing_source(self):
+        from engine.distributed.coordinator_store import _prepare_preaureum_gallery
+        raw = {"media": [{"url": "https://example.test/image.jpg"}], "variants": [{"price": 68.90}],
+               "preset": "preaureum_handbag_wallet_v1", "customization": {"textInputs": [{"id": "name"}]}}
+        self.assertTrue(_prepare_preaureum_gallery(raw)["syncBlockers"])
+        verified = _prepare_preaureum_gallery({**raw, "customizationAuditSource": raw["customization"]})
+        self.assertTrue(verified["handbagWalletOption"])
+        self.assertEqual(verified["variants"], [])
+        self.assertEqual(_prepare_preaureum_gallery(verified), verified)
+        self.assertIsNotNone(raw["preset"])

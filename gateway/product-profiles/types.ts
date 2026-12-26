@@ -22,6 +22,15 @@ export const productProfileDescriptionTemplateSchema = z.object({
   aiCopyRules: z.array(z.string().trim().min(1).max(500)).max(20).default([]),
 }).strict();
 
+export const salesPolicySchema = z.object({
+  fixedPrices: z.boolean(),
+  requiredCollectionHandle: z.string().trim().regex(/^[a-z0-9-]+$/).max(120),
+  categoryId: z.string().regex(/^gid:\/\/shopify\/TaxonomyCategory\/[a-z0-9-]+$/),
+  categorySearch: z.string().trim().min(1).max(100),
+}).strict();
+
+export type SalesPolicy = z.infer<typeof salesPolicySchema>;
+
 export const storeProductProfileInputSchema = z.object({
   profileKey: productProfileKeySchema,
   displayName: z.string().trim().min(1).max(120),
@@ -30,6 +39,7 @@ export const storeProductProfileInputSchema = z.object({
   breadcrumbHints: z.array(z.string().trim().min(1).max(120)).max(30).default([]),
   optionOrder: z.array(z.string().trim().min(1).max(80)).max(3).default([]),
   variants: z.array(productProfileVariantSchema).max(100).default([]),
+  salesPolicy: salesPolicySchema.optional(),
   descriptionTemplate: productProfileDescriptionTemplateSchema.default({
     prefixHtml: "",
     suffixHtml: "",
@@ -122,6 +132,7 @@ export interface ResolvedProductProfileSnapshot {
   readonly usedBreadcrumbFallback: boolean;
   readonly optionOrder: readonly string[];
   readonly variants: readonly CompiledProfileVariant[];
+  readonly salesPolicy?: SalesPolicy;
   readonly descriptionTemplate: ProductProfileDescriptionTemplate;
 }
 

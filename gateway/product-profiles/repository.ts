@@ -1,7 +1,8 @@
 import type { WorkerDatabase } from "../seo-worker/database";
 
 import { buildDefaultProfilesForStore } from "./seed";
-import { storeProductProfileInputSchema } from "./types";
+import { COVER_KEY } from "./store-presets";
+import { salesPolicySchema, storeProductProfileInputSchema } from "./types";
 import type {
   AiProductProfileCatalogEntry,
   CompiledProfileVariant,
@@ -44,6 +45,7 @@ function rowToProfile(row: Record<string, unknown>): StoreProductProfile {
       suffixHtml: "",
       aiCopyRules: [],
     }),
+    ...(row.sales_policy ? { salesPolicy: salesPolicySchema.parse(parseJsonField(row.sales_policy, null)) } : {}),
     isActive: Boolean(row.is_active),
     version: Number(row.version ?? 1),
     createdAt: Number(row.created_at ?? 0),
@@ -147,8 +149,8 @@ export class ProductProfileRepository {
       const { rows } = await sql.query(
         `INSERT INTO store_product_profiles (
            store_id, profile_key, display_name, shopify_product_type, visual_recognition_guide,
-           breadcrumb_hints, option_order, variants, description_template, is_active, version, created_at, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,1,$11,$11)
+           breadcrumb_hints, option_order, variants, description_template, is_active, version, created_at, updated_at, sales_policy
+         ) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,1,$11,$11,$12::jsonb)
          ON CONFLICT (store_id, profile_key) DO UPDATE SET
            display_name = EXCLUDED.display_name,
            shopify_product_type = EXCLUDED.shopify_product_type,
@@ -157,6 +159,7 @@ export class ProductProfileRepository {
            option_order = EXCLUDED.option_order,
            variants = EXCLUDED.variants,
            description_template = EXCLUDED.description_template,
+           sales_policy = COALESCE(EXCLUDED.sales_policy, store_product_profiles.sales_policy),
            is_active = EXCLUDED.is_active,
            version = store_product_profiles.version + 1,
            updated_at = EXCLUDED.updated_at
@@ -173,6 +176,7 @@ export class ProductProfileRepository {
           JSON.stringify(input.descriptionTemplate),
           input.isActive,
           ts,
+          input.salesPolicy ? JSON.stringify(input.salesPolicy) : null,
         ],
       );
       const saved = rows[0];
@@ -206,13 +210,32 @@ export class ProductProfileRepository {
     return saved;
   }
 
-  /** Idempotently seeds known starter profiles only when the store has zero profiles configured. */
+  /** Add new built-ins once per store. An operator can disable, edit, or remove them later. */
   async ensureStoreDefaultsSeeded(storeId: string): Promise<StoreProductProfile[]> {
     const normalized = normalizeStoreId(storeId);
     const existing = await this.listProfiles(normalized);
-    if (existing.length > 0) return existing;
     const defaults = buildDefaultProfilesForStore(normalized);
-    if (defaults.length === 0) return [];
-    return this.importProfiles(normalized, defaults);
+    if (!defaults.length) return existing;
+    const cover = defaults.find(p => p.profileKey === COVER_KEY);
+    if (!cover) return existing.length ? existing : this.importProfiles(normalized, defaults);
+    if (existing.some(p => p.profileKey === COVER_KEY)) return existing;
+    await this.database.transaction(async sql => {
+      const marker = await sql.query(
+        "INSERT INTO store_product_profile_rollouts(store_id, profile_key) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING store_id",
+        [normalized, cover.profileKey],
+      );
+      if (!marker.rows.length) return;
+      for (const profile of existing.length ? [cover] : defaults) {
+        await sql.query(
+          "INSERT INTO store_product_profiles (store_id, profile_key, display_name, shopify_product_type, visual_recognition_guide, "
+          + "breadcrumb_hints, option_order, variants, description_template, is_active, version, created_at, updated_at, sales_policy) "
+          + "VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8::jsonb,$9::jsonb,$10,1,$11,$11,$12::jsonb) ON CONFLICT DO NOTHING",
+          [normalized, profile.profileKey, profile.displayName, profile.shopifyProductType, profile.visualRecognitionGuide,
+            JSON.stringify(profile.breadcrumbHints), JSON.stringify(profile.optionOrder), JSON.stringify(profile.variants),
+            JSON.stringify(profile.descriptionTemplate), profile.isActive, this.now(), profile.salesPolicy ? JSON.stringify(profile.salesPolicy) : null],
+        );
+      }
+    });
+    return this.listProfiles(normalized);
   }
 }

@@ -1979,6 +1979,20 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(len(variants), 8)
         self.assertEqual(build_jeminise_preset_variants("generic", title="Personalized Holiday Gift Blanket"), ([], None))
 
+    def test_preaureum_waits_for_gallery_before_applying_a_handbag_table(self) -> None:
+        family = cache_family()
+        settings = CrawlSettings.from_api({"profileSlug": "preaurem", "useProductProfiles": True})
+        with tempfile.TemporaryDirectory() as directory:
+            crawler = AmazonCrawler(root=Path(directory), settings=settings, browser_pool=FakeBrowser(PRODUCT_HTML))
+            for title in ("Bible Cover Case with Strap", "Bible Bag Christian Cross Handbag"):
+                family["sourceTitle"] = title
+                product, = crawler._products_from_family(family)
+                self.assertEqual(product.get("productProfileResolution"), "pending_ai")
+                self.assertEqual(product["variants"], [])
+                self.assertIsNone(product["preset"])
+                self.assertTrue(product.get("sourceVariants"))
+                self.assertFalse(product.get("syncBlockers"))
+
     def test_jeminise_ai_profiles_ignore_legacy_product_type_and_blanket_rules(self) -> None:
         family = cache_family()
         family["sourceTitle"] = "Vintage Quilt Bedding"

@@ -266,8 +266,48 @@ def _summarize_preset(preset_id, label, raw_variants):
     }
 
 
-def store_variant_presets(store):
+COVER_PROFILE = "preaureum_bible_cover_v1"
+
+
+def _cover_presets(product):
+    # Only the server-compiled table used for this sync may be proposed for repair.
+    context = {"family": "bible_cover", "presets": [], "normalizationRules": [
+        "Bible Cover dùng đúng bảng biến thể đã đồng bộ từ hồ sơ. Dây da và sổ là tùy chọn trả phí, kể cả khi ảnh không có phụ kiện. Không áp dụng bảng túi hoặc ví.",
+    ]}
+    order, variants = product.get("optionOrder"), product.get("variants")
+    if (product.get("profileKey") != COVER_PROFILE or not isinstance(order, list) or len(order) != 3
+            or not all(isinstance(name, str) and name for name in order)
+            or not isinstance(variants, list) or len(variants) != 16):
+        return context
+    ordered = []
+    for row in variants:
+        if not isinstance(row, dict) or (row.get("metadata") or {}).get("profileKey") != COVER_PROFILE:
+            return context
+        opts, price = row.get("options"), row.get("price")
+        if (not isinstance(opts, dict) or set(opts) != set(order)
+                or not all(isinstance(value, str) and value for value in opts.values())
+                or not isinstance(price, dict) or price.get("currency") != "USD"
+                or not isinstance(price.get("amount"), (int, float)) or not 0 < price["amount"] < 1_000_000):
+            return context
+        ordered.append({"options": {name: opts[name] for name in order}, "price": price})
+    if len({tuple(row["options"].values()) for row in ordered}) == 16:
+        context["presets"] = [_summarize_preset(COVER_PROFILE, "Bible Cover", ordered)]
+    return context
+
+
+def review_presets(db, row):
+    item = db.get(CrawlProductItem, row.item) if db is not None and getattr(row, "item", None) else None
+    payload = (item.normalized_payload or {}) if item else {}
+    return store_variant_presets(row.store, payload.get("product") or payload, getattr(row, "snapshot", None))
+
+
+def store_variant_presets(store, product=None, snapshot=None):
     family = _store_preset_family(store)
+    product = product or {}
+    if family == "preaureum" and (product.get("profileKey") == COVER_PROFILE
+                                   or product.get("productType") == "Bible Cover"
+                                   or (snapshot or {}).get("type") == "Bible Cover"):
+        return _cover_presets(product)
     if family == "preaureum":
         bag_only, _ = build_preaureum_handbag_variants("SAMPLE", include_wallet=False)
         bag_wallet, _ = build_preaureum_handbag_variants("SAMPLE", include_wallet=True)
@@ -318,11 +358,11 @@ def store_variant_presets(store):
     return {"family": None, "normalizationRules": [], "presets": []}
 
 
-def find_store_variant_preset(store, preset_id):
+def find_store_variant_preset(store, preset_id, context=None):
     if not isinstance(preset_id, str) or not preset_id.strip():
         return None
     clean = preset_id.strip()
-    for preset in store_variant_presets(store)["presets"]:
+    for preset in (context or store_variant_presets(store))["presets"]:
         if preset["id"] == clean:
             return preset
     return None
@@ -373,8 +413,8 @@ def _extract_source_identity(row):
     return "amazon", token or row.gid.split("/")[-1]
 
 
-def build_variant_set_payload(row, preset_id):
-    preset = find_store_variant_preset(row.store, preset_id)
+def build_variant_set_payload(row, preset_id, db=None):
+    preset = find_store_variant_preset(row.store, preset_id, review_presets(db, row))
     if not preset:
         raise HTTPException(422, "Bộ preset biến thể không hợp lệ cho store này.")
     source_platform, source_id = _extract_source_identity(row)
@@ -423,7 +463,7 @@ def validate_aeo(value):
             raise ValueError("Include Product and FAQPage nodes")
 
 
-def validate_report(report, fields, *, store=None, current_variants=None):
+def validate_report(report, fields, *, store=None, current_variants=None, presets=None):
     if not isinstance(report.get("summary"), str) or not report["summary"].strip():
         raise ValueError("Provide summary")
     findings = report.get("findings")
@@ -447,7 +487,7 @@ def validate_report(report, fields, *, store=None, current_variants=None):
         if after is None:
             raise ValueError("Every finding must include a valid after replacement; omit manual advisory findings")
         if field == "variants":
-            preset = find_store_variant_preset(store, after) if isinstance(after, str) else None
+            preset = find_store_variant_preset(store, after, presets) if isinstance(after, str) else None
             if not preset:
                 raise ValueError("Invalid or protected replacement")
             if current_variants is not None and _variant_signature(current_variants) == _variant_signature(preset["variants"]):
@@ -666,7 +706,7 @@ def settle_write(db, row, live, *, write_confirmed=False):
     default_title_ids = set()
     for item in items:
         if item["field"] == "variants":
-            preset = find_store_variant_preset(row.store, item["after"])
+            preset = find_store_variant_preset(row.store, item["after"], review_presets(db, row))
             if not preset or _variant_signature(live.get("variants") or []) != _variant_signature(preset["variants"]):
                 row.status = "uncertain"
                 return
@@ -1014,7 +1054,7 @@ def decide(service, store, body, actor):
             if raw_variant_preset:
                 if any(item["field"] == "variants" for item in apply_findings):
                     raise HTTPException(409, "Không thể chọn đồng thời 2 bộ biến thể khác nhau.")
-                preset = find_store_variant_preset(row.store, raw_variant_preset)
+                preset = find_store_variant_preset(row.store, raw_variant_preset, review_presets(db, row))
                 if not preset:
                     raise HTTPException(422, "Bộ preset biến thể không hợp lệ cho store này.")
                 apply_findings.append({
@@ -1070,7 +1110,7 @@ def decide(service, store, body, actor):
             changes_to_write = {item["field"]: item["after"] for item in apply_findings if item["field"] != "variants"}
             variant_item = next((item for item in apply_findings if item["field"] == "variants"), None)
             if variant_item:
-                variant_set_to_write = build_variant_set_payload(row, variant_item["after"])
+                variant_set_to_write = build_variant_set_payload(row, variant_item["after"], db)
         else:
             finding = next((x for x in findings if x["id"] == body.get("finding")), None)
             if not finding:
@@ -1100,7 +1140,7 @@ def decide(service, store, body, actor):
             event(db, row, "approved", **row.intent)
             if key == "variants":
                 changes_to_write = {}
-                variant_set_to_write = build_variant_set_payload(row, finding["after"])
+                variant_set_to_write = build_variant_set_payload(row, finding["after"], db)
             else:
                 changes_to_write = {key: finding["after"]}
     # Commit the intent before doing I/O. A timeout must not trigger another write.

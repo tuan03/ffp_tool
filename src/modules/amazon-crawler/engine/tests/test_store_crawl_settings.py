@@ -137,3 +137,47 @@ class StoreCrawlSettingsTests(unittest.TestCase):
             self.assertEqual(len(second_claimed), 1)
             self.assertEqual(second_claimed[0]['jobId'], pinned['id'])
             self.assertNotEqual(second_claimed[0]['taskId'], first_claimed[0]['taskId'])
+
+    def test_preaureum_accepts_gallery_agents_and_converts_legacy_handbag_tables_before_seo(self):
+        from engine.distributed.coordinator_store import CoordinatorStore
+        from engine.distributed.coordinator_models import Base, create_session_factory
+        from engine.distributed.global_admission_gate import GLOBAL_ADMISSION_GATE_ID, GlobalAdmissionGate
+        from sqlalchemy import create_engine
+        engine = create_engine("sqlite://")
+        self.addCleanup(engine.dispose)
+        Base.metadata.create_all(engine)
+        sessions = create_session_factory(engine)
+        with sessions.begin() as session:
+            session.add(GlobalAdmissionGate(id=GLOBAL_ADMISSION_GATE_ID, state='OPEN', revision=0))
+        store = CoordinatorStore(sessions)
+        for key, supported in (("old", False), ("new", True)):
+            store.register_client({"clientId": key, "displayName": key, "agentVersion": "5.3.38",
+                                   "maxConcurrentInputs": 3, "capabilities": {"amazon": True, "preaureumProfilesV1": supported}})
+        job = {"urls": ["B0FXGTZHC7"], "storeId": "preaureum", "profileSlug": "preaurem", "useProductProfiles": True}
+        with self.assertRaisesRegex(ValueError, "Windows Agent"):
+            store.create_job({**job, "targetClientId": "old"})
+        created = store.create_job({**job, "urls": ["B0FXGTZHC7", "B0FXGTZHC8"]})
+        self.assertTrue(created["settings"]["requiresPreaureumGallery"])
+        self.assertFalse(store.lease_tasks("old", available_slots=1))
+        self.assertEqual(store.lease_tasks("new", available_slots=1)[0]["jobId"], created["id"])
+
+        store.register_client({"clientId": "gallery", "displayName": "Gallery", "agentVersion": "5.3.38",
+                               "maxConcurrentInputs": 3, "capabilities": {"amazon": True, "mediaGalleryV2": True}})
+        task = store.lease_tasks("gallery", available_slots=1)[0]
+        raw = {"asin": "B0FXGTZHC8", "parentAsin": "B0FXGTZHC8", "sourceKey": "amazon:B0FXGTZHC8:color:blue",
+               "id": "blue", "media": [{"url": "https://example.test/image.jpg"}],
+               "sourceVariants": [{"asin": "B0FXGTZHC8", "price": {"amount": 2}}],
+               "customization": {"textInputs": [{"id": "name"}]},
+               "customizationAuditSource": {"textInputs": [{"id": "name"}], "optionGroups": [{"id": "a", "label": "Strap"}]},
+               "variantMatrix": {"complete": True}, "preset": "preaureum_handbag_v1",
+               "variants": [{"options": {"Size": "Bag size"}}]}
+        store.accept_product(task["taskId"], "gallery", task["leaseId"], raw["id"], "checksum",
+                             {"jobId": created["id"], "product": raw})
+        converted = store.claim_product_items(worker_id="pipeline", store_id="preaureum", limit=1)[0]["product"]
+        self.assertEqual(converted["productProfileResolution"], "pending_ai")
+        self.assertIsNone(converted["preset"])
+        self.assertEqual(converted["variants"], [])
+        self.assertEqual(converted["sourceVariants"], raw["sourceVariants"])
+        self.assertEqual(converted["customizationAuditSource"], raw["customizationAuditSource"])
+        self.assertEqual(converted["coverCustomization"]["textInputs"], [{"id": "name"}])
+        self.assertFalse(converted["coverCustomization"].get("optionGroups"))

@@ -22,9 +22,12 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import selectinload
 
 from ..crawler_core import CrawlSettings, normalize_amazon_input
-from ..customization_converter import remove_chillgen_variant_option_choosers
+from ..customization_converter import cover_form_evidence, remove_chillgen_variant_option_choosers
 from ..etsy_presets import apply_etsy_profile
-from ..variant_presets import CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, build_chillgen_preset_variants, build_chillgen_variants, chillgen_operator_preset
+from ..variant_presets import (
+    CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, PREAUREUM_HANDBAG_PRESET_ID, PREAUREUM_HANDBAG_WALLET_PRESET_ID,
+    build_chillgen_preset_variants, build_chillgen_variants, chillgen_operator_preset,
+)
 from ..customizer_repair import CUSTOMIZER_REPAIR_BLOCKERS, has_handbag_selector_mismatch, repair_handbag_customizer
 from ..etsy_sources import normalize_etsy_input
 from ..review_engine import normalize_review_source
@@ -200,6 +203,29 @@ class ProductPipelineActiveError(RuntimeError):
 
 
 _LEGACY_SIZE_FORM_BLOCKER = "Đã cào form Customize riêng theo size. Cần ánh xạ các form theo biến thể trước khi đồng bộ Shopify."
+
+
+def _supports_preaureum_gallery(capabilities: dict[str, Any]) -> bool:
+    return capabilities.get("preaureumProfilesV1") is True or capabilities.get("mediaGalleryV2") is True
+
+
+def _prepare_preaureum_gallery(product: dict[str, Any]) -> dict[str, Any]:
+    # Earlier gallery agents also sent the original input form, but chose a handbag table before SEO.
+    if product.get("productProfileResolution") == "pending_ai":
+        return product
+    preset = product.get("preset")
+    original = product.get("customizationAuditSource")
+    if (preset not in (PREAUREUM_HANDBAG_PRESET_ID, PREAUREUM_HANDBAG_WALLET_PRESET_ID)
+            or "customizationAuditSource" not in product or not product.get("media")
+            or (original is not None and not isinstance(original, dict))
+            or (product.get("customization") and not original)):
+        blockers = product.get("syncBlockers") or ["Thiếu ảnh hoặc dữ liệu form gốc của Preaureum. Cập nhật Windows Agent rồi cào lại."]
+        return {**product, "variants": [], "preset": None, "syncBlockers": blockers}
+    return {
+        **product, "variants": [], "preset": None, "productProfileResolution": "pending_ai",
+        "handbagWalletOption": preset == PREAUREUM_HANDBAG_WALLET_PRESET_ID,
+        **cover_form_evidence(original, product.get("customization")),
+    }
 
 
 def _use_reviewed_product_form(product: dict, blockers: list[str]) -> tuple[dict, list[str]]:
@@ -1880,6 +1906,19 @@ class CoordinatorStore(CoordinatorObservability):
                 settings["vendor"] = saved_config["vendor"]
                 settings["vendorPolicyVersion"] = 1
 
+            profile_slug = settings.get("etsyPriceProfile" if is_etsy_job else "profileSlug")
+            if settings.get("useProductProfiles") and profile_slug in {"preaurem", "preaureum"}:
+                settings["requiresPreaureumGallery"] = True
+                if not target_client_id:
+                    clients = session.scalars(select(ClientRecord).where(
+                        ClientRecord.status.in_(("online", "busy", "waiting_captcha")),
+                        ClientRecord.desired_execution_state == "RUNNING",
+                    )).all()
+                    if clients and not any(_supports_preaureum_gallery(client.capabilities or {}) and
+                                           (client.capabilities or {}).get("etsy" if is_etsy_job else "amazon", not is_etsy_job)
+                                           for client in clients):
+                        raise ValueError("Cập nhật Windows Agent để cào theo hồ sơ sản phẩm Preaureum.")
+
             if target_client_id:
                 now_utc = utc_now()
                 target_client = session.get(ClientRecord, target_client_id)
@@ -1894,6 +1933,8 @@ class CoordinatorStore(CoordinatorObservability):
                 if not is_target_fresh:
                     raise ValueError(f"Máy '{target_client.display_name or target_client.id}' hiện đang ngoại tuyến hoặc tạm dừng. Chọn máy khác hoặc chuyển sang Tự động.")
                 target_caps = target_client.capabilities if isinstance(target_client.capabilities, dict) else {}
+                if settings.get("requiresPreaureumGallery") and not _supports_preaureum_gallery(target_caps):
+                    raise ValueError("Cập nhật Windows Agent trên máy đã chọn để hỗ trợ hồ sơ sản phẩm Preaureum.")
                 if is_etsy_job and not bool(target_caps.get("etsy", False)):
                     raise ValueError(f"Máy '{target_client.display_name or target_client.id}' chưa hỗ trợ cào Etsy.")
                 if not is_etsy_job and not bool(target_caps.get("amazon", True)):
@@ -2747,6 +2788,8 @@ class CoordinatorStore(CoordinatorObservability):
                 if control is not None and control.state != "active":
                     continue
                 pending_settings = dict(pending_job.settings if pending_job else {})
+                if pending_settings.get("requiresPreaureumGallery") and not _supports_preaureum_gallery(client_caps):
+                    continue
                 pending_target_client = str(pending_settings.get("targetClientId") or pending_settings.get("target_client_id") or "").strip()
                 if pending_target_client and pending_target_client != client_id:
                     continue
@@ -2764,7 +2807,7 @@ class CoordinatorStore(CoordinatorObservability):
             should_defer_untargeted = False
             if pending_channels:
                 capability_signature = tuple(bool(client_caps.get(key, default)) for key, default in (
-                    ("amazon", True), ("etsy", False), ("amazonReviews", False), ("pinterest", False),
+                    ("amazon", True), ("etsy", False), ("amazonReviews", False), ("pinterest", False), ("preaureumProfilesV1", False), ("mediaGalleryV2", False),
                 ))
                 peers = session.scalars(select(ClientRecord).where(
                     ClientRecord.agent_group == client.agent_group,
@@ -2777,7 +2820,7 @@ class CoordinatorStore(CoordinatorObservability):
                 for peer in peers:
                     peer_capabilities = peer.capabilities if isinstance(peer.capabilities, dict) else {}
                     peer_signature = tuple(bool(peer_capabilities.get(key, default)) for key, default in (
-                        ("amazon", True), ("etsy", False), ("amazonReviews", False), ("pinterest", False),
+                        ("amazon", True), ("etsy", False), ("amazonReviews", False), ("pinterest", False), ("preaureumProfilesV1", False), ("mediaGalleryV2", False),
                     ))
                     if peer_signature != capability_signature:
                         continue
@@ -2835,6 +2878,8 @@ class CoordinatorStore(CoordinatorObservability):
                     continue
                 job = session.get(CrawlJob, task.job_id)
                 job_settings = dict(job.settings if job else {})
+                if job_settings.get("requiresPreaureumGallery") and not _supports_preaureum_gallery(client_caps):
+                    continue
                 job_target_client = str(job_settings.get("targetClientId") or job_settings.get("target_client_id") or "").strip()
                 if job_target_client and job_target_client != client_id:
                     continue
@@ -3627,9 +3672,12 @@ class CoordinatorStore(CoordinatorObservability):
                     product = self._apply_saved_rug_preset(item.raw_payload, pipeline_result["recoveredRugPreset"])
                 else:
                     product = item.raw_payload
+                    if task.source_platform == "amazon" and job_settings.get("requiresPreaureumGallery"):
+                        product = _prepare_preaureum_gallery(product)
                     if task.source_platform == "etsy":
                         product = apply_etsy_profile(product, job_settings.get("etsyPriceProfile"),
-                                                     job_settings.get("productType") or "")
+                                                     job_settings.get("productType") or "",
+                                                     use_profiles=job_settings.get("useProductProfiles") is True)
                 claimed.append({
                     "id": item.id,
                     "jobId": item.job_id,

@@ -2169,6 +2169,7 @@ class DistributedCrawlerAgent:
             "pinterest": True,
             "pinterestBrowserLoggedIn": self.pinterest_browser_logged_in(),
             "durablePendingPurgeV1": True,
+            "preaureumProfilesV1": True,
             "durableRestartV1": True,
             "pauseReleaseV1": True,
         }
@@ -2361,7 +2362,8 @@ class DistributedCrawlerAgent:
                 profile = task_settings.get("etsyPriceProfile")
                 fixed_catalog = profile in CATALOG_PROFILES
                 catalog_only = can_use_etsy_listing_evidence(
-                    baseline.get("apiProduct") or {}, profile, task_settings.get("productType") or "")
+                    baseline.get("apiProduct") or {}, profile, task_settings.get("productType") or "",
+                    use_profiles=task_settings.get("useProductProfiles") is True)
                 needs_browser = not catalog_only and bool(baseline.get("needsBrowserVariants") or (
                     not fixed_catalog and baseline.get("needsPriceVerification")))
                 browser_payload: dict[str, Any] | None = None

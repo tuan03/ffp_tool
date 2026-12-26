@@ -127,7 +127,7 @@ function findActiveChoiceIdByLabel(
 export function buildGoogleShoppingMetafields(
   input: BuildGoogleShoppingMetafieldsInput,
 ): GoogleShoppingMetafieldPlan {
-  if (!isApparelOrHandbagProduct(input)) {
+  if (input.categoryId === "gid://shopify/TaxonomyCategory/os-1-1" || !isApparelOrHandbagProduct(input)) {
     return { productMetafields: [], variantMetafields: [], fallbackCategoryMetafields: [] };
   }
 

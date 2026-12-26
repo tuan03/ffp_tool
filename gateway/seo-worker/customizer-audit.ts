@@ -637,6 +637,7 @@ function buildCompiledTargetCustomization(
 export function compileCustomizerGraph(
   job: GptSeoJob,
   assessment: CustomizerSemanticAssessment | undefined,
+  isCover = false,
 ): ValidatedCustomizerAudit | undefined {
   const audit = snapshot(job);
   if (!audit) return undefined;
@@ -653,10 +654,15 @@ export function compileCustomizerGraph(
         : mappedAction === "mark_error"
           ? "error"
           : (audit.current ? "mismatched" : "missing");
+  // Use the source hash for validation, but only the store-independent controls for a cover.
+  const original = job.execution.originalSnapshot;
+  const hasCoverForm = isCover && isRecord(original) && "coverCustomization" in original;
+  const coverForm = hasCoverForm ? cloneCustomization(original.coverCustomization) : audit.current;
+  const controls = isCover ? { ...audit, source: coverForm, current: coverForm } : audit;
   const targetCustomization = action === "compile_controls"
-    ? buildCompiledTargetCustomization(audit, assessment.decision)
+    ? buildCompiledTargetCustomization(controls, assessment.decision)
     : undefined;
-  return validateCustomizerAuditSubmission(job, {
+  const verified = validateCustomizerAuditSubmission(job, {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
     outcome: mappedOutcome,
@@ -668,6 +674,10 @@ export function compileCustomizerGraph(
     sourceEvidence: assessment.sourceEvidence.length > 0 ? assessment.sourceEvidence : [assessment.reason],
     ...(targetCustomization ? { targetCustomization } : {}),
   });
+  // Restoring the source must not also restore storefront choices as paid form fields.
+  if (!isCover || verified?.auditStatus !== "verified_custom"
+    || (verified.action !== "keep_current" && verified.action !== "restore_source")) return verified;
+  return { ...verified, normalizedCustomization: coverForm };
 }
 
 export function applyCustomizerAudit(product: CrawlProduct, value: unknown): CrawlProduct {

@@ -5,9 +5,11 @@ import { canonicalizeJson } from "../canonical-json";
 import type { SeoContentInput } from "../../src/modules/seo-content";
 import type { ProductProfileDescriptionTemplate } from "./types";
 
-import { productProfileDescriptionTemplateSchema, productProfileKeySchema } from "./types";
+import { COVER_KEY } from "./store-presets";
+import { productProfileDescriptionTemplateSchema, productProfileKeySchema, salesPolicySchema } from "./types";
 
 interface ProfileCopy {
+  readonly profileKey?: string;
   readonly shopifyProductType: string;
   readonly descriptionTemplate: ProductProfileDescriptionTemplate;
 }
@@ -21,7 +23,7 @@ export function buildProfileSeoInput(input: SeoContentInput, profile?: ProfileCo
     images: input.images,
     niche,
     storeProfile: {
-      profileId, profileVersion, storeId, storeName, language, locale, brandVoice, seoConstraints, niche,
+      profileId: profile?.profileKey === COVER_KEY ? COVER_KEY : profileId, profileVersion, storeId, storeName, language, locale, brandVoice, seoConstraints, niche,
       contentRules: profile?.descriptionTemplate.aiCopyRules ?? [],
       prohibitedClaims: ["Do not infer specifications, alternative formats or included accessories from images or store identity."],
     },
@@ -34,6 +36,7 @@ const profileCopySchema = z.object({
   storeId: z.string().min(1),
   shopifyProductType: z.string().trim().min(1),
   descriptionTemplate: productProfileDescriptionTemplateSchema,
+  salesPolicy: salesPolicySchema.optional(),
   optionOrder: z.array(z.string()),
   variants: z.array(z.object({
     options: z.record(z.string(), z.string()),

@@ -23,6 +23,11 @@ export interface StoreProductProfileRecord {
   readonly visualRecognitionGuide: string;
   readonly breadcrumbHints: readonly string[];
   readonly optionOrder: readonly string[];
+  readonly salesPolicy?: {
+    readonly fixedPrices: boolean;
+    readonly requiredCollectionHandle: string;
+    readonly categorySearch: string;
+  };
   readonly variants: readonly ProductProfileVariantDraft[];
   readonly descriptionTemplate: ProductProfileDescriptionTemplateDraft;
   readonly isActive: boolean;
@@ -437,6 +442,13 @@ export function ProductProfilesPanel({ storeId }: ProductProfilesPanelProps) {
                   )}
                 </div>
 
+                {viewingProfile.salesPolicy?.fixedPrices && (
+                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                    Giá cố định theo hồ sơ, bỏ qua giá cộng thêm và giá gạch ngang của lô.
+                    {" "}Collection bắt buộc <strong>{viewingProfile.salesPolicy.requiredCollectionHandle}</strong>
+                    {" · "}Danh mục Shopify <strong>{viewingProfile.salesPolicy.categorySearch}</strong>
+                  </p>
+                )}
                 {viewingProfile.variants.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-amber-300 bg-amber-50/70 px-4 py-3 text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
                     Hồ sơ này chưa điền bảng size/giá. AI vẫn sẽ nhận diện đúng loại sản phẩm qua ảnh; bạn có thể bấm <strong>Chỉnh sửa hồ sơ này</strong> bất cứ lúc nào để thêm bảng giá.

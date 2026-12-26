@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import { checkExternalSeoDraft, resolveStoreProfile } from "../../src/modules/seo-content";
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
-import { applyCustomizerAudit, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
+import { applyCustomizerAudit, compileCustomizerGraph, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
 import { createWorkerMcpServer } from "../seo-worker/mcp-server";
 import { encodeWorkToken } from "../seo-worker/protocol-handshake";
@@ -577,4 +577,23 @@ test("Jeminise leaves sold format eligibility to the active catalog, including o
     false,
   );
   assert.equal(okIndoorDraft.description.length, 0);
+});
+
+test("a cover retains name controls without restoring Shopify size or the paid strap", () => {
+  const target = job();
+  const raw = { ...source, optionGroups: [{ id: "size", label: "Size", options: [{ id: "M", label: "M" }] }],
+    pricing: { paidOptionGroups: [{ id: "strap", label: "Add Leather Strap?" }] } };
+  const cover = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: current, customizationAuditSource: raw, coverCustomization: source,
+  } } };
+  for (const decision of [{ action: "restore_source" }, { action: "keep_current" },
+    { action: "compile_controls", baseFrom: "source", keepControlIds: ["size", "name"] }] as const) {
+    const audit = compileCustomizerGraph(cover, {
+      decision, confidence: 1, imageObservation: "An editable name on the cover", reason: "Name input is visible",
+      sourceEvidence: ["Name input"], hasVisibleCustomizationEvidence: true,
+    }, true);
+    assert.equal(audit?.normalizedCustomization?.textInputs?.[0]?.id, "name");
+    assert.equal(audit?.normalizedCustomization?.optionGroups?.length ?? 0, 0);
+    assert.equal(audit?.normalizedCustomization?.pricing?.paidOptionGroups?.length ?? 0, 0);
+  }
 });

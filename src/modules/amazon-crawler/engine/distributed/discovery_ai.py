@@ -182,6 +182,9 @@ async def ask(work, rows=None, image_sheet=None):
     constraints = (
         "searchIntent is the user's original intent. Preserve every specified product type, material and design theme. "
         "The search keyword and store collection names are retrieval hints, never product evidence. "
+        "For Bible cover requests, look for dedicated fitted Bible cases, book sleeves or Bible carriers, "
+        "including handled or zippered covers. Reject standalone Bibles, notebooks, straps and ordinary handbags "
+        "with religious motifs. The phrase Bible Bag or a cross alone does not establish the product type. "
         "For leather handbags, genuine, PU, faux and vegan leather qualify unless explicitly restricted. "
         "A handbag-shaped purse qualifies; an actual tote, backpack, briefcase, wallet alone or charm does not. "
         "For bedding/blanket stores (such as Jeminise), blankets mean indoor throw/fleece/sherpa/plush blankets only. "

@@ -160,7 +160,7 @@ class ConnectionManager:
             key: bool(source.get(key))
                 for key in (
                     "amazon", "etsy", "pinterest", "pinterestBrowserLoggedIn", "durablePendingPurgeV1",
-                    "durableRestartV1", "pauseReleaseV1",
+                    "durableRestartV1", "pauseReleaseV1", "preaureumProfilesV1",
                 )
             if key in source
         }

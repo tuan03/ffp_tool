@@ -33,7 +33,8 @@ import {
   InMemoryThrottleManager,
 } from "../gateway/index";
 import { getAutoSeoDatabaseUrl } from "../gateway/auto-seo-database-url";
-import { productProfilePresetKey } from "../gateway/product-profiles";
+import { profileAdjustments, profileCollections } from "../gateway/product-profiles/selling-policy";
+import { applyPipelineProfile, readPipelinePolicy } from "./pipeline-product-profile";
 import { readFinalizationProfile } from "../gateway/product-profiles/seo-input";
 import {
   normalizeCustomizationProduct,
@@ -875,8 +876,11 @@ async function processClaim(
       ?? targetProxyStores[0]?.storeId
       ?? claimStoreId;
 
-    const priceAddition = Number(claim.settings?.priceAddition ?? 0);
-    const discountPercent = Number(claim.settings?.discountPercent ?? 0);
+    const policy = claim.stage === "sync" ? readPipelinePolicy(claim.product) : undefined;
+    const { priceAddition, discountPercent } = profileAdjustments(
+      policy, Number(claim.settings?.priceAddition ?? 0), Number(claim.settings?.discountPercent ?? 0),
+    );
+    let requiredCollectionId: string | undefined;
     const rawCollectionIds = Array.isArray(claim.settings?.collectionIds)
       ? (claim.settings.collectionIds as unknown[]).map(String).map((s) => s.trim()).filter(Boolean)
       : [];
@@ -897,6 +901,7 @@ async function processClaim(
       const candidate = isSyncStage ? claim.review?.classification : externalClassification;
       try {
         const catalog = await loadClassificationCatalog(claimStoreId);
+        if (policy) requiredCollectionId = profileCollections(catalog.collections, policy)[0]?.id;
         if (isSyncStage && !claimStoreConfig) throw new Error("CLASSIFICATION_STORE_REQUIRED");
         const candidateCategoryId = candidate && typeof candidate === "object" && !Array.isArray(candidate)
           && typeof (candidate as Record<string, unknown>).taxonomyCategoryId === "string"
@@ -916,6 +921,13 @@ async function processClaim(
         await failClaim(claim, workerId, new Error(classification.reason), { retryable: false, phase: "classification", timings });
         return;
       }
+    }
+
+    if (policy && (!requiredCollectionId || !collectionIds.includes(requiredCollectionId)
+      || classification?.taxonomyCategoryId !== policy.categoryId || customProductType !== claim.product.productType)) {
+      await failClaim(claim, workerId, new Error("PRODUCT_PROFILE_CLASSIFICATION_MISMATCH"),
+        { retryable: false, phase: "classification", timings });
+      return;
     }
 
     const runner = createModuleApiRunner({
@@ -1002,19 +1014,7 @@ async function processClaim(
           ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
           : baseNormalizedProduct;
-        const source = isEtsyClaim ? "etsy" : "amazon";
-        const lockedPreset = productProfilePresetKey(source, catalogProduct);
-        const profilePreset = productProfilePresetKey(source, { preset: profile.profileKey });
-        if (lockedPreset !== profilePreset) {
-          throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
-        }
-        const profileAppliedProduct: CrawlProduct = {
-          ...catalogProduct,
-          variants: profile.variants,
-          preset: lockedPreset ?? profile.variants[0]?.metadata.preset,
-          productType: profile.shopifyProductType,
-          optionOrder: profile.optionOrder,
-        };
+        const profileAppliedProduct = applyPipelineProfile(catalogProduct, profile);
         customProductType = profile.shopifyProductType;
         const auditedProduct = isEtsyClaim
           ? profileAppliedProduct
@@ -1349,6 +1349,10 @@ async function processClaim(
           console.log(`[Shopify pipeline] Attached product ${syncResult.productId} to collection ${colId}`);
         } catch (collectionError: unknown) {
           const msg = collectionError instanceof Error ? collectionError.message : String(collectionError);
+          if (colId === requiredCollectionId) {
+            syncResult = { ...syncResult, success: false, error: "PROFILE_COLLECTION_REQUIRED" };
+            break;
+          }
           console.warn(`[Shopify pipeline] Non-fatal: Failed to attach product to collection ${colId}: ${msg}`);
         }
       }

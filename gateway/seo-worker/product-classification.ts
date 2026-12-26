@@ -12,7 +12,7 @@ import type { ShopifyGraphqlClient } from "../shopify-graphql-client";
 import type { StoreConfig } from "../types";
 
 export interface ClassificationCatalog {
-  readonly collections: readonly { readonly id: string; readonly title: string; readonly description: string; readonly assignment?: CollectionAssignment }[];
+  readonly collections: readonly { readonly id: string; readonly handle?: string; readonly title: string; readonly description: string; readonly assignment?: CollectionAssignment }[];
   readonly productTypes: readonly string[];
 }
 
@@ -219,6 +219,7 @@ export function requireProductClassification(value: unknown, catalog: Classifica
 }
 
 export interface FilteredCollectionSummary {
+  readonly handle?: string;
   readonly id: string;
   readonly title: string;
   readonly description: string;
@@ -255,6 +256,7 @@ export function filterEligibleCollections(
     const compactDescription = collection.description.replace(/\s+/g, " ").trim().slice(0, 240);
     eligibleCollections.push({
       id: collection.id,
+      ...(collection.handle ? { handle: collection.handle } : {}),
       title: collection.title,
       description: compactDescription,
       ...(assignment ? { assignment } : {}),
@@ -402,7 +404,7 @@ export function createClassificationCatalogLoader(client: Pick<ShopifyGraphqlCli
         const seen = new Set<string>();
         do {
           const document = kind === "collections"
-            ? "query ClassificationCollections($after:String){ collections(first:250,after:$after){ edges { node { id title description ruleSet { appliedDisjunctively rules { column relation condition } } } } pageInfo { hasNextPage endCursor } } }"
+            ? "query ClassificationCollections($after:String){ collections(first:250,after:$after){ edges { node { id title handle description ruleSet { appliedDisjunctively rules { column relation condition } } } } pageInfo { hasNextPage endCursor } } }"
             : "query ClassificationProductTypes($after:String){ productTypes(first:250,after:$after){ edges { node } pageInfo { hasNextPage endCursor } } }";
           const response: Record<string, { edges: { node: unknown }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }> = await client.query(store, document, { after: cursor });
           const page = response[kind];
@@ -411,8 +413,8 @@ export function createClassificationCatalogLoader(client: Pick<ShopifyGraphqlCli
             if (kind === "productTypes") {
               if (typeof edge.node === "string" && edge.node.trim()) productTypes.add(edge.node.trim());
             } else {
-              const node = z.object({ id: z.string(), title: z.string(), description: z.string(), ruleSet: z.unknown() }).parse(edge.node);
-              collections.push({ id: node.id, title: node.title, description: node.description.slice(0, 1000), assignment: readCollectionAssignment(node.ruleSet) });
+              const node = z.object({ id: z.string(), title: z.string(), handle: z.string().optional(), description: z.string(), ruleSet: z.unknown() }).parse(edge.node);
+              collections.push({ id: node.id, ...(node.handle ? { handle: node.handle } : {}), title: node.title, description: node.description.slice(0, 1000), assignment: readCollectionAssignment(node.ruleSet) });
             }
           }
           cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;

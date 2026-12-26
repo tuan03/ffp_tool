@@ -990,6 +990,48 @@ def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, An
     return _remove_selected_option_choosers(customization, remove_free_group=lambda _group: True)
 
 
+def _cover_variant_group(group: dict[str, Any]) -> bool:
+    label = str(group.get("label") or "").strip()
+    if _PREAUREM_NON_VARIANT_SIZE_RE.search(label) or re.search(r"\b(font|letter|text|monogram|image)\s*size\b", label, re.I):
+        return False
+    return bool(re.search(r"\b(?:sizes?|dimensions?|(?:leather\s+)?straps?|note[\s-]?books?)\b", label, re.I))
+
+
+def prepare_cover_form(form: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
+    """Keep independent personalization. A conditional field cannot safely become unconditional."""
+    if not form:
+        return form, None
+    paid = [*(form.get("pricing") or {}).get("paidOptionGroups", []), *(form.get("pricingGroups") or [])]
+    removed = [g for g in [*paid, *(form.get("optionGroups") or [])]
+               if isinstance(g, dict) and _cover_variant_group(g)]
+    removed_ids = {str(g["id"]) for g in removed if g.get("id")}
+    removed_ids.update(str(choice["id"]) for g in removed for choice in (g.get("options") or [])
+                       if isinstance(choice, dict) and choice.get("id"))
+    retained = [control for key in ("textInputs", "imageInputs", "optionGroups", "fontGroups", "colorGroups")
+                for control in form.get(key) or [] if isinstance(control, dict) and control not in removed]
+    retained_ids = {str(field["id"]) for field in retained if field.get("id")}
+    parents = form.get("componentParent") or {}
+    conditional = any(str(parents.get(key)) in removed_ids for key in retained_ids)
+    for rule in form.get("conditionalRules") or []:
+        if isinstance(rule, dict) and _contains_string_value(rule, removed_ids) and _contains_string_value(rule, retained_ids):
+            conditional = True
+    if conditional or any(_contains_string_value(field.get("ancestors"), removed_ids) for field in retained):
+        return None, "Cá nhân hóa phụ thuộc vào lựa chọn size, dây hoặc sổ. Cần kiểm tra form Bible Cover."
+    if any(isinstance(g, dict) and g not in removed for g in paid):
+        return None, "Form Bible Cover có tùy chọn tính phí ngoài bảng giá. Cần kiểm tra trước khi đồng bộ."
+    clean = _remove_selected_option_choosers(form, remove_free_group=_cover_variant_group)
+    if clean and isinstance(clean.get("pricing"), dict):
+        clean["pricing"].pop("paidOptionGroups", None)
+    return clean, None
+
+
+def cover_form_evidence(source: dict[str, Any] | None, current: dict[str, Any] | None) -> dict[str, Any]:
+    form, issue = prepare_cover_form(source)
+    if issue:
+        return {"coverFormIssue": issue}
+    return {"coverCustomization": form} if form != current else {}
+
+
 def remove_preaureum_variant_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
     """Remove paid/variant option choosers for PreAureum while preserving free personalization choices."""
     return _remove_selected_option_choosers(customization, remove_free_group=_is_preaureum_variant_option_group)

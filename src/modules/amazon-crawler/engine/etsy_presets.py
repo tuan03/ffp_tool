@@ -17,7 +17,7 @@ def uses_handbag_catalog(profile, title):
     return profile == "preaurem" and bool(re.search(r"\b(?:hand\s?bags?|bags?|purses?|satchels?)\b", title, re.I))
 
 
-def can_use_etsy_listing_evidence(product, profile, product_type=""):
+def can_use_etsy_listing_evidence(product, profile, product_type="", *, use_profiles=False):
     """Skip the selector walk only for an available physical listing with an identifiable catalog."""
     meta = product.get("sourceMeta") or {}
     personalization = product.get("personalization")
@@ -32,6 +32,8 @@ def can_use_etsy_listing_evidence(product, profile, product_type=""):
         return False
     title = product.get("title") or ""
     if profile == "preaurem":
+        if use_profiles and re.search(r"\b(?:bible|book)\s*(?:covers?|cases?|holders?|carriers?)\b", title, re.I):
+            return not re.search(r"^\s*(?:only\s+)?(?:wallets?|notebooks?|straps?)\b", title, re.I)
         return uses_handbag_catalog(profile, title) and not re.search(r"^\s*(?:only\s+)?wallets?\b", title, re.I)
     categories = product.get("categories") or []
     if profile == "jeminise":
@@ -51,7 +53,7 @@ def _catalog_rows(catalog, listing_id):
     return rows
 
 
-def apply_etsy_profile(product, profile, product_type=""):
+def apply_etsy_profile(product, profile, product_type="", *, use_profiles=False):
     if profile not in CATALOG_PROFILES or product.get("etsyPriceProfile"):
         return product
     listing_id = str(product.get("listingId") or product.get("sourceProductId") or "")
@@ -65,6 +67,17 @@ def apply_etsy_profile(product, profile, product_type=""):
     title = product.get("sourceTitle") or product.get("title") or ""
     categories = product.get("categories") or []
     handbag = profile == "preaurem"
+    if handbag and use_profiles:
+        if all(is_wallet_only_option_set(v.get("options") or {}) for v in source):
+            return _blocked(product, "Listing Etsy chỉ có ví bán riêng.")
+        price_gaps = set(product.get("etsyPriceBlockers") or [])
+        blockers = [message for message in product.get("syncBlockers", []) if message not in price_gaps]
+        return {
+            **product, "variants": [], "preset": None, "etsyPriceProfile": profile, "etsyCatalogOnly": True,
+            "productProfileResolution": "pending_ai", "syncBlockers": blockers, "evidenceComplete": not blockers,
+            "warnings": [message for message in product.get("warnings", []) if message not in price_gaps],
+            "variantMatrix": {**matrix, "complete": True},
+        }
     if handbag:
         if not uses_handbag_catalog(profile, title):
             return _blocked(product, "Chưa xác định được loại túi để áp bảng giá Preaureum.")

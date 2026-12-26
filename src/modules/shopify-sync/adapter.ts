@@ -341,7 +341,7 @@ export function fromCustomizationNormalizerProduct(
             const compareAtPriceStr = formatOptionalPrice(v.compareAtPrice);
             const optionValues: Array<{ name: string; optionName: string }> = [];
             if (isRecord(v.options)) {
-              for (const [optName, optVal] of Object.entries(v.options)) {
+              for (const [optName, optVal] of orderedVariantOptions(product, v.options)) {
                 optionValues.push({
                   optionName: optName,
                   name: String(optVal),

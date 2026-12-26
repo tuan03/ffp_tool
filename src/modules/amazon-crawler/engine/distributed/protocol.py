@@ -163,6 +163,7 @@ def hello_message(
             "offlineSpool": True,
             "mediaGalleryV2": True,
             "durablePendingPurgeV1": True,
+            "preaureumProfilesV1": True,
             "durableRestartV1": True,
             "pauseReleaseV1": True,
         },

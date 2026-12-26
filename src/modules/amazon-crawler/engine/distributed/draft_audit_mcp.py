@@ -20,6 +20,7 @@ from .draft_audit import (
     neighbors,
     row_for,
     rules,
+    review_presets,
     store_variant_presets,
     validate_report,
 )
@@ -145,7 +146,7 @@ def context(db, row, batch):
         "normalizedAtSync": source,
         "checks": hints,
         "rules": rules(db, row.store),
-        "storeVariantPresets": store_variant_presets(row.store),
+        "storeVariantPresets": store_variant_presets(row.store, product, row.snapshot),
         "keptFindings": kept_findings,
         "similar": neighbors(db, row),
         "feedback": feedback_for(batch, row),
@@ -195,10 +196,11 @@ def review_rpc(service, batch_id, ticket, message=None):
                     feedback = feedback_for(batch, row) or {}
                     if not feedback and row.snapshot.get("images") and 0 not in state.get("seen", []):
                         raise ValueError("Inspect the main image first via review_get_image(index=0)")
+                    presets = review_presets(db, row)
                     findings = validate_report(
                         args,
                         row.snapshot["fields"],
-                        store=row.store,
+                        store=row.store, presets=presets,
                         current_variants=row.snapshot.get("variants") or [],
                     )
                     target_fields = feedback.get("fields") or feedback.get("field")
@@ -220,6 +222,7 @@ def review_rpc(service, batch_id, ticket, message=None):
                         "findings": findings,
                         "summary": args["summary"][:3000],
                         "type": row.snapshot.get("type"),
+                        **({"variantPresets": presets["presets"]} if presets["family"] == "bible_cover" else {}),
                         "seoTitle": row.snapshot["fields"]["seoTitle"],
                         "image": next((i["imageUrl"] for i in row.snapshot["images"]), ""),
                         "collections": [x["title"] for x in row.snapshot.get("collections") or []],

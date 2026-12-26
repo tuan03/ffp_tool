@@ -92,6 +92,59 @@ export function buildRugProfiles(): StoreProductProfileInput[] {
   }));
 }
 
+export const COVER_KEY = "preaureum_bible_cover_v1";
+export const BAG_KEY = "preaureum_handbag_v1";
+export const WALLET_KEY = "preaureum_handbag_wallet_v1";
+
+export function buildBibleCoverProfile(): StoreProductProfileInput {
+  const sizes = [
+    ["M", "9.2 × 6.3 × 1.7", 0], ["L", "10.2 × 7 × 1.9", 499],
+    ["XL", "11.2 × 8 × 2.4", 899], ["2XL", "12 × 9.1 × 2.48", 1199],
+  ] as const;
+  const strapOption = "Add Leather Strap?";
+  const notebookOption = "Would you like to add a matching Leather Notebook?";
+  const variants: ProductProfileVariant[] = [];
+  for (const strap of [false, true]) {
+    for (const [size, dimensions, extra] of sizes) {
+      for (const notebook of [false, true]) {
+        variants.push({
+          code: ["BC", size, strap ? "S" : "NS", notebook ? "N" : "NN"].join("-"),
+          options: {
+            [strapOption]: strap ? "Yes" : "No",
+            Size: size + " – " + dimensions + " (inch)",
+            [notebookOption]: notebook ? "YES (SIZE 5.5X5.8 INCH)" : "NO",
+          },
+          price: (3894 + extra + (strap ? 399 : 0) + (notebook ? 1699 : 0)) / 100,
+          currency: "USD",
+        });
+      }
+    }
+  }
+  const rows = sizes.map(([size, dimensions]) =>
+    "<tr><th scope=\"row\">" + size + "</th><td>" + dimensions + "</td></tr>").join("");
+  return {
+    profileKey: COVER_KEY, displayName: "Bible Cover", shopifyProductType: "Bible Cover",
+    visualRecognitionGuide: "A dedicated, fitted Bible cover or carrying case, often book-shaped with a perimeter zipper, spine, sleeves or open-book interior. A handle is possible. Religious artwork alone on a handbag is not evidence. Exclude standalone books, notebooks and accessories.",
+    breadcrumbHints: ["Bible Covers", "Book Covers", "Bible Cases"],
+    optionOrder: [strapOption, "Size", notebookOption], variants, isActive: true,
+    salesPolicy: {
+      fixedPrices: true, requiredCollectionHandle: "bible-covers",
+      categoryId: "gid://shopify/TaxonomyCategory/os-1-1", categorySearch: "Book Covers",
+    },
+    descriptionTemplate: {
+      prefixHtml: "",
+      suffixHtml: "<h3>Bible Cover Size Guide</h3><table><thead><tr><th>Size</th><th>Dimensions (inches)</th></tr></thead><tbody>"
+        + rows + "</tbody></table><p>Measure your Bible before choosing a size.</p>"
+        + "<h3>Optional Accessories</h3><p>The base price covers the Bible cover alone. A leather strap and a matching leather notebook (5.5 × 5.8 inches) are available separately. Choose either, both or neither.</p>",
+      aiCopyRules: [
+        "Use Bible Cover in both titles. Describe the cover and the observed artwork. Do not claim the Bible itself is included or infer the cover material.",
+        "Omit accessories from titles. The strap and notebook are optional paid extras. Never present them as included. The server appends sizes and accessories.",
+        "Use only matching visual theme collections in addition to Bible Covers. Never assign a handbag, notebook or Bible book collection.",
+      ],
+    },
+  };
+}
+
 export function buildHandbagProfiles(): StoreProductProfileInput[] {
   return [false, true].map(withWallet => ({
     profileKey: withWallet ? "preaureum_handbag_wallet_v1" : "preaureum_handbag_v1",

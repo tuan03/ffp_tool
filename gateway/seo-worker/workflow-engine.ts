@@ -16,6 +16,8 @@ import {
   resolveStoreProfile,
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
+import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
+import { BAG_KEY, COVER_KEY, WALLET_KEY } from "../product-profiles/store-presets";
 import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
 import { compileProfileVariants, productProfilePresetKey, toAiCatalogSummary } from "../product-profiles";
 import type {
@@ -257,6 +259,12 @@ function categoryVariantEvidence(job: GptSeoJob, profile?: ResolvedProductProfil
   );
 }
 
+function walletContext(job: GptSeoJob, matched = pinnedProductProfile(job)) {
+  const snapshot = job.execution.originalSnapshot;
+  if (matched?.profileKey === COVER_KEY || (!matched && isRecord(snapshot) && snapshot.productProfileResolution === "pending_ai")) return undefined;
+  return getPreaureumWalletContext(job.input.storeProfile, matched ? { variants: matched.variants } : snapshot);
+}
+
 function requireWalletFreeFields(job: GptSeoJob, values: Readonly<Record<string, unknown>>): void {
   const fields = findPreaureumWalletReferences(job.input.storeProfile, values);
   if (fields.length) throw new PreaureumWalletContentError(fields);
@@ -333,12 +341,16 @@ export function createWorkerWorkflowEngine(
     return profiles.filter(profile => profile.storeId === job.storeId && profile.isActive);
   }
 
-  async function stopForMissingProfile(token: string, lease: WorkerLease, job: GptSeoJob): Promise<StepExecutionResult> {
+  async function stopForProfileProblem(
+    token: string, lease: WorkerLease, job: GptSeoJob,
+    problem?: { code: string; instructions: string; requestId: string; mutationKey: string },
+  ): Promise<StepExecutionResult> {
+    const code = problem?.code ?? "NEW_PRODUCT_PROFILE_REQUIRED";
     await repository.release(token, lease, {
-      code: "NEW_PRODUCT_PROFILE_REQUIRED", retryable: false, requestId: randomUUID(),
+      code, retryable: false, requestId: problem?.requestId ?? randomUUID(),
     });
     const run = await repository.runStatus(token, lease.runId);
-    return {
+    const result: StepExecutionResult = {
       envelope: {
         contractVersion: WORKFLOW_CONTRACT_VERSION,
         stage: "STOPPED",
@@ -346,13 +358,15 @@ export function createWorkerWorkflowEngine(
         jobId: job.id,
         status: "WAITING_INPUT",
         runProgress: toRunProgress(run),
-        stopReason: "NEW_PRODUCT_PROFILE_REQUIRED",
+        stopReason: code,
         nextAction: {
           tool: run.state === "RUNNING" && run.successful < run.target ? "queue_claim_workspace" : null,
-          instructions: "The store needs an active profile with sellable variants for this product. Ask the operator to configure it before retrying.",
+          instructions: problem?.instructions ?? "The store needs an active profile with sellable variants for this product. Ask the operator to configure it before retrying.",
         },
       },
     };
+    if (problem) await repository.recordLastAttemptMutation?.(token, lease, problem.mutationKey, result);
+    return result;
   }
 
   async function loadTagContext(job: GptSeoJob): Promise<AutoSeoTagContext> {
@@ -447,13 +461,13 @@ export function createWorkerWorkflowEngine(
     await dependencies.checkSource(job);
 
     const workToken = encodeWorkToken(lease);
-    const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+    const walletPolicy = walletContext(job);
     const activeProductProfiles = await loadStoreProductProfilesForJob(job);
     const presetKey = productProfilePresetKey(job.execution.source, job.execution.originalSnapshot);
     const needsProfile = requiresProfile(job);
     if (needsProfile && (!activeProductProfiles.length || (presetKey &&
         !activeProductProfiles.some(profile => profile.profileKey === presetKey && profile.variants.length)))) {
-      return stopForMissingProfile(token, lease, job);
+      return stopForProfileProblem(token, lease, job);
     }
     const storeProfile = needsProfile ? buildProfileSeoInput(job.input).storeProfile : walletPolicy
       ? resolveStoreProfile({ profileId: job.input.storeProfile.profileId, storeId: job.storeId }) ?? job.input.storeProfile
@@ -565,7 +579,7 @@ export function createWorkerWorkflowEngine(
     repairCount: number,
   ): Promise<StepExecutionResult> {
     const workToken = encodeWorkToken(lease);
-    const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+    const walletPolicy = walletContext(job);
     if (!dependencies.inlineFinalize) {
       const currentRun = await repository.runStatus(token, lease.runId);
       return {
@@ -712,7 +726,8 @@ export function createWorkerWorkflowEngine(
     } catch {
       throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_UNAVAILABLE");
     }
-    if (!resolvedCategory?.isLeaf || resolvedCategory.id !== input.taxonomy.taxonomyCategoryId) {
+    if (!resolvedCategory?.isLeaf || resolvedCategory.id !== input.taxonomy.taxonomyCategoryId
+        || (resolvedProductProfile?.salesPolicy && resolvedCategory.id !== resolvedProductProfile.salesPolicy.categoryId)) {
       throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
     }
 
@@ -765,7 +780,7 @@ export function createWorkerWorkflowEngine(
           categoryMetafields: validatedCategoryMetafields,
         },
       };
-      const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+      const walletPolicy = walletContext(job);
       const walletViolations = findPreaureumWalletSubmissionViolations(walletPolicy, candidateSubmission);
       if (walletViolations.length) throw new PreaureumWalletContentError(walletViolations);
       const validatedTagging = validateAutoSeoTags(rawTagging, liveTagContext, imageIds);
@@ -793,9 +808,21 @@ export function createWorkerWorkflowEngine(
       const fixedProductType = resolvedProductProfile?.shopifyProductType;
       const isPersonalized = effectiveAuditStatus === "verified_custom";
 
+      let collections = input.classification.collections;
+      if (resolvedProductProfile?.salesPolicy) {
+        const eligible = profileCollections(filterEligibleCollections(catalog, fixedProductType).eligibleCollections, resolvedProductProfile.salesPolicy);
+        const primary = eligible[0];
+        if (!primary) throw new SeoWorkerError("PROFILE_COLLECTION_REQUIRED");
+        collections = [{
+          collectionId: primary.id,
+          evidence: { matchBasis: "physical_product" as const, imageIds: [...resolvedProductProfile.imageIds],
+            visualTheme: resolvedProductProfile.visualReason.slice(0, 1000), collectionTheme: primary.title },
+        }, ...collections.filter(c => c.collectionId !== primary.id && c.evidence.matchBasis === "visual_theme"
+          && eligible.some(entry => entry.id === c.collectionId))];
+      }
       const rawClassification = {
         status: "ready" as const,
-        collections: input.classification.collections,
+        collections,
         ...(fixedProductType
           ? { productType: fixedProductType }
           : input.classification.productType
@@ -810,7 +837,7 @@ export function createWorkerWorkflowEngine(
         searchIntents: expandedSearchIntents,
       };
 
-      const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+      const walletPolicy = walletContext(job);
       const walletViolations = findPreaureumWalletSubmissionViolations(walletPolicy, {
         ...baseSubmission,
         classification: rawClassification,
@@ -838,7 +865,7 @@ export function createWorkerWorkflowEngine(
       };
     }
 
-    const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+    const walletPolicy = walletContext(job);
     const walletViolations = findPreaureumWalletSubmissionViolations(walletPolicy, baseSubmission);
     if (walletViolations.length) throw new PreaureumWalletContentError(walletViolations);
     return {
@@ -893,7 +920,7 @@ export function createWorkerWorkflowEngine(
       assertV2WorkerJob(job);
       const { loadedImages, remainingImageIds } = await loadBoundedImagesBatch(token, lease, job);
       const customizerDigest = buildCustomizerControlDigest(job);
-      const walletPolicy = getPreaureumWalletContext(job.input.storeProfile, job.execution.originalSnapshot);
+      const walletPolicy = walletContext(job);
       const activeProductProfiles = await loadStoreProductProfilesForJob(job);
       const stage = remainingImageIds.length > 0 ? "LOAD_REMAINING_IMAGES" : "OBSERVE_AND_ANALYZE";
       await repository.renewLeaseActivity?.(
@@ -975,7 +1002,7 @@ export function createWorkerWorkflowEngine(
       const activeProductProfiles = await loadStoreProductProfilesForJob(latestJob);
       const lockedPreset = activeProductProfiles.find(profile => profile.profileKey === presetKey);
       if (requiresProfile(latestJob) && (!activeProductProfiles.length || (presetKey && !lockedPreset))) {
-        return stopForMissingProfile(token, lease, latestJob);
+        return stopForProfileProblem(token, lease, latestJob);
       }
       let resolvedProductProfile: ResolvedProductProfileSnapshot | undefined;
       if (activeProductProfiles.length > 0) {
@@ -1050,11 +1077,13 @@ export function createWorkerWorkflowEngine(
           await repository.recordLastAttemptMutation?.(token, lease, mutationKey, stoppedResult);
           return stoppedResult;
         }
-        const matchedProfile = activeProductProfiles.find(p => p.profileKey === decision.profileKey);
+        const selectedKey = resolvePreaureumChoice(decision.profileKey, latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
+        const matchedProfile = activeProductProfiles.find(p => p.profileKey === selectedKey);
+        if (!matchedProfile && selectedKey !== decision.profileKey) return stopForProfileProblem(token, lease, latestJob);
         if (!matchedProfile || decision.confidence < 0.75) {
           throw new SeoWorkerError("PRODUCT_PROFILE_INVALID");
         }
-        if (!matchedProfile.variants.length) return stopForMissingProfile(token, lease, latestJob);
+        if (!matchedProfile.variants.length) return stopForProfileProblem(token, lease, latestJob);
         resolvedProductProfile = {
           storeId: matchedProfile.storeId,
           profileKey: matchedProfile.profileKey,
@@ -1065,13 +1094,23 @@ export function createWorkerWorkflowEngine(
           imageIds: decision.imageIds,
           visualReason: decision.visualReason,
           usedBreadcrumbFallback: decision.usedBreadcrumbFallback,
+          ...(matchedProfile.salesPolicy ? { salesPolicy: matchedProfile.salesPolicy } : {}),
           optionOrder: matchedProfile.optionOrder,
           variants: compileProfileVariants(matchedProfile, latestJob.execution.sourceIdentity),
           descriptionTemplate: matchedProfile.descriptionTemplate,
         };
       }
 
-      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment);
+      const isCover = resolvedProductProfile?.profileKey === COVER_KEY;
+      const isHandbag = resolvedProductProfile?.profileKey === BAG_KEY || resolvedProductProfile?.profileKey === WALLET_KEY;
+      if (isRecord(snapshot) && ((isCover && snapshot.coverFormIssue) || (isHandbag && snapshot.handbagBackgroundUnsupported))) {
+        return stopForProfileProblem(token, lease, latestJob, {
+          code: isCover ? "PROFILE_PERSONALIZATION_CONFLICT" : "PREAUREUM_BACKGROUND_UNSUPPORTED",
+          mutationKey, requestId: effectiveRequestId,
+          instructions: "Review paid or conditional inputs against the selected profile before retrying.",
+        });
+      }
+      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isCover);
 
       const suggestions = await (dependencies.research ?? researchExternalSeo)(
         [...input.keywordSeeds],
@@ -1112,16 +1151,22 @@ export function createWorkerWorkflowEngine(
       }
       const seenCategoryIds = new Set<string>();
       const leafCandidates: TaxonomyCategoryCandidate[] = [];
-      for (const rawQuery of input.taxonomyQueries) {
+      const policy = resolvedProductProfile?.salesPolicy;
+      for (const rawQuery of policy ? [policy.categorySearch] : input.taxonomyQueries) {
         const found = await dependencies.taxonomyCategorySearch(latestJob.storeId, rawQuery);
         for (const cat of found) {
-          if (cat.isLeaf && !seenCategoryIds.has(cat.id)) {
+          if (cat.isLeaf && (!policy || cat.id === policy.categoryId) && !seenCategoryIds.has(cat.id)) {
             seenCategoryIds.add(cat.id);
             leafCandidates.push(cat);
           }
         }
       }
 
+      if (policy && !leafCandidates.length) {
+        const exact = await dependencies.taxonomyCategoryResolve?.(latestJob.storeId, policy.categoryId);
+        if (!exact?.isLeaf || exact.id !== policy.categoryId) throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_UNAVAILABLE");
+        leafCandidates.push(exact);
+      }
       const preloadedCategoriesMeta: Record<string, {
         readonly categoryName: string;
         readonly categoryFullName: string;
@@ -1180,10 +1225,17 @@ export function createWorkerWorkflowEngine(
         try {
           const catalog = await dependencies.classificationCatalog?.(latestJob.storeId);
           if (catalog) {
-            eligibleCollections = filterEligibleCollections(catalog, fixedProductType).eligibleCollections;
+            const filtered = filterEligibleCollections(catalog, fixedProductType).eligibleCollections;
+            eligibleCollections = profileCollections(filtered, policy);
             existingProductTypes = catalog.productTypes;
           }
-        } catch {
+        } catch (error) {
+          if (error instanceof Error && error.message === "PROFILE_COLLECTION_REQUIRED") {
+            return stopForProfileProblem(token, lease, latestJob, {
+              code: "PROFILE_COLLECTION_REQUIRED", mutationKey, requestId: effectiveRequestId,
+              instructions: "Check the required collection for the selected product profile before retrying.",
+            });
+          }
           // Submission will re-verify live catalog availability.
         }
       }
@@ -1213,7 +1265,7 @@ export function createWorkerWorkflowEngine(
         ? extractEtsySeoContext(latestJob.execution.originalSnapshot)
         : undefined;
       const personalizationVerdict = customizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
-      const walletPolicy = getPreaureumWalletContext(latestJob.input.storeProfile, latestJob.execution.originalSnapshot);
+      const walletPolicy = walletContext(latestJob, resolvedProductProfile);
 
       const stepResult: StepExecutionResult = {
         envelope: {
@@ -1242,6 +1294,7 @@ export function createWorkerWorkflowEngine(
             ...(resolvedProductProfile ? {
               resolvedProductProfile: {
                 profileKey: resolvedProductProfile.profileKey,
+                ...(policy ? { requiredCollectionHandle: policy.requiredCollectionHandle, categoryId: policy.categoryId } : {}),
                 displayName: resolvedProductProfile.displayName,
                 shopifyProductType: resolvedProductProfile.shopifyProductType,
                 variantCount: resolvedProductProfile.variants.length,

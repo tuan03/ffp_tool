@@ -106,6 +106,7 @@ export function compileStageInstructions(context: StageInstructionContext): stri
     }
     if (context.hasProductProfileCatalog) {
       parts.push(
+        "When the catalog includes Bible Cover and handbags, choose the physical product family first. A religious motif or Bible Bag keyword alone does not make a purse a cover. Look for a fitted book case, edge zipper, spine, open interior or book sleeves. A handle alone proves neither type. Only for a handbag, report matchingWallet in evidence (visible, absent or uncertain) for each viewed image. Do not confuse notebooks or straps with wallets.",
         "Store Product Profile classification is active: inspect the ORIGINAL PRODUCT IMAGES FIRST (primary ground truth; never trust keyword-stuffed seller titles or descriptions) to classify the sold physical product against workspace.productProfileCatalog. Consult workspace.sourceBreadcrumb.leafBreadcrumb ONLY as secondary disambiguation when images alone are unclear. Return productProfileDecision: { status: 'matched', profileKey, confidence, imageIds, visualReason, usedBreadcrumbFallback } when it matches one configured profile; { status: 'new_product_type', suggestedProductType, visualReason, observedBreadcrumb, imageIds } when neither images nor breadcrumb match any profile in this store (reporting a new product type to add); or { status: 'ambiguous', candidateProfileKeys, visualReason, imageIds } when visual evidence is inconclusive.",
       );
     }
@@ -143,6 +144,7 @@ export function compileStageInstructions(context: StageInstructionContext): stri
     }
     if (context.hasResolvedProductProfile) {
       parts.push(
+        "When provided, use the exact categoryId and include the requiredCollectionHandle by its matching collection ID. Additional collections need visual theme evidence.",
         "Use authoringContext.resolvedProductProfile as the only source of product specifications and available options. Use its shopifyProductType for titles and classification, optionValues and specSummary for supported facts and category metafields, and aiCopyRules for the design copy.",
         "Use viewed images for the artwork and verified controls for personalization. Never import another profile's formats or claims from a previous item, seller, store default or search suggestion into copy, SEO, FAQ, tags, alts or keywords. Do not repeat the template or submit styleOptions. The server adds the profile HTML.",
       );

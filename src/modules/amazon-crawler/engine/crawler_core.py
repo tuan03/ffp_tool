@@ -34,6 +34,7 @@ from .cache import RawFamilyCache
 from .bounded_http import BoundedHTTPHandler, BoundedHTTPSHandler
 from .customization_converter import (
     apply_preaurem_size_profile,
+    cover_form_evidence,
     customization_form_signature,
     detect_preaureum_background_customization,
     expand_paid_variants,
@@ -2405,6 +2406,8 @@ class AmazonCrawler:
             group_key = _stable_token(family["parentAsin"], split_attribute or "none", str(split_value or "none"))
             fingerprints = {variant.get("customizationFingerprint") for variant in source_variants}
             uses_preaureum_preset = self.settings.profile_slug in {"preaurem", "preaureum"}
+            pending_preaureum = uses_preaureum_preset and self.settings.use_product_profiles is True
+            profile_evidence: dict[str, Any] = {}
             uses_chillgen_profile = self.settings.profile_slug == "chillgen"
             excluded_split_axes = {mapped_split_attribute} if mapped_split_attribute else set()
             if uses_preaureum_preset:
@@ -2446,6 +2449,9 @@ class AmazonCrawler:
             if uses_preaureum_preset:
                 for candidate_form in [customization_audit_source, *(variant.get("customization") for variant in source_variants)]:
                     background_control = detect_preaureum_background_customization(candidate_form)
+                    if background_control and pending_preaureum:
+                        profile_evidence["handbagBackgroundUnsupported"] = True
+                        break
                     if background_control:
                         sync_blockers.append(
                             f"Mẫu có cấu hình nền túi hoặc xử lý nền ảnh ('{background_control}') không hỗ trợ tự động cho PreAureum. Cần kiểm tra hoặc bỏ qua trước khi đồng bộ."
@@ -2510,11 +2516,16 @@ class AmazonCrawler:
                         customization_audit_source,
                         excluded_option_names=excluded_split_axes,
                     )
-                    final_variants, preset = build_preaureum_handbag_variants(
-                        group_key,
-                        include_wallet=include_wallet,
-                    )
                     customization = remove_preaureum_variant_option_choosers(customization)
+                    if pending_preaureum:
+                        final_variants, preset = [], None
+                        product_profile_resolution = "pending_ai"
+                        profile_evidence["handbagWalletOption"] = include_wallet
+                        profile_evidence.update(cover_form_evidence(customization_audit_source, customization))
+                    else:
+                        final_variants, preset = build_preaureum_handbag_variants(
+                            group_key, include_wallet=include_wallet,
+                        )
                 elif uses_chillgen_preset:
                     final_variants, preset, ambiguous_candidates = build_chillgen_preset_variants(
                         group_key,
@@ -2642,6 +2653,7 @@ class AmazonCrawler:
                 "sourceTitle": family["sourceTitle"], "title": title, "description": description,
                 "bulletPoints": deepcopy(bullet_points), "categories": deepcopy(categories),
                 "leafCategory": categories[-1] if categories else None,
+                **profile_evidence,
                 **({"productProfileResolution": product_profile_resolution} if product_profile_resolution else {}),
                 "productDetails": deepcopy(product_details), "media": product_media,
                 "sourceVariants": [{

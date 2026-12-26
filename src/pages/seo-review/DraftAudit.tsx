@@ -26,6 +26,14 @@ const finding = z.object({
   before: z.string().optional(),
   after: z.string().optional(),
 });
+const variantPresetSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  variantCount: z.number(),
+  priceRange: z.string().default(""),
+  productOptions: z.array(z.object({ name: z.string(), values: z.array(z.string()) })).default([]),
+  variants: z.array(z.object({ title: z.string(), price: z.string() })).default([]),
+});
 const draft = z.object({
   gid: z.string(),
   deleting: z.boolean().optional(),
@@ -40,15 +48,8 @@ const draft = z.object({
     collections: z.array(z.string()).optional(),
     image: z.string().nullish(),
     versioned: z.boolean().optional(),
+    variantPresets: z.array(variantPresetSchema).optional(),
   }),
-});
-const variantPresetSchema = z.object({
-  id: z.string(),
-  label: z.string(),
-  variantCount: z.number(),
-  priceRange: z.string().default(""),
-  productOptions: z.array(z.object({ name: z.string(), values: z.array(z.string()) })).default([]),
-  variants: z.array(z.object({ title: z.string(), price: z.string() })).default([]),
 });
 const catalogSchema = z.object({
   version: z.string().optional(),
@@ -1292,7 +1293,7 @@ export function DraftAudit({
   }
 
   function renderIssueCard(row: Row, issue: Finding, productPlan: ProductPlan, isRowLocked: boolean, adminUrl: string) {
-    const storePresets = catalog?.presets ?? [];
+    const storePresets = row.report.variantPresets ?? catalog?.presets ?? [];
     const choice = productPlan[issue.id];
     const writable = isFindingWritable(row, issue, productPlan);
     const isVariantCard = issue.field === "variants";

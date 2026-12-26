@@ -62,12 +62,15 @@ export function etsyCrawlEvidenceBlockers(product: CrawlProduct, profile: unknow
   }
   const sourceVariants = Array.isArray(product.sourceVariants) ? product.sourceVariants : [];
   const finalVariants = Array.isArray(product.variants) ? product.variants : [];
-  if (sourceVariants.length === 0 || finalVariants.length === 0) {
+  const pendingProfile = profile === "preaurem" && product.productProfileResolution === "pending_ai"
+    && product.etsyCatalogOnly === true && product.etsyPriceProfile === profile && matrix.complete === true
+    && (matrix.optionsVerified === true || matrix.catalogListingVerified === true);
+  if (sourceVariants.length === 0 || (!pendingProfile && finalVariants.length === 0)) {
     blockers.push("Listing Etsy không có biến thể còn hàng hợp lệ để sync.");
   }
   const preset = product.preset;
   const matchesProfile = profile === "preaurem"
-    ? preset === "preaureum_handbag_v1" || preset === "preaureum_handbag_wallet_v1"
+    ? pendingProfile || preset === "preaureum_handbag_v1" || preset === "preaureum_handbag_wallet_v1"
     : (profile === "jeminise" || profile === "chillgen") && typeof preset === "string"
       && preset.startsWith(`${profile}_`) && product.etsyCatalogOnly === true;
   const usesCatalog = matchesProfile && product.etsyPriceProfile === profile
