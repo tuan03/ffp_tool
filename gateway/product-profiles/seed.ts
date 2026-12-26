@@ -124,6 +124,35 @@ function buildJeminiseHoodedBlanketVariants(): ProductProfileVariant[] {
   return variants;
 }
 
+function buildJeminiseSofaCoverVariants(): ProductProfileVariant[] {
+  const sizes: readonly (readonly [string, string, number])[] = [
+    ['Armchair (1 Seat - 24" Seat)', "1S", 62.9],
+    ['Loveseat (2 Seats - 46" Seat)', "2S", 69.9],
+    ['Sofa (3 Seats - 66" Seat)', "3S", 79.9],
+  ];
+  const setOptions: readonly (readonly [string, string, number])[] = [
+    ["Sofa Cover Only", "P0", 0],
+    ["1 Pillowcase with Insert", "P1I", 15],
+    ["2 Pillowcases with Inserts", "P2I", 26],
+  ];
+  const variants: ProductProfileVariant[] = [];
+  for (const [sizeName, sizeCode, basePrice] of sizes) {
+    for (const [optionName, optionCode, surcharge] of setOptions) {
+      variants.push({
+        code: `SC-${sizeCode}-${optionCode}`,
+        skuSuffix: `SC-${sizeCode}-${optionCode}`,
+        options: {
+          Size: sizeName,
+          "Set Options": optionName,
+        },
+        price: Math.round((basePrice + surcharge) * 100) / 100,
+        currency: "USD",
+      });
+    }
+  }
+  return variants;
+}
+
 const QUILT_SET_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
   <div class="product-tech-specs__header">
     <h3 class="product-tech-specs__title">Key Specifications &amp; Care</h3>
@@ -317,6 +346,51 @@ const HOODED_BLANKET_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-sp
   </div>
 </div>`;
 
+const SOFA_COVER_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
+  <div class="product-tech-specs__header">
+    <h3 class="product-tech-specs__title">Technical Specifications &amp; Sizing</h3>
+    <span class="product-tech-specs__badge">Sofa Cover Series</span>
+  </div>
+  <div class="product-tech-specs__intro-note"><em>Quilted full-coverage furniture protector designed to drape cleanly over the backrest, seat, armrests, and front edge—shielding your couch from pet hair, paws, crumbs, and daily wear.</em></div>
+  <div class="product-tech-specs__set-bar">
+    <span class="product-tech-specs__set-title">Available Set Options:</span>
+    <span class="product-tech-specs__set-pill">Sofa Cover Only</span>
+    <span class="product-tech-specs__set-pill">+1 Pillowcase with Insert</span>
+    <span class="product-tech-specs__set-pill">+2 Pillowcases with Inserts</span>
+  </div>
+  <h4 class="product-tech-specs__subheading">Dimensions &amp; Fit Guide</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table">
+      <thead><tr><th style="width: 28%;">Size</th><th style="width: 24%;">Seat Width</th><th style="width: 26%;">Flat Size (in / cm)</th><th style="width: 22%;">Best Fit</th></tr></thead>
+      <tbody>
+        <tr><td class="cell-label">Armchair (1 Seat)</td><td>24" × 24"</td><td>70" × 77" (178 × 196 cm)</td><td>Standard armchair / 1-seater</td></tr>
+        <tr><td class="cell-label">Loveseat (2 Seats)</td><td>46" × 24"</td><td>92" × 77" (234 × 196 cm)</td><td>2-seater loveseat</td></tr>
+        <tr><td class="cell-label">Sofa (3 Seats)</td><td>66" × 24"</td><td>112" × 77" (285 × 196 cm)</td><td>3-seater couch / sofa</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading">Material &amp; Protection</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Fabric &amp; Quilting</td><td>Soft, breathable Cotton/Polyester Blend with tight quilted stitching for lasting durability and everyday comfort.</td></tr>
+        <tr><td class="cell-spec-item">Coverage Layout</td><td>Cross-shaped drape with 40" backrest coverage, 23" armrest flaps on each side, and 13" front drop. Measure seat width arm-to-arm before ordering.</td></tr>
+        <tr><td class="cell-spec-item">Pet &amp; Daily Protection</td><td>Anti-slip lightweight design helps guard upholstery against pet hair, muddy paws, light spills, scratches, and dust.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading" style="margin-top: 1.1rem;">Care &amp; Maintenance</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Machine Wash</td><td>Machine wash cold (≤ 30°C / 86°F) on gentle cycle with similar colors.</td></tr>
+        <tr><td class="cell-spec-item">Drying &amp; Ironing</td><td>Tumble dry on low heat or hang dry. Iron on low heat if needed.</td></tr>
+        <tr><td class="cell-spec-item">Precautions</td><td>Use non-chlorine bleach only when necessary. Avoid high heat to preserve quilted stitching and print vibrancy.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>`;
+
 export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[] {
   return [
     {
@@ -409,7 +483,7 @@ export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[]
       displayName: "Throw Blanket (8 variants)",
       shopifyProductType: "Blanket",
       visualRecognitionGuide:
-        "Single standalone full-color printed throw blanket (fleece or sherpa), shown flat-lay, folded, held, or draped over a sofa/chair/bed without a hood and without black-and-white DIY coloring line art or cemetery grave tribute layout.",
+        "Single standalone full-color printed throw blanket (smooth fleece or sherpa), shown flat-lay, folded, held, or draped over a sofa/chair/bed without a hood, without woven fringe/tassel edges, and without black-and-white DIY coloring line art or cemetery grave tribute layout.",
       breadcrumbHints: ["Throws", "Throw Blankets", "Bed Blankets", "Blankets & Throws", "Fleece Blankets"],
       optionOrder: ["Material", "Size"],
       variants: buildJeminiseThrowBlanketVariants(),
@@ -419,6 +493,29 @@ export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[]
         aiCopyRules: [
           "The pipeline appends the standard Blanket Series sizing, Fleece vs Sherpa comparison, and care table; do not repeat dimensions, GSM, or washing instructions.",
           "Focus the product description on visible artwork, colors, and decorative throw blanket styling.",
+        ],
+      },
+      isActive: true,
+    },
+    {
+      profileKey: "woven-blanket",
+      displayName: "Woven Blanket (8 variants)",
+      shopifyProductType: "Woven Blanket",
+      visualRecognitionGuide:
+        "Woven tapestry-style throw blanket with visible interlaced/jacquard woven thread texture or fringed/tasseled borders along the edges, shown flat-lay or draped over a sofa/bed.",
+      breadcrumbHints: ["Woven Blankets", "Tapestry Blankets", "Throws", "Throw Blankets", "Blankets & Throws"],
+      optionOrder: ["Material", "Size"],
+      variants: buildJeminiseThrowBlanketVariants().map(variant => ({
+        ...variant,
+        code: variant.code.replace(/^BL-/, "WB-"),
+        skuSuffix: variant.skuSuffix?.replace(/^BL-/, "WB-"),
+      })),
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: THROW_BLANKET_SUFFIX_HTML,
+        aiCopyRules: [
+          "The pipeline appends the standard Blanket Series sizing and care table; do not repeat dimensions, GSM, or washing instructions.",
+          "Focus the product description on visible woven artwork, colors, and decorative throw blanket styling.",
         ],
       },
       isActive: true,
@@ -468,6 +565,41 @@ export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[]
       visualRecognitionGuide:
         "Outdoor cemetery grave blanket / memorial tribute banner laid over a gravesite or styled as a memorial tribute with 'In Loving Memory', portrait photo, dates, angel wings, or cemetery tribute layout.",
       breadcrumbHints: ["Grave Blankets", "Memorial Blankets", "Outdoor Banners", "Cemetery Decorations"],
+      optionOrder: [],
+      variants: [],
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: "",
+        aiCopyRules: [],
+      },
+      isActive: true,
+    },
+    {
+      profileKey: "sofa-cover",
+      displayName: "Sofa Cover (9 variants)",
+      shopifyProductType: "Sofa Cover",
+      visualRecognitionGuide:
+        "Fitted or draped quilted sofa slipcover, couch cover, armrest/seat cushion protector, or sectional sofa cover shown fitted over a sofa, couch, armchair, or loveseat (distinct from a loose decorative throw blanket casually tossed over one corner).",
+      breadcrumbHints: ["Sofa Slipcovers", "Slipcovers", "Sofa Covers", "Couch Covers", "Furniture Protectors"],
+      optionOrder: ["Size", "Set Options"],
+      variants: buildJeminiseSofaCoverVariants(),
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: SOFA_COVER_SUFFIX_HTML,
+        aiCopyRules: [
+          "The pipeline appends the standard Sofa Cover Series sizing, coverage layout, material, and care table; do not repeat dimensions, seat widths, or washing instructions.",
+          "Focus the product description exclusively on visible artwork, colors, patterns, and living room styling.",
+        ],
+      },
+      isActive: true,
+    },
+    {
+      profileKey: "pillow",
+      displayName: "Pillow (chưa có bảng giá/size)",
+      shopifyProductType: "Pillow",
+      visualRecognitionGuide:
+        "Standalone decorative throw pillow, cushion, or pillow cover (square, lumbar, round, or novelty-shaped) shown as the primary product on its own or styled on a sofa/bed without a matching quilt, duvet, or comforter bedding set.",
+      breadcrumbHints: ["Throw Pillows", "Throw Pillow Covers", "Decorative Pillows", "Pillows", "Cushions"],
       optionOrder: [],
       variants: [],
       descriptionTemplate: {
