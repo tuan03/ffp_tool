@@ -876,6 +876,7 @@ def publish_draft(service, store, body, actor):
 
 def publish_drafts_batch(service, store, body, actor):
     raw_gids = body.get("gids")
+    revisions = body.get("revisions")
     updated_map = body.get("updatedAtByGid") if isinstance(body.get("updatedAtByGid"), dict) else {}
     if not isinstance(raw_gids, list) or not raw_gids:
         raise HTTPException(422, "Chưa chọn sản phẩm nào để đăng bán.")
@@ -898,6 +899,10 @@ def publish_drafts_batch(service, store, body, actor):
                 continue
             if reserved or row.intent or row.status == "excluded":
                 skipped.append({"gid": gid, "reason": "Sản phẩm đang bận hoặc không còn là Draft."})
+                continue
+            if revisions is not None and (not isinstance(revisions, dict) or revisions.get(gid) != row.revision
+                                          or not isinstance(updated_map.get(gid), str) or not updated_map[gid].strip()):
+                skipped.append({"gid": gid, "reason": "Bản kiểm duyệt đã thay đổi. Hãy làm mới trước khi đăng."})
                 continue
             revision = row.revision
         try:

@@ -7,6 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from .draft_audit import install_audit
+from .amazon_sales import install_amazon_sales
 from .draft_audit_mcp import review_rpc
 from .operator_authorization import OperatorCredentials
 from .seo_cli_gateway import GatewayError, extract_mcp_error, scoped_rpc
@@ -87,6 +88,7 @@ def install_seo_cli(app, service, notify, require_actor):
         return JSONResponse({"detail": str(error)}, status_code=409)
 
     install_audit(router, service, operator)
+    install_amazon_sales(router, service, operator)
 
     @router.get("/{store}")
     def snapshot(store: str, mode: Literal["waiting", "attention"] | None = None,

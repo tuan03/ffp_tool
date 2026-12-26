@@ -1049,6 +1049,18 @@ class DraftWorkflowTests(unittest.TestCase):
             self.assertEqual(db.get(Draft, (self.store, self.gid)).status, "excluded")
             self.assertEqual(db.get(Draft, (self.store, gid2)).status, "excluded")
 
+    def test_publish_batch_skips_an_audit_changed_after_confirmation_preview(self):
+        from engine.distributed.draft_audit import publish_drafts_batch
+
+        client = self.service.gateway.request
+        client.reset_mock()
+        result = publish_drafts_batch(self.service, self.store, {
+            "gids": [self.gid], "updatedAtByGid": {self.gid: "t1"}, "revisions": {self.gid: -1},
+        }, "operator")
+        self.assertEqual(result["published"], [])
+        self.assertEqual(result["skipped"][0]["gid"], self.gid)
+        client.assert_not_called()
+
     def test_publish_draft_and_batch_enforce_customize_channel_rule_and_log_event(self):
         from engine.distributed.draft_audit import AuditEvent, Draft, publish_drafts_batch
         from sqlalchemy import select

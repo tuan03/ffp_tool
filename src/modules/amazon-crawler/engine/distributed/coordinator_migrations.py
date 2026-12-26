@@ -32,8 +32,9 @@ from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
 from .draft_audit import Draft, AuditEvent
+from .amazon_sales_models import SalesAnalysis, SalesMetric, SalesRanking
 
-MIGRATION_VERSION = 23
+MIGRATION_VERSION = 24
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -377,3 +378,7 @@ def _migrate_coordinator_connection(engine, connection) -> None:
         for model in (Draft, AuditEvent):
             model.__table__.create(connection, checkfirst=True)
         connection.execute(MIGRATIONS.insert().values(version=23))
+    if 24 not in versions:
+        for model in (SalesAnalysis, SalesMetric, SalesRanking):
+            model.__table__.create(connection, checkfirst=True)
+        connection.execute(MIGRATIONS.insert().values(version=24))

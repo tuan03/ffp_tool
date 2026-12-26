@@ -1,0 +1,36 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createAmazonSalesClient } from "../sales-client";
+
+const scope = { mode: "filtered", status: "draft", search: "", since: "", until: "" } as const;
+const run = {
+  id: "first", created: "2026-01-01T09:00:00Z", total: 1, covered: 0, marketplace: "US", scope,
+  reusable: false, source: null, asOf: null, imported: null, rows: [
+    { gid: "1", source: "amazon:B000000001:none:none", title: "Bag", rank: null, units: null,
+      reason: "missing", revenue: null, trend: null, entries: [{ asin: "B000000001" }] },
+  ],
+};
+
+test("ranking uses the store's existing authenticated Review transport and restricts reports to US 30 days", async () => {
+  const requests: { path: string; body: unknown }[] = [];
+  const client = createAmazonSalesClient("demo test", async (path, body) => {
+    requests.push({ path, body });
+    if (path.includes("?offset=")) return { runs: [run], more: false };
+    return run;
+  });
+  const created = await client.create({ gids: ["1"], scope });
+  assert.equal(created.id, run.id);
+  assert.equal((await client.history(0)).runs.length, 1);
+  assert.equal((await client.details(run.id)).rows[0].entries[0].asin, "B000000001");
+  const input = { source: "xray", asOf: "2026-01-01", files: [{ name: "x.csv", content: "aA==" }], allowGeneric: false } as const;
+  await client.importReports(run.id, input);
+  assert.deepEqual(requests[3], { path: "/drafts/amazon-sales/first/reports", body: { ...input, marketplace: "US", days: 30 } });
+  assert.equal(client.exportLink(run.id, true), "/api/v1/operator/seo-cli/demo%20test/drafts/amazon-sales/first/export?missing=true");
+  assert.match(client.rankingLink(run.id, 25), /first\/ranking.xlsx\?percent=25$/);
+});
+
+test("a malformed response is reported without exposing the transport payload", async () => {
+  const client = createAmazonSalesClient("demo", async () => ({ ...run, marketplace: "other" }));
+  await assert.rejects(client.details("first"), /Không đọc được/);
+});

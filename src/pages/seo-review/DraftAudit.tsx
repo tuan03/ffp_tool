@@ -2,8 +2,17 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
 import { AppIcon } from "../../shared/components/AppIcon";
+
+import { AmazonSalesPanel } from "./AmazonSalesPanel";
+import type { SalesView } from "./AmazonSalesPanel";
+import { summarizeSalesScope } from "./amazon-sales";
+import type { SalesCard } from "./amazon-sales";
+import { selectDraftScope } from "./draft-visibility";
 import { DraftDialog } from "./DraftDialog";
 import type { DialogAction } from "./DraftDialog";
+import { SyncDatePicker } from "./SyncDatePicker";
+import { getSyncDates, matchesSyncDates } from "./sync-date";
+import type { SyncDateFilter } from "./sync-date";
 
 const finding = z.object({
   id: z.string(),
@@ -159,6 +168,10 @@ const button =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-700 shadow-2xs transition hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800";
 const primary =
   "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-blue-700 disabled:opacity-40";
+const outlineAction =
+  "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border bg-white px-2.5 text-xs font-medium transition disabled:opacity-40 dark:bg-slate-900";
+const reviewButton = outlineAction + " border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-300 dark:hover:bg-blue-950";
+const publishButton = outlineAction + " border-emerald-200 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950";
 const input =
   "h-8 min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-800 shadow-2xs transition focus:border-blue-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
 const panel = "rounded-xl border border-slate-200/90 bg-white p-4 shadow-2xs dark:border-slate-700 dark:bg-slate-900";
@@ -323,8 +336,8 @@ export function DraftAudit({
   const [search, setSearch] = useState("");
   const [origin, setOrigin] = useState("");
   const [status, setStatus] = useState("draft");
-  const [from, setFrom] = useState("");
-  const [until, setUntil] = useState("");
+  const [syncFilter, setSyncFilter] = useState<SyncDateFilter>({ preset: "all" });
+  const syncDates = getSyncDates(syncFilter, new Date());
   const sequence = useRef(0);
   const catalogVersion = useRef("");
 
@@ -421,6 +434,8 @@ export function DraftAudit({
   const [loadingLive, setLoadingLive] = useState(false);
   const [liveError, setLiveError] = useState(false);
   const [options, setOptions] = useState(false);
+  const [salesView, setSalesView] = useState<SalesView>("background");
+  const isSalesOpen = salesView !== "background";
   const [page, setPage] = useState(1);
   const [version, setVersion] = useState(0);
   const catalogSize = catalog?.rows.length;
@@ -474,37 +489,40 @@ export function DraftAudit({
       : row;
   });
 
-  const inDraft = all.filter((row) => live?.get(row.gid)?.status === "DRAFT");
+  const { drafts: inDraft, rows: scopedRows, phase } = selectDraftScope({
+    catalog: all, shopify: live, filter: status, hasShopifyError: liveError,
+  });
+  const searchTerm = search.trim().toLowerCase();
+  const matchesFilters = (row: Row) =>
+    matchesSyncDates(row.synced, syncDates) &&
+    row.source.toLowerCase().includes(origin) &&
+    (!searchTerm || [row.title, row.gid, row.source, ...(row.report.collections ?? [])]
+      .join(" ")
+      .toLowerCase()
+      .includes(searchTerm));
+  const filteredDrafts = inDraft.filter(matchesFilters);
   const buckets = [
-    ["draft", "Draft", inDraft.length],
-    ["waiting", "Chờ duyệt", inDraft.filter((r) => ["waiting", "stale", "busy"].includes(state(r))).length],
-    ["issues", "Cần xem", inDraft.filter((r) => ["proposed", "attention", "uncertain"].includes(state(r))).length],
-    ["passed", "Đạt", inDraft.filter((r) => state(r) === "passed").length],
+    ["draft", "Draft", filteredDrafts.length],
+    ["waiting", "Chờ duyệt", filteredDrafts.filter((r) => ["waiting", "stale", "busy"].includes(state(r))).length],
+    ["issues", "Cần xem", filteredDrafts.filter((r) => ["proposed", "attention", "uncertain"].includes(state(r))).length],
+    ["passed", "Đạt", filteredDrafts.filter((r) => state(r) === "passed").length],
   ] as const;
-
-  const rows = all.filter(
-    (row) =>
-      (!from || date(row) >= from) &&
-      (!until || date(row) <= until) &&
-      row.source.toLowerCase().includes(origin) &&
-      [row.title, row.gid, row.source, ...(row.report.collections ?? [])]
-        .join(" ")
-        .toLowerCase()
-        .includes(search.trim().toLowerCase()),
-  );
+  const rows = status === "all" || status === "excluded" ? scopedRows.filter(matchesFilters) : filteredDrafts;
 
   const visible = rows.filter((row) => {
     const s = state(row);
-    if (status === "all") return true;
-    if (status === "excluded") return s === "excluded";
-    if (s === "excluded") return false;
+    if (status === "all" || status === "excluded") return true;
     if (status === "issues") return ["proposed", "attention", "uncertain"].includes(s);
     if (status === "waiting") return ["waiting", "stale", "busy"].includes(s);
     return status === "draft" || s === status;
   });
 
   const eligible = visible.filter((r) => !["busy", "excluded", "uncertain"].includes(state(r)) && !savingGids[r.gid]);
-  const selected = eligible.filter((r) => selection.includes(r.gid));
+  const selectedIds = new Set(selection);
+  const selected = eligible.filter((r) => selectedIds.has(r.gid));
+  const salesScope = summarizeSalesScope(visible, selection, (gid) => live?.get(gid)?.status === "DRAFT");
+  const salesCount = salesScope[salesScope.defaultMode].length;
+  const salesBlocked = !live || liveError || loadingLive || busy || Object.keys(savingGids).length > 0;
   const pending = eligible.filter((r) => ["waiting", "stale"].includes(state(r)));
   const hasAutoApplicableProposal = (row: Row) =>
     ["proposed", "attention"].includes(state(row)) &&
@@ -529,10 +547,66 @@ export function DraftAudit({
   const items = visible.slice((activePage - 1) * size, activePage * size);
   const active = items.find((row) => row.gid === focus) ?? items[0];
 
+  const salesCards = new Map<string, SalesCard>();
+  const byGid = new Map<string, Row>();
+  if (isSalesOpen) {
+    for (const row of all) {
+      if (!row.source.toLowerCase().startsWith("amazon:")) continue;
+      const key = state(row);
+      byGid.set(row.gid, row);
+      salesCards.set(row.gid, {
+        title: row.title, image: row.report.image, state: key,
+        label: !live?.has(row.gid) ? "Chưa xác minh" : states[key] ?? "Cần xem",
+        ready: isVerifiedLiveDraft(row) && row.status !== "excluded",
+      });
+    }
+  }
+  function salesRows(gids: string[]): Row[] {
+    return gids.flatMap((gid) => {
+      const row = byGid.get(gid);
+      return row && salesCards.get(gid)?.ready ? [row] : [];
+    });
+  }
+  function inspectSalesDraft(gid: string) {
+    let index = visible.findIndex((row) => row.gid === gid);
+    if (index < 0) {
+      index = all.findIndex((row) => row.gid === gid);
+      if (index < 0) return;
+      setStatus("all");
+      setOrigin("");
+      setSearch("");
+      setSyncFilter({ preset: "all" });
+    }
+    setPage(Math.floor(index / size) + 1);
+    setFocus(gid);
+    setSalesView("background");
+  }
+
   function changeStatus(next: string) {
     setStatus(next);
     setPage(1);
     setFocus("");
+  }
+
+  function handleSyncFilter(next: SyncDateFilter) {
+    setSyncFilter(next);
+    setPage(1);
+  }
+
+  function handleOpenSales() {
+    setSalesView(salesScope.defaultMode);
+    setNotice("");
+    reload();
+  }
+
+  function handleImportHistory() {
+    void run(async () => {
+      const receipt = z.object({ added: z.number() }).parse(await request("/drafts/import", {}));
+      setNotice(receipt.added
+        ? "Đã bổ sung " + receipt.added + " sản phẩm từ lịch sử FFP vào SEO Review."
+        : "Không có sản phẩm nào cần bổ sung từ lịch sử FFP.");
+      reload();
+    });
   }
 
   function reload() {
@@ -965,9 +1039,13 @@ export function DraftAudit({
     });
   }
 
-  function publishSelectedDrafts(targets: Row[]) {
+  function publishSelectedDrafts(targets: Row[], onPublished?: (published: string[]) => void) {
     if (!targets.length) return;
+    const passed = targets.filter((row) => state(row) === "passed").length;
+    const waiting = targets.filter((row) => state(row) === "waiting").length;
+    const warnings = targets.length - passed - waiting;
     const gids = targets.map((r) => r.gid);
+    const revisions = Object.fromEntries(targets.map((row) => [row.gid, row.revision]));
     const updatedAtByGid: Record<string, string> = {};
     let withCustomizeCount = 0;
     let withoutCustomizeCount = 0;
@@ -983,6 +1061,13 @@ export function DraftAudit({
       tone: "success",
       content: (
         <>
+          <div className="space-y-1">
+            <strong>Store {store}</strong>
+            <p>Đạt {passed} · Chưa duyệt {waiting} · Còn cảnh báo hoặc cần duyệt lại {warnings}</p>
+            {targets.length > passed && <p className="text-amber-700 dark:text-amber-300">
+              {targets.length - passed} mẫu chưa được xác nhận đạt. Nếu tiếp tục, các mẫu này cũng sẽ được đăng bán.
+            </p>}
+          </div>
           <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
             <p className="font-semibold">Tự động phân kênh theo quy tắc store:</p>
             <ul className="list-disc space-y-0.5 pl-5 text-xs">
@@ -997,18 +1082,17 @@ export function DraftAudit({
             </ul>
           </div>
           <ul className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-700">
-            {targets.slice(0, 20).map((row) => {
+            {targets.map((row) => {
               const hasCust = live?.get(row.gid)?.hasCustomize;
               return (
                 <li key={row.gid} className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium">{row.title}</span>
+                  <span className="min-w-0 font-medium">{row.title} <span className={sub}>· {states[state(row)]}</span></span>
                   <span className={sub + " shrink-0"}>
                     {hasCust === true ? "Có Customize · trừ Shop" : hasCust === false ? "Không Customize · tất cả kênh" : "#" + shortId(row)}
                   </span>
                 </li>
               );
             })}
-            {targets.length > 20 && <li className={sub}>… và {targets.length - 20} sản phẩm khác</li>}
           </ul>
         </>
       ),
@@ -1021,9 +1105,10 @@ export function DraftAudit({
           });
           try {
             const receipt = batchPublishSchema.parse(
-              await request("/drafts/publish-batch", { gids, updatedAtByGid }),
+              await request("/drafts/publish-batch", { gids, updatedAtByGid, revisions }),
             );
             setSelection((prev) => prev.filter((id) => !receipt.published.includes(id)));
+            onPublished?.(receipt.published);
             const parts: string[] = [];
             if (receipt.published.length > 0) {
               const detailParts: string[] = [];
@@ -1033,16 +1118,17 @@ export function DraftAudit({
                 `đã đăng bán Active ${receipt.published.length} sản phẩm${detailParts.length ? ` (${detailParts.join(", ")})` : ""}`,
               );
             }
-            if (receipt.skipped.length > 0) parts.push(`bỏ qua ${receipt.skipped.length} sản phẩm`);
+            if (receipt.skipped.length > 0) parts.push(`bỏ qua ${receipt.skipped.length} sản phẩm (${receipt.skipped[0].reason})`);
             if (parts.length > 0) setNotice(`✓ ${parts.join(" · ")}.`);
             if (receipt.failed.length > 0) {
               const first = receipt.failed[0];
               setError(
                 `Không đăng bán được ${receipt.failed.length} sản phẩm${first ? ` (ví dụ #${first.gid.split("/").pop() ?? ""}: ${first.reason})` : ""}.`,
               );
-            } else if (receipt.partialChannels.length > 0) {
-              setError(
-                `${receipt.partialChannels.length} sản phẩm đã chuyển Active nhưng có kênh bán chưa đăng được. Kiểm tra Lịch sử để xem chi tiết.`,
+            }
+            if (receipt.partialChannels.length > 0) {
+              setError((previous) =>
+                [previous, `${receipt.partialChannels.length} sản phẩm đã chuyển Active nhưng có kênh bán chưa đăng được. Kiểm tra Lịch sử để xem chi tiết.`].filter(Boolean).join(" "),
               );
             }
           } finally {
@@ -1511,7 +1597,7 @@ export function DraftAudit({
               <div className="flex shrink-0 items-center gap-1.5">
                 <button
                   type="button"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800 disabled:opacity-35 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                  className={publishButton}
                   disabled={busy || !canDelete}
                   title="Chuyển Active & đăng kênh tự động (không Customize: gồm Shop app · có Customize: trừ Shop app)"
                   onClick={() => publishSingleDraft(row)}
@@ -1643,7 +1729,7 @@ export function DraftAudit({
               {s !== "excluded" && canDelete && (
                 <button
                   type="button"
-                  className="inline-flex h-8 items-center rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900"
+                  className={publishButton}
                   onClick={() => publishSingleDraft(row)}
                 >
                   Đăng bán ngay
@@ -1704,13 +1790,70 @@ export function DraftAudit({
     );
   }
 
+  const salesButton = (
+    <button
+      type="button"
+      className="inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-lg bg-[#6043a3] px-3 text-xs font-semibold text-white tabular-nums shadow-2xs transition enabled:hover:bg-[#50358f] focus-visible:outline-offset-2 focus-visible:outline-[#6043a3] disabled:cursor-not-allowed disabled:opacity-45 max-sm:w-full dark:bg-[#7455ba]"
+      disabled={salesBlocked || !salesCount}
+      title={selection.length ? "Chỉ phân tích Draft Amazon đã chọn trong bộ lọc" : "Phân tích Draft Amazon trên tất cả các trang khớp bộ lọc"}
+      onClick={handleOpenSales}
+    >
+      <AppIcon name="chart" className="size-4" />
+      Phân tích bán chạy ({live ? salesCount : "–"})
+    </button>
+  );
+
   return (
     <section className="space-y-3 text-sm">
+      {liveError && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200" role="alert">
+          {live
+            ? "Không thể làm mới Shopify. Đang hiển thị trạng thái đã xác minh gần nhất."
+            : "Chưa xác minh được trạng thái sản phẩm trên Shopify. Hãy bấm Làm mới Shopify để thử lại."}
+        </p>
+      )}
+      {error && (
+        <p className="rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300" role="alert">
+          {error}
+        </p>
+      )}
+      {notice && (
+        <p className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300" role="status">
+          {notice}
+        </p>
+      )}
+        <fieldset className="min-w-0" hidden={!isSalesOpen} disabled={busy || Object.keys(savingGids).length > 0}>
+          <AmazonSalesPanel
+            store={store}
+            request={request}
+            view={salesView}
+            onViewChange={setSalesView}
+            scope={salesScope}
+            filters={{ ...syncDates, search, status }}
+            syncFilter={syncFilter}
+            onSyncFilter={handleSyncFilter}
+            cards={salesCards}
+            blocked={salesBlocked}
+            onBack={(showFilters) => { setSalesView("background"); if (showFilters) setOptions(true); }}
+            onInspect={inspectSalesDraft}
+            onPublish={(gids, done) => publishSelectedDrafts(salesRows(gids), done)}
+            onAssign={(gids) => assign(salesRows(gids))}
+            canAssign={Boolean(current && !current.disabled)}
+            agentPicker={<select className={input + " max-w-48 truncate"} aria-label="Máy duyệt AI" value={current?.key ?? ""}
+              onChange={(event) => setLane(event.target.value)}>
+              <option value="">Chọn máy và CLI</option>
+              {lanes.map((machine) => <option key={machine.key} value={machine.key} disabled={machine.disabled}>
+                {machine.machine.name} · {machine.runner.toUpperCase()}{machine.disabled ? " · Chưa sẵn sàng" : ""}
+              </option>)}
+            </select>}
+          />
+        </fieldset>
+      {!isSalesOpen && <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label="Lọc trạng thái Draft"
-          className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1 dark:border-slate-800 dark:bg-slate-900"
+          className="grid w-full grid-cols-2 items-center gap-1 rounded-xl border border-slate-200/80 bg-slate-100/80 p-1 max-[19rem]:grid-cols-1 min-[520px]:inline-flex min-[520px]:w-auto min-[520px]:flex-wrap dark:border-slate-800 dark:bg-slate-900"
         >
           {buckets.map(([key, name, total]) => {
             const isActive = status === key;
@@ -1730,7 +1873,7 @@ export function DraftAudit({
                 aria-selected={isActive}
                 onClick={() => changeStatus(key)}
                 className={
-                  "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition " +
+                  "inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-medium transition max-[520px]:gap-1.5 max-[520px]:px-2 " +
                   (isActive
                     ? "bg-white text-slate-900 shadow-2xs ring-1 ring-slate-200/80 dark:bg-slate-800 dark:text-white dark:ring-slate-700"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100")
@@ -1740,7 +1883,7 @@ export function DraftAudit({
                 <span>{name}</span>
                 <span
                   className={
-                    "rounded-md px-1.5 py-0.2 text-[11px] font-semibold tabular-nums " +
+                    "rounded-md px-1.5 py-0.2 text-[11px] font-semibold tabular-nums max-[520px]:ml-auto " +
                     (isActive
                       ? "bg-slate-100 text-slate-800 dark:bg-slate-700 dark:text-slate-100"
                       : "text-slate-500 dark:text-slate-400")
@@ -1753,11 +1896,12 @@ export function DraftAudit({
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-sm:w-full max-sm:gap-1">
+          <SyncDatePicker filter={syncFilter} onChange={handleSyncFilter} />
           {visibleApplicable.length > 0 && selected.length === 0 && (
             <button
               type="button"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300"
+              className={button}
               disabled={busy || Object.keys(savingGids).length > 0}
               onClick={() => void applyBatchProposals(visibleApplicable)}
             >
@@ -1766,7 +1910,7 @@ export function DraftAudit({
             </button>
           )}
           <button
-            className={quiet}
+            className={quiet + " max-sm:ml-auto"}
             title="Cập nhật Draft từ Shopify"
             aria-label="Làm mới Shopify"
             type="button"
@@ -1776,30 +1920,17 @@ export function DraftAudit({
             <AppIcon name="refresh" className={"size-3.5 " + (loadingLive ? "animate-spin" : "")} />
           </button>
           <button
-            className={button}
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const receipt = z.object({ added: z.number() }).parse(await request("/drafts/import", {}));
-                setNotice("Đã ghi nhận " + receipt.added + " sản phẩm từ lịch sử FFP.");
-                reload();
-              })
-            }
-          >
-            Nhập lịch sử sync
-          </button>
-          <button
             className={
               options
                 ? "inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-100 px-2.5 text-xs font-semibold text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-slate-100"
                 : button
             }
             type="button"
+            title="Tùy chọn"
             aria-expanded={options}
             onClick={() => setOptions(!options)}
           >
-            <AppIcon name="settings" className="size-3.5" /> Tùy chọn
+            <AppIcon name="settings" className="size-3.5" /> <span className="max-[405px]:sr-only">Tùy chọn</span>
           </button>
         </div>
       </div>
@@ -1839,31 +1970,10 @@ export function DraftAudit({
                 <option value="etsy">Etsy</option>
               </select>
             </label>
-            <label className="space-y-1">
-              <span className={sub + " block"}>Đồng bộ từ</span>
-              <input
-                type="date"
-                className={input}
-                value={from}
-                onChange={(e) => {
-                  setFrom(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </label>
-            <label className="space-y-1">
-              <span className={sub + " block"}>Đến</span>
-              <input
-                type="date"
-                className={input}
-                value={until}
-                onChange={(e) => {
-                  setUntil(e.target.value);
-                  setPage(1);
-                }}
-              />
-            </label>
             <div className="ml-auto flex flex-wrap items-center gap-2">
+              <button type="button" className={button} disabled={busy} onClick={() => setSalesView("history")}>
+                Lịch sử phân tích
+              </button>
               <button type="button" className={button} onClick={showHistory}>
                 Lịch sử SEO
               </button>
@@ -1887,6 +1997,12 @@ export function DraftAudit({
                 Thêm quy tắc
               </button>
             </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={button} disabled={busy} onClick={handleImportHistory}>
+              Bổ sung sản phẩm từ lịch sử FFP
+            </button>
+            <span className={sub}>Quét toàn bộ lịch sử của store, chỉ thêm sản phẩm còn thiếu vào SEO Review. Không ghi lên Shopify.</span>
           </div>
           {catalog?.rules.map((r) => (
             <div className="flex items-center gap-3 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-slate-800/60" key={r.id}>
@@ -1965,41 +2081,29 @@ export function DraftAudit({
           </div>
         ))}
 
-      {liveError && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200" role="alert">
-          Chưa cập nhật được Draft từ Shopify. Đang hiển thị dữ liệu FFP gần nhất.
-        </p>
-      )}
-      {error && (
-        <p className="rounded-lg border border-red-200 bg-red-50/80 px-3 py-2 text-xs text-red-700 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300" role="alert">
-          {error}
-        </p>
-      )}
-      {notice && (
-        <p className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300" role="status">
-          {notice}
-        </p>
-      )}
+      </>}
 
-      <div className={"overflow-hidden rounded-xl border bg-white shadow-xs dark:bg-slate-900 " + border}>
+      {!isSalesOpen && <div className={"overflow-hidden rounded-xl border bg-white shadow-xs dark:bg-slate-900 " + border}>
         {selected.length > 0 ? (
           <div className={"flex flex-wrap items-center justify-between gap-2 border-b bg-slate-50/90 px-3.5 py-2.5 dark:bg-slate-800/60 " + border}>
-            <div className="flex items-center gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
               <span className="font-semibold text-slate-900 dark:text-slate-100">
                 Đã chọn {selected.length} sản phẩm
               </span>
+              {salesCount < selected.length && <span className={sub}>{salesCount} Amazon</span>}
               <button
                 type="button"
-                className="font-medium text-slate-500 hover:text-slate-900 hover:underline dark:text-slate-400 dark:hover:text-slate-100"
+                className="min-h-8 px-1 font-medium text-slate-500 hover:text-slate-900 hover:underline dark:text-slate-400 dark:hover:text-slate-100"
                 onClick={() => setSelection([])}
               >
                 Bỏ chọn
               </button>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="grid w-full grid-cols-2 items-center gap-1.5 max-sm:[&>button:first-child]:col-span-full max-sm:[&>button:last-child]:col-span-full max-[19rem]:grid-cols-1 sm:flex sm:w-auto sm:flex-wrap">
+              {salesButton}
               <button
                 type="button"
-                className={button}
+                className={reviewButton}
                 disabled={busy || !current || current.disabled}
                 onClick={() => assign(selected)}
               >
@@ -2008,7 +2112,7 @@ export function DraftAudit({
               {selectedApplicable.length > 0 && (
                 <button
                   type="button"
-                  className={primary}
+                className={button}
                   disabled={busy || Object.keys(savingGids).length > 0}
                   onClick={() => void applyBatchProposals(selectedApplicable)}
                 >
@@ -2020,7 +2124,7 @@ export function DraftAudit({
                 <>
                   <button
                     type="button"
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-slate-900 px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-slate-800 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
+                    className={publishButton}
                     disabled={busy || Object.keys(savingGids).length > 0}
                     title="Không Customize: Active + gồm Shop app · Có Customize: Active + trừ Shop app"
                     onClick={() => publishSelectedDrafts(selectedLiveDrafts)}
@@ -2029,7 +2133,7 @@ export function DraftAudit({
                   </button>
                   <button
                     type="button"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-transparent px-2.5 text-xs font-medium text-red-600 transition hover:border-red-200 hover:bg-red-50 disabled:opacity-40 dark:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/50"
+                    className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-transparent px-2.5 text-xs font-medium text-red-600 transition hover:border-red-200 hover:bg-red-50 disabled:opacity-40 dark:text-red-400 dark:hover:border-red-900 dark:hover:bg-red-950/50"
                     disabled={busy || Object.keys(savingGids).length > 0}
                     onClick={() => deleteSelectedDrafts(selectedLiveDrafts)}
                   >
@@ -2051,9 +2155,14 @@ export function DraftAudit({
                 setPage(1);
               }}
             />
-            <div className="flex flex-wrap items-center gap-1.5">
+            {selection.length > 0 && (
+              <button type="button" className={quiet} onClick={() => setSelection([])}>
+                Bỏ chọn {selection.length} mẫu ngoài bộ lọc
+              </button>
+            )}
+            <div className="flex flex-wrap items-center gap-1.5 max-sm:w-full">
               <select
-                className={input + " max-w-64 truncate"}
+                className={input + " max-w-64 truncate max-sm:max-w-none max-sm:flex-1"}
                 aria-label="Máy và CLI"
                 value={current?.key ?? ""}
                 onChange={(e) => setLane(e.target.value)}
@@ -2099,7 +2208,7 @@ export function DraftAudit({
               />
               <button
                 type="button"
-                className={primary}
+                className={reviewButton + " max-sm:w-full"}
                 disabled={
                   busy ||
                   !current ||
@@ -2116,11 +2225,21 @@ export function DraftAudit({
                   : "Giao AI duyệt"}
               </button>
             </div>
+            {salesButton}
           </div>
         )}
 
-        {!catalog ? (
-          <p className="p-8 text-center text-xs text-slate-500">Đang tải danh sách…</p>
+        {!catalog || phase === "checking" ? (
+          <div role="status" aria-busy="true" className="flex min-h-80 items-center justify-center gap-2 p-8 text-xs text-slate-500 dark:text-slate-400">
+            <Spinner />
+            {catalog ? "Đang kiểm tra Draft trên Shopify…" : "Đang tải danh sách…"}
+          </div>
+        ) : phase === "unavailable" ? (
+          <div className="flex min-h-80 items-center justify-center p-8">
+            <button type="button" className={button} disabled={busy || loadingLive} onClick={reload}>
+              Thử lại kết nối Shopify
+            </button>
+          </div>
         ) : (
           <div className="grid min-h-80 lg:grid-cols-[minmax(290px,32%)_minmax(0,1fr)]">
             <aside
@@ -2146,7 +2265,7 @@ export function DraftAudit({
                       type="button"
                       aria-label="Trang trước"
                       disabled={activePage <= 1}
-                      className={quiet + " h-6 px-1.5"}
+                      className={quiet + " min-w-8"}
                       onClick={() => setPage(activePage - 1)}
                     >
                       ‹
@@ -2158,7 +2277,7 @@ export function DraftAudit({
                       type="button"
                       aria-label="Trang sau"
                       disabled={activePage >= pages}
-                      className={quiet + " h-6 px-1.5"}
+                      className={quiet + " min-w-8"}
                       onClick={() => setPage(activePage + 1)}
                     >
                       ›
@@ -2181,7 +2300,7 @@ export function DraftAudit({
                     type="checkbox"
                     aria-label={"Chọn " + row.title}
                     disabled={!eligible.includes(row)}
-                    checked={selection.includes(row.gid)}
+                    checked={selectedIds.has(row.gid)}
                     onChange={(e) =>
                       setSelection(
                         e.target.checked ? [...selection, row.gid] : selection.filter((id) => id !== row.gid),
@@ -2214,9 +2333,11 @@ export function DraftAudit({
                 renderProduct(active)
               ) : (
                 <div className="flex h-full min-h-60 items-center justify-center p-10 text-center text-xs text-slate-500">
-                  {catalog.rows.length
-                    ? "Không có sản phẩm phù hợp với bộ lọc."
-                    : "Chọn Nhập lịch sử sync để lấy các sản phẩm FFP đã đồng bộ."}
+                  {!catalog.rows.length
+                    ? "Nếu đã từng sync, vào Tùy chọn và chọn Bổ sung sản phẩm từ lịch sử FFP."
+                    : status === "draft" && !inDraft.length
+                      ? "Không có sản phẩm FFP nào đang ở trạng thái Draft trên Shopify."
+                      : "Không có sản phẩm phù hợp với bộ lọc."}
                 </div>
               )}
             </div>
@@ -2232,7 +2353,7 @@ export function DraftAudit({
           </div>
           {live && <span className="tabular-nums">{inDraft.length} sản phẩm Draft trên Shopify</span>}
         </footer>
-      </div>
+      </div>}
       {modal && <DraftDialog action={modal} close={() => setModal(undefined)} />}
     </section>
   );
