@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+
+import { PGlite } from "@electric-sql/pglite";
+
+import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
+import { resolveStoreProfile } from "../../src/modules/seo-content";
+import { getQueueSchemaSql } from "../custom-gpt-seo/postgres-database";
+import { ProductProfileRepository } from "../product-profiles";
+import { SeoWorkerRepository } from "../seo-worker/repository";
+import { createWorkerWorkflowEngine } from "../seo-worker/workflow-engine";
+
+function createPgliteDb(pg: PGlite) {
+  return {
+    transaction: <T>(operation: (sql: { query: (text: string, values?: readonly unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }) => Promise<T>) =>
+      pg.transaction(tx =>
+        operation({
+          query: async (sql, values) => ({
+            rows: (await tx.query<Record<string, unknown>>(sql, values ? [...values] : undefined)).rows,
+          }),
+        }),
+      ),
+  };
+}
+
+test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parity, AI visual match, and new product type report", async () => {
+  const pg = await PGlite.create();
+  try {
+    await pg.exec(getQueueSchemaSql("public"));
+    const db = createPgliteDb(pg);
+    const profilesRepo = new ProductProfileRepository(db);
+    const workerRepo = new SeoWorkerRepository(db);
+
+    // 1. Jeminise starter seed parity (7 profiles: Quilt 15v, Duvet 12v, Comforter 20v, Throw 8v, Coloring 4v, Hooded 6v, Grave 0v)
+    const jeminiseProfiles = await profilesRepo.ensureStoreDefaultsSeeded("jeminise");
+    assert.equal(jeminiseProfiles.length, 7);
+    const byKey = new Map(jeminiseProfiles.map(p => [p.profileKey, p]));
+    assert.equal(byKey.get("quilt-set")?.variants.length, 15);
+    assert.equal(byKey.get("duvet-cover-set")?.variants.length, 12);
+    assert.equal(byKey.get("comforter-set")?.variants.length, 20);
+    assert.equal(byKey.get("throw-blanket")?.variants.length, 8);
+    assert.equal(byKey.get("coloring-blanket")?.variants.length, 4);
+    assert.equal(byKey.get("hooded-blanket")?.variants.length, 6);
+    assert.equal(byKey.get("grave-blanket")?.variants.length, 0);
+    assert.match(byKey.get("coloring-blanket")?.descriptionTemplate.prefixHtml ?? "", /DIY Coloring Blanket/);
+    assert.match(byKey.get("quilt-set")?.descriptionTemplate.suffixHtml ?? "", /Quilt Set/);
+
+    // 2. Store B is completely independent even when selling a product with the same profileKey ("throw-blanket")
+    await profilesRepo.upsertProfile("store-b", {
+      profileKey: "throw-blanket",
+      displayName: "Store B Luxury Throw",
+      shopifyProductType: "Luxury Blanket",
+      visualRecognitionGuide: "Heavy knit throw blanket.",
+      breadcrumbHints: ["Throws"],
+      optionOrder: ["Size"],
+      variants: [
+        { code: "ONE", options: { Size: "One Size (60x80)" }, price: 99.0, currency: "USD" },
+      ],
+      descriptionTemplate: {
+        prefixHtml: "<p>Store B exclusive knit.</p>",
+        suffixHtml: "<p>Dry clean only.</p>",
+        aiCopyRules: ["Mention Store B knit aesthetic."],
+      },
+      isActive: true,
+    });
+    const storeBProfiles = await profilesRepo.listProfiles("store-b");
+    assert.equal(storeBProfiles.length, 1);
+    assert.equal(storeBProfiles[0]?.variants[0]?.price, 99);
+    const jeminiseAfter = await profilesRepo.listProfiles("jeminise");
+    assert.equal(jeminiseAfter.find(p => p.profileKey === "throw-blanket")?.variants.length, 8);
+
+    // 3. Direct MCP v2 AI visual classification:
+    //    Job 1: Blanket with keyword-stuffed title ("Books Bedding") + leaf breadcrumb "Throws" -> AI matches "blanket"
+    //    Job 2: Ceramic Coffee Mug not in Jeminise profiles -> AI reports NEW_PRODUCT_PROFILE_REQUIRED
+    const storeProfile = resolveStoreProfile({ storeId: "jeminise", siteDomain: "jeminise.com" });
+    assert.ok(storeProfile);
+
+    const makeJob = (id: string, sourceIdentity: string, categories: string[]): GptSeoJob => ({
+      id,
+      storeId: "jeminise",
+      source: "amazon",
+      sourceIdentity,
+      status: "PENDING",
+      inputHash: `hash-${id}`,
+      createdAt: id === "job-blanket" ? 1000 : 2000,
+      updatedAt: id === "job-blanket" ? 1000 : 2000,
+      settings: { provider: "codex_mcp", batchSize: 1, version: 1, language: "en-US", instructions: "" },
+      checkpoints: {},
+      input: {
+        niche: "Bedding",
+        storeProfile,
+        images: [{ id: "img-1", url: "https://cdn.shopify.com/img-1.jpg" }],
+      },
+      original: {
+        categories,
+        leafCategory: categories[categories.length - 1],
+        crawlerClassificationMode: "automatic",
+      },
+      execution: {
+        storeId: "jeminise",
+        source: "amazon",
+        sourceIdentity,
+        providerId: "codex_mcp",
+        pipelineVersion: "seo-worker-v2",
+        originalSnapshot: {
+          categories,
+          leafCategory: categories[categories.length - 1],
+          productProfileResolution: "pending_ai",
+          crawlerClassificationMode: "automatic",
+          variants: [],
+        },
+      },
+    });
+
+    const jobBlanket = makeJob("job-blanket", "amazon:B0BB96K6H8:color:book", [
+      "Home & Kitchen",
+      "Bedding",
+      "Kids' Bedding",
+      "Blankets & Throws",
+      "Throws",
+    ]);
+    const jobMug = makeJob("job-mug", "amazon:B0MUG00001:color:white", [
+      "Home & Kitchen",
+      "Kitchen & Dining",
+      "Dining & Entertaining",
+      "Glassware & Drinkware",
+      "Coffee Mugs",
+    ]);
+
+    for (const j of [jobBlanket, jobMug]) {
+      await pg.query(
+        "INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ($1,$2,$3,'PENDING',$4,$5,'codex_mcp')",
+        [j.id, j.storeId, `dedup-${j.id}`, JSON.stringify(j), j.createdAt],
+      );
+    }
+
+    await workerRepo.enableStore("jeminise");
+    const issued = await workerRepo.issueToken({ storeId: "jeminise", workerId: "w-1", createdBy: "op" });
+
+    const leafCat = {
+      id: "gid://shopify/TaxonomyCategory/hg-blankets",
+      name: "Blankets",
+      fullName: "Home & Garden > Linens & Bedding > Bedding > Blankets",
+      isLeaf: true,
+    };
+    const engine = createWorkerWorkflowEngine(workerRepo, {
+      checkSource: async () => undefined,
+      downloadImage: async () => ({ bytes: Buffer.from("fake-png"), contentType: "image/png", extension: "png" }),
+      research: async seeds => Object.fromEntries(seeds.map(s => [s, [s]])),
+      checkKeywords: async kws => ({
+        revision: 1,
+        previousKeywords: [],
+        conflicts: kws.map(k => ({ keyword: k, matches: [] })),
+        semanticMode: "local_with_gpt_review" as const,
+      }),
+      taxonomyCategorySearch: async () => [leafCat],
+      taxonomyCategoryResolve: async () => leafCat,
+      classificationCatalog: async () => ({
+        storeId: "jeminise",
+        collections: [],
+        productTypes: ["Bedding", "Blanket"],
+      }),
+      loadProductProfiles: sId => profilesRepo.ensureStoreDefaultsSeeded(sId),
+    });
+
+    // Claim Job 1 -> receives lightweight productProfileCatalog + leafBreadcrumb "Throws" (NOT 47 variants!)
+    const claim1 = await engine.claimWorkspace(issued.token, randomUUID(), { storeId: "jeminise", targetCount: 2 });
+    assert.equal(claim1.envelope.stage, "OBSERVE_AND_ANALYZE");
+    const ws1 = claim1.envelope.workspace as {
+      productProfileCatalog?: readonly { profileKey: string; variants?: unknown }[];
+      sourceBreadcrumb?: { leafBreadcrumb: string; fullBreadcrumb: string };
+    };
+    assert.equal(ws1.productProfileCatalog?.length, 7);
+    assert.equal(ws1.productProfileCatalog?.[0]?.variants, undefined, "Never send full variant matrices to AI context");
+    assert.equal(ws1.sourceBreadcrumb?.leafBreadcrumb, "Throws");
+
+    // AI visually classifies Job 1 as "throw-blanket" -> Server compiles 8 variants + locks fixedProductType="Blanket"
+    const analyze1 = await engine.analyzeAndResearch(issued.token, claim1.envelope.workToken ?? "", randomUUID(), {
+      analysis: {
+        physicalProductIdentity: "Throw Blanket",
+        visualEntities: "book lover quote illustration on soft fleece throw blanket",
+        sceneContext: "flat lay blanket",
+        identityCandidates: ["throw blanket", "fleece blanket"],
+        excludedSceneEntities: [],
+        confidence: 0.95,
+        reviewRequired: false,
+        typography: { visibleTexts: [], customizationSampleTexts: [], styleSummary: "printed text" },
+        shoppingContext: {
+          targetAudience: ["book lovers"],
+          suitableOccasions: ["birthday"],
+          useCases: ["reading throw"],
+          buyerIntentKeywords: ["book lover throw blanket"],
+        },
+        evidence: [{ imageId: "img-1", observation: "Standalone folded throw blanket without pillow shams" }],
+      },
+      keywordSeeds: ["book lover blanket"],
+      taxonomyQueries: ["blankets"],
+      productProfileDecision: {
+        status: "matched",
+        profileKey: "throw-blanket",
+        confidence: 0.96,
+        imageIds: ["img-1"],
+        visualReason: "Image shows a single standalone throw blanket without pillowcases; leaf breadcrumb 'Throws' confirms.",
+        usedBreadcrumbFallback: false,
+      },
+    });
+    assert.equal(analyze1.envelope.stage, "AUTHOR_AND_SUBMIT");
+    const authoring1 = analyze1.envelope.authoringContext as {
+      resolvedProductProfile?: {
+        profileKey: string;
+        shopifyProductType: string;
+        variantCount: number;
+        optionValues?: Readonly<Record<string, readonly string[]>>;
+        specSummary?: string;
+      };
+      classificationContext?: { fixedProductType?: string };
+    };
+    assert.equal(authoring1.resolvedProductProfile?.profileKey, "throw-blanket");
+    assert.equal(authoring1.resolvedProductProfile?.variantCount, 8);
+    assert.deepEqual(authoring1.resolvedProductProfile?.optionValues?.Material, ["Fleece", "Sherpa"]);
+    assert.match(authoring1.resolvedProductProfile?.specSummary ?? "", /Plush Sherpa/);
+    assert.equal(authoring1.classificationContext?.fixedProductType, "Blanket");
+
+    // Release Job 1 so we can claim Job 2 (Coffee Mug) and test NEW_PRODUCT_PROFILE_REQUIRED
+    await workerRepo.release(issued.token, (await workerRepo.resolveWorkToken(issued.token, claim1.envelope.workToken ?? "")).lease, {
+      code: "TEST_ADVANCE",
+      retryable: false,
+      requestId: randomUUID(),
+    });
+
+    const claim2 = await engine.claimWorkspace(issued.token, randomUUID(), { storeId: "jeminise", targetCount: 2 });
+    assert.equal(claim2.envelope.jobId, "job-mug");
+    const analyze2 = await engine.analyzeAndResearch(issued.token, claim2.envelope.workToken ?? "", randomUUID(), {
+      analysis: {
+        physicalProductIdentity: "Ceramic Coffee Mug",
+        visualEntities: "white ceramic handle mug with floral print",
+        sceneContext: "kitchen table",
+        identityCandidates: ["coffee mug"],
+        excludedSceneEntities: ["table"],
+        confidence: 0.98,
+        reviewRequired: false,
+        typography: { visibleTexts: [], customizationSampleTexts: [], styleSummary: "no text" },
+        shoppingContext: {
+          targetAudience: ["coffee drinkers"],
+          suitableOccasions: ["gift"],
+          useCases: ["morning coffee"],
+          buyerIntentKeywords: ["floral coffee mug"],
+        },
+        evidence: [{ imageId: "img-1", observation: "Ceramic coffee mug with handle" }],
+      },
+      keywordSeeds: ["floral coffee mug"],
+      taxonomyQueries: ["mugs"],
+      productProfileDecision: {
+        status: "new_product_type",
+        suggestedProductType: "Coffee Mug",
+        visualReason: "Image depicts a ceramic coffee mug, which does not match Bedding or Blanket profiles.",
+        observedBreadcrumb: "Home & Kitchen > Kitchen & Dining > Dining & Entertaining > Glassware & Drinkware > Coffee Mugs",
+        imageIds: ["img-1"],
+      },
+    });
+    assert.equal(analyze2.envelope.stage, "STOPPED");
+    assert.equal(analyze2.envelope.status, "WAITING_INPUT");
+    assert.equal(analyze2.envelope.stopReason, "NEW_PRODUCT_PROFILE_REQUIRED");
+    const report = (analyze2.envelope.workspace as { newProductTypeReport?: { suggestedProductType: string } }).newProductTypeReport;
+    assert.equal(report?.suggestedProductType, "Coffee Mug");
+  } finally {
+    await pg.close();
+  }
+});

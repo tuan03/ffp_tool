@@ -7,6 +7,12 @@ export const WORKER_DEFAULTS = {
   maxRepairs: 2,
 } as const;
 
+export const WORKER_STAGE_LEASE_MS = {
+  loadImages: 5 * 60_000,
+  reasoning: 15 * 60_000,
+  repair: 10 * 60_000,
+} as const;
+
 export class SeoWorkerError extends Error {
   constructor(readonly code: string, readonly reasons?: readonly string[]) { super(code); this.name = "SeoWorkerError"; }
 }

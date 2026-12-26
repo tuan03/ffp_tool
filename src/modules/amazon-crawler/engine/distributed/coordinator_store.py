@@ -4120,6 +4120,7 @@ class CoordinatorStore(CoordinatorObservability):
                     "productType": review["classification"].get("productType"),
                     "taxonomyCategoryId": review["classification"].get("taxonomyCategoryId"),
                     "categoryMetafields": review["classification"].get("categoryMetafields"),
+                    "derivedSeoTags": review["classification"].get("derivedSeoTags"),
                 } if isinstance(review.get("classification"), dict) else {}),
             },
             "product": product,

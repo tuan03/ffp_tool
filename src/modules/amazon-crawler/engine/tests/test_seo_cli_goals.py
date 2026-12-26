@@ -200,7 +200,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         seen_new = []
         replies_new = iter([{"delivered": False, "status": "IN_PROGRESS"}, {"delivered": True}])
         async def next_job_turn(work, cwd, thread, url, prompt):
-            seen_new.append((thread.exists(), "1. Read context" in prompt))
+            seen_new.append((thread.exists(), "job_begin" in prompt))
             cli_process.remember(thread, "job-2-session")
         result = await seo_cli_runner.run_product(
             {**self.work, "jobId": "job-2"}, self.cwd, self.thread, "fixture", lambda _: next(replies_new), next_job_turn)
@@ -220,7 +220,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
             def respond(method, params):
                 results = {"initialize": {}, "thread/start": {"thread": {"id": "thread-one"}},
                            "mcpServerStatus/list": {"data": [{"name": "ffp_seo_job", "runtimeStatus": "connected",
-                                                            "tools": {"job_get_context": {}}}]},
+                                                            "tools": {"job_begin": {}}}]},
                            "thread/goal/get": {"goal": None}, "thread/goal/set": {}, "thread/goal/clear": {},
                            "turn/start": {"turn": {"id": "turn-one"}}}
                 if method == "thread/goal/get" and not supported:
@@ -278,7 +278,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
     async def test_codex_waits_for_mcp_and_restarts_one_failed_handshake_before_a_turn(self):
         failed = self.codex_startup_peer(iter([{"runtimeStatus": "failed", "tools": {}}]))
         ready = self.codex_startup_peer(iter([{"runtimeStatus": "starting", "tools": {}},
-                                             {"runtimeStatus": "connected", "tools": {"job_get_context": {}}}]))
+                                             {"runtimeStatus": "connected", "tools": {"job_begin": {}}}]))
         with patch.object(codex_seo_goal, "disable_other_servers", AsyncMock(return_value=[])), \
                 patch.object(codex_seo_goal, "stop_process", AsyncMock()), \
                 patch.object(asyncio, "create_subprocess_exec", AsyncMock(side_effect=[failed, ready])):
@@ -318,7 +318,7 @@ class GoalTests(unittest.IsolatedAsyncioTestCase):
         rpc.call.return_value = {"data": [{"name": "ffp_seo_job", "runtimeStatus": "starting", "tools": {}}]}
         with patch.object(codex_seo_goal, "_MCP_START_TIMEOUT", 0.01):
             with self.assertRaisesRegex(CliError, "^CLI_MCP_START_TIMEOUT$") as raised:
-                await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_get_context")
+                await codex_seo_goal.wait_for_mcp(rpc, {"threadId": "thread-one"}, "job_begin")
         self.assertEqual(raised.exception.details["runtimeStatus"], "starting")
 
     async def test_stalled_followup_resets_conversation_and_includes_last_tool_error(self):

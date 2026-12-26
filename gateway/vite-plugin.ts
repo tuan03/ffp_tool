@@ -82,7 +82,15 @@ export function shopifyGatewayDevPlugin(options?: ShopifyGatewayDevPluginOptions
           return;
         }
         if (req.url === "/mcp/gpt-seo" || req.url?.startsWith("/mcp/gpt-seo?")) {
-          await getCustomGptRuntime().mcpHandler(req, res);
+          res.statusCode = 410;
+          res.setHeader("Content-Type", "application/json");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(JSON.stringify({
+            error: {
+              code: "WORKER_CLIENT_UPGRADE_REQUIRED",
+              message: "Legacy /mcp/gpt-seo is retired; upgrade to /mcp/seo-worker v2.",
+            },
+          }));
           return;
         }
         if (req.url?.startsWith("/api/v1/gpt-seo/")) {

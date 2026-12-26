@@ -6,6 +6,7 @@ import { EtsyVariantPreview } from "./EtsyVariantPreview";
 import { CategoryMetafieldsReview } from "./CategoryMetafieldsReview";
 import { AutoSeoTagsReview } from "./AutoSeoTagsReview";
 import { KeywordDecisions } from "./KeywordDecisions";
+import { ProductClassificationVariantsReview } from "./ProductClassificationVariantsReview";
 import { buildProductZoomImages } from "../zoom-image-helper";
 import type { SeoProductUiViewModel, ZoomImageItem } from "../types";
 
@@ -14,7 +15,7 @@ interface ReviewResultContentProps {
   readonly onZoomImage?: (images: readonly ZoomImageItem[], initialIndex?: number) => void;
 }
 
-const SECTION_LABELS = ["Nội dung SEO", "Ảnh & Alt", "AEO", "Nguồn & kết quả"] as const;
+const SECTION_LABELS = ["Nội dung SEO", "Phân loại & Biến thể", "Ảnh & Alt", "AEO", "Nguồn & kết quả"] as const;
 const controlClass = "rounded-md px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:text-slate-400 dark:hover:bg-slate-800";
 const descriptionClass = "max-w-none space-y-3 break-words text-sm leading-7 text-slate-700 [&_h2]:mt-5 [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:mt-4 [&_h3]:font-semibold [&_li]:ml-5 [&_li]:list-disc [&_p]:my-3 [&_a]:text-blue-700 [&_a]:underline [&_img]:max-w-full [&_table]:block [&_table]:overflow-auto dark:text-slate-300 dark:[&_a]:text-blue-300";
 
@@ -99,7 +100,7 @@ function ResultReader({ product, onZoomImage }: ReviewResultContentProps): React
         aria-selected={section === index} aria-controls={`${tabId}-panel-${index}`} tabIndex={section === index ? 0 : -1}
         onClick={() => setSection(index)} className={"shrink-0 border-b-2 py-3.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-blue-600 " +
           (section === index ? "border-blue-600 text-blue-700 dark:border-blue-400 dark:text-blue-300" : "border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100")}>
-        {label}{index === 1 && <span className="ml-1.5 tabular-nums text-slate-400">{product.images.length}</span>}
+        {label}{index === 2 && <span className="ml-1.5 tabular-nums text-slate-400">{product.images.length}</span>}
       </button>)}
     </div>
     <div role="tabpanel" id={`${tabId}-panel-${section}`} aria-labelledby={`${tabId}-tab-${section}`} tabIndex={0}
@@ -131,7 +132,8 @@ function ResultReader({ product, onZoomImage }: ReviewResultContentProps): React
             : <div className={descriptionClass} dangerouslySetInnerHTML={{ __html: sanitizeHtmlDescription(product.productDescription.value) }} />}
         </section>
       </>}
-      {section === 1 && <section aria-label="Ảnh và văn bản thay thế" className="space-y-4">
+      {section === 1 && <ProductClassificationVariantsReview product={product} />}
+      {section === 2 && <section aria-label="Ảnh và văn bản thay thế" className="space-y-4">
         <p className="text-xs text-slate-500 dark:text-slate-400">{product.images.length} ảnh trong bản ghi · Nhấn ảnh để phóng to.</p>
         {product.images.length === 0 && <p className="text-sm text-slate-500">Chưa có ảnh trong bản ghi này.</p>}
         {product.images.map((picture, index) => <article key={picture.id} className="flex gap-4 border-b border-slate-100 pb-4 dark:border-slate-800">
@@ -145,13 +147,13 @@ function ResultReader({ product, onZoomImage }: ReviewResultContentProps): React
           </div>
         </article>)}
       </section>}
-      {section === 2 && <section aria-label="Nội dung AEO" className="space-y-6 text-sm leading-7 text-slate-700 dark:text-slate-300">
+      {section === 3 && <section aria-label="Nội dung AEO" className="space-y-6 text-sm leading-7 text-slate-700 dark:text-slate-300">
         <div><h4 className="mb-2 font-semibold text-slate-900 dark:text-slate-100">Tóm tắt nhanh</h4><p>{product.aeoQuickSummary?.value || "Chưa có tóm tắt AEO trong bản ghi này."}</p></div>
         <div><h4 className="mb-3 font-semibold text-slate-900 dark:text-slate-100">Câu hỏi thường gặp</h4>
           {product.aeoFaq?.value.length ? product.aeoFaq.value.map((faq, index) => <article key={`${index}-${faq.question}`} className="mb-4"><h5 className="font-medium">{faq.question}</h5><p className="mt-1 text-slate-500 dark:text-slate-400">{faq.answer}</p></article>) : <p>Chưa có FAQ trong bản ghi này.</p>}</div>
         <details className="rounded-lg border border-slate-200 p-3 dark:border-slate-700"><summary className="cursor-pointer text-xs font-medium">Schema JSON-LD</summary><pre className="mt-3 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">{product.aeoJsonLd?.value || "Chưa có schema trong bản ghi này."}</pre></details>
       </section>}
-      {section === 3 && <ReviewSourceComparison product={product} />}
+      {section === 4 && <ReviewSourceComparison product={product} />}
     </div>
   </div>;
 }

@@ -17,8 +17,7 @@ import { PERFORMANCE_SCHEMA_SQL } from "../seo-performance/schema";
 import { pacificDate } from "../seo-performance/analytics";
 import { getQueueSchemaSql } from "../custom-gpt-seo/postgres-database";
 import { SeoWorkerRepository } from "../seo-worker/repository";
-import { createWorkerMcpServer } from "../seo-worker/mcp-server";
-import { createWorkerWorkflow } from "../seo-worker/workflow";
+import { createPerformanceMcpServer } from "../seo-worker/performance-mcp-server";
 
 test("SEO Performance executes PostgreSQL schema, OAuth, reports, jobs and MCP safely", async t => {
   const database = await PGlite.create();
@@ -165,7 +164,7 @@ test("SEO Performance executes PostgreSQL schema, OAuth, reports, jobs and MCP s
       await database.exec(getQueueSchemaSql("public"));
       const workers = new SeoWorkerRepository({ transaction: operation => database.transaction(tx => operation({ query: async (sql, values) => ({ rows: (await tx.query<Record<string, unknown>>(sql, values)).rows }) })) });
       const issued = await workers.issueToken({ storeId: "store-a", workerId: "unified-worker", createdBy: "operator" });
-      const server = createWorkerMcpServer(workers, createWorkerWorkflow(workers, { checkSource: async () => undefined }), issued.token, () => service);
+      const server = createPerformanceMcpServer(workers, issued.token, () => service);
       const client = new Client({ name: "unified-test", version: "1" });
       const [left, right] = InMemoryTransport.createLinkedPair();
       await Promise.all([server.connect(right), client.connect(left)]);
@@ -189,7 +188,7 @@ test("SEO Performance executes PostgreSQL schema, OAuth, reports, jobs and MCP s
         assert.equal((await client.callTool({ name: "save_seo_recommendation", arguments: { ...proposal, proposed: "Changed" } })).isError, true);
         assert.equal((await client.callTool({ name: "get_page_seo_evidence", arguments: { url: "https://other.example/private" } })).isError, true);
         assert.equal((await repository.recommendations("store-b")).total, 0);
-        const switched = await client.callTool({ name: "worker_select_store", arguments: { storeId: "store-b", expectedStoreId: "store-a", requestId: "select-b" } });
+        const switched = await client.callTool({ name: "audit_select_store", arguments: { storeId: "store-b", expectedStoreId: "store-a", requestId: "select-b" } });
         assert.notEqual(switched.isError, true);
         assert.equal((await client.callTool({ name: "get_page_seo_evidence", arguments: { url } })).isError, true);
         assert.equal((await client.callTool(calls[4])).isError, true);

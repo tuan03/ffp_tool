@@ -165,23 +165,66 @@ def install_seo_cli(app, service, notify, require_actor):
         if "id" not in message:
             return Response(status_code=202)
         params = message.get("params", {})
-        if message.get("method") == "tools/call" and params.get("name") == "job_report_blocker":
-            arguments = params.get("arguments", {})
-            if not isinstance(arguments, dict):
+        blocker_payload = None
+        blocker_tool = None
+        if message.get("method") == "tools/call":
+            if params.get("name") == "job_report_blocker":
+                blocker_tool = "job_report_blocker"
+                blocker_payload = params.get("arguments", {})
+            elif (
+                params.get("name") == "job_patch_draft"
+                and isinstance(params.get("arguments"), dict)
+                and isinstance(params["arguments"].get("blocker"), dict)
+            ):
+                blocker_tool = "job_patch_draft"
+                blocker_payload = params["arguments"]["blocker"]
+        if blocker_tool is not None:
+            if not isinstance(blocker_payload, dict):
                 raise HTTPException(422, "Thông tin lỗi sản phẩm không hợp lệ.")
             try:
-                await asyncio.to_thread(service.record_blocker, str(batch_id), auth[7:],
-                                        arguments.get("code"), arguments.get("collectionIds"))
+                await asyncio.to_thread(
+                    service.record_blocker,
+                    str(batch_id),
+                    auth[7:],
+                    blocker_payload.get("code"),
+                    blocker_payload.get("collectionIds"),
+                )
             except HTTPException as error:
                 if error.status_code != 422:
                     raise
-                logger.warning("[seo-cli mcp error] batch=%s job=%s tool=job_report_blocker code=INVALID_BLOCKER summary=%s",
-                               batch_id, lease["jobId"], str(error.detail)[:300])
-                await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
-                                        "job_report_blocker", "INVALID_BLOCKER", str(error.detail))
-                return {"jsonrpc": "2.0", "id": message["id"], "result": {"isError": True, "content": [
-                    {"type": "text", "text": f"{error.detail} Use catalog collectionIds from this store."}]}}
-            return {"jsonrpc": "2.0", "id": message["id"], "result": {"content": [{"type": "text", "text": "Blocker recorded."}]}}
+                logger.warning(
+                    "[seo-cli mcp error] batch=%s job=%s tool=%s code=INVALID_BLOCKER summary=%s",
+                    batch_id,
+                    lease["jobId"],
+                    blocker_tool,
+                    str(error.detail)[:300],
+                )
+                await asyncio.to_thread(
+                    service.record_tool_error,
+                    str(batch_id),
+                    auth[7:],
+                    blocker_tool,
+                    "INVALID_BLOCKER",
+                    str(error.detail),
+                )
+                return {
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "isError": True,
+                        "content": [{"type": "text", "text": f"{error.detail} Use catalog collectionIds from this store."}],
+                    },
+                }
+            return {
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "result": {
+                    "content": [{
+                        "type": "text",
+                        "text": json.dumps({"stage": "STOPPED", "status": "WAITING_INPUT", "blockerRecorded": True}),
+                    }],
+                },
+            }
         reply = await asyncio.to_thread(scoped_rpc, service.gateway, token, lease, message)
         mcp_error = extract_mcp_error(reply)
         if message.get("method") == "tools/call":

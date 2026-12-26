@@ -420,3 +420,29 @@ stage-timeout timing failure; its isolated run and the complete rerun passed.
 PostgreSQL 17 without skips; the synthetic database container was removed afterward.
 Frontend builds retain the existing large-chunk warning. No production acceptance
 or deployment success is asserted by these checks.
+
+## Zero-Install Direct Streamable HTTP MCP v2 (Agent Pack retirement)
+
+Interactive Codex and Antigravity sessions now connect directly to the Gateway over
+standard MCP Streamable HTTP (`POST`, optional `GET` SSE keep-alive, optional `DELETE`
+instant unsubmitted-lease release) using `Authorization: Bearer ffp_worker_...`:
+
+- `/mcp/seo-worker`: 6 server-driven Queue workflow tools (`queue_claim_workspace`,
+  `job_read_images`, `job_analyze_and_research`, `job_inspect_category`,
+  `job_submit_draft`, `job_patch_draft`) and MCP prompts (`seo_process_queue`,
+  `seo_resume_run`).
+- `/mcp/seo-performance`: 8 Search Console / SEO Performance audit tools and MCP
+  prompt (`seo_audit_store`).
+
+Retired and removed from the repository:
+
+- `tools/seo-agent-pack/` (`ffp_worker.py` Python STDIO bridge, OS keyring scripts,
+  `skill/SKILL.md`) and `.agents/skills/ffp-seo/SKILL.md`.
+- `scripts/build-seo-agent-pack.mjs`, `scripts/build-seo-agent-pack.py`,
+  `scripts/seo-agent-pack.test.mjs`, and `scripts/export-seo-worker-contracts.ts`.
+- `/seo-agent-pack/` in `deploy/client/nginx.conf` now returns HTTP `410`
+  (`AGENT_PACK_RETIRED`), and legacy `FFP-SEO-Worker/*` bridge headers return HTTP
+  `410` (`CLIENT_BRIDGE_RETIRED`).
+- The distributed Windows Agent (`FFPAmazonCrawlerAgent.exe` / `seo-cli`) remains
+  active and uses server-driven instructions over `/mcp/seo-worker/control` and
+  `/mcp/seo-worker` without bundling any local `SKILL.md`.

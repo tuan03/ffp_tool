@@ -218,6 +218,51 @@ export function requireProductClassification(value: unknown, catalog: Classifica
   return { ...validated, derivedSeoTags: deriveSeoTags(validated) };
 }
 
+export interface FilteredCollectionSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly assignment?: CollectionAssignment;
+}
+
+export function filterEligibleCollections(
+  catalog: ClassificationCatalog,
+  fixedProductType?: string,
+): {
+  readonly eligibleCollections: readonly FilteredCollectionSummary[];
+  readonly excludedSummary: { readonly typeMismatchCount: number; readonly unsupportedRuleCount: number };
+} {
+  let typeMismatchCount = 0;
+  let unsupportedRuleCount = 0;
+  const eligibleCollections: FilteredCollectionSummary[] = [];
+  for (const collection of catalog.collections) {
+    const assignment = collection.assignment;
+    if (assignment?.mode === "unsupported") {
+      unsupportedRuleCount += 1;
+      continue;
+    }
+    if (fixedProductType && assignment?.mode === "conditions") {
+      const matchesFixedType = assignment.productTypes.some(type => type.toLowerCase() === fixedProductType.toLowerCase());
+      if (assignment.match === "all" && assignment.productTypes.length > 0 && !matchesFixedType) {
+        typeMismatchCount += 1;
+        continue;
+      }
+      if (assignment.match === "any" && assignment.tags.length === 0 && !assignment.hasOtherConditions && assignment.productTypes.length > 0 && !matchesFixedType) {
+        typeMismatchCount += 1;
+        continue;
+      }
+    }
+    const compactDescription = collection.description.replace(/\s+/g, " ").trim().slice(0, 240);
+    eligibleCollections.push({
+      id: collection.id,
+      title: collection.title,
+      description: compactDescription,
+      ...(assignment ? { assignment } : {}),
+    });
+  }
+  return { eligibleCollections, excludedSummary: { typeMismatchCount, unsupportedRuleCount } };
+}
+
 export function requiresProductClassification(job: GptSeoJob): boolean {
   return (job.execution.source === "amazon" || job.execution.source === "etsy") && z.object({
     crawlerClassificationMode: z.enum(["automatic", "manual"]),

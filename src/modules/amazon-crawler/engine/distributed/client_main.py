@@ -203,9 +203,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             from .client_store import ClientStore
             if getattr(sys, "frozen", False):
                 from .client_tls import agent_tls_context
-                from .seo_cli_runner import source_skill
+                from .seo_cli_runner import prompt_for
                 agent_tls_context()
-                source_skill()
+                prompt_for({"jobId": "probe"}, True)
             store = ClientStore(config.data_directory / "agent.sqlite3")
             healthy = store.self_test_database_integrity() and store.zip_update_pending_count() == 0 and store.is_paused()
             arguments.zip_update_probe.write_text(json.dumps({

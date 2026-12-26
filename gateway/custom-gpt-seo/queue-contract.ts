@@ -11,4 +11,5 @@ export type SeoQueue = {
   findLatestSourceJobs?: (storeId: string, source: string, productIds: readonly string[]) => Promise<ReadonlyMap<string, GptSeoJob>>;
   findActiveProductIds?: (storeId: string, productIds: readonly string[]) => Promise<ReadonlySet<string>>;
   reviewList?: (query: SeoReviewListQuery) => Promise<SeoReviewListPage>;
+  claimInlineFinalization?: (storeId: string, jobId: string, leaseMs?: number) => Promise<GptSeoJob | null>;
 };

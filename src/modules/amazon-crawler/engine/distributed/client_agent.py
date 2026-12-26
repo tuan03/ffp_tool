@@ -1522,9 +1522,13 @@ class DistributedCrawlerAgent:
 
     async def _run_seo_cli(self, work):
         diagnostics = {}
+        token_usage = {}
         try:
             self._dashboard_update("cli_activity", {**work, "kind": "seo", "status": "running"})
-            reason = await perform_seo_cli({**self._local_cli_work(work, "seo"), "_diagnostics": diagnostics}, self.config)
+            reason = await perform_seo_cli(
+                {**self._local_cli_work(work, "seo"), "_diagnostics": diagnostics, "_tokenUsage": token_usage},
+                self.config,
+            )
         except CliError as error:
             reason = str(error)
             if error.details.get("diagnostic"):
@@ -1539,6 +1543,8 @@ class DistributedCrawlerAgent:
         payload = {"type": "seo_cli_result", "id": work["id"], "ticket": work["ticket"], "reason": reason}
         if diagnostics.get("detail"):
             payload["diagnostic"] = diagnostics["detail"]
+        if token_usage:
+            payload["tokenUsage"] = token_usage
         await self.outbound_queue.put(payload)
 
     def _local_cli_work(self, work, kind):

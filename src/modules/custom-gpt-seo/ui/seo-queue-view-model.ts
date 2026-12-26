@@ -239,6 +239,12 @@ export function getJobIssueSummary(job: GptSeoJob): string | null {
     }
   }
   const issue = job.error?.toLowerCase() ?? "";
+  if (job.error === "NEW_PRODUCT_PROFILE_REQUIRED") {
+    return "AI phát hiện loại sản phẩm mới chưa có trong hồ sơ của store. Mở tab Hồ sơ loại SP để bổ sung bảng size/giá/mô tả rồi thử lại.";
+  }
+  if (job.error === "PRODUCT_PROFILE_AMBIGUOUS") {
+    return "AI chưa thể phân loại chắc chắn sản phẩm này từ hình ảnh và breadcrumb. Kiểm tra lại hình ảnh hoặc hồ sơ loại SP rồi thử lại.";
+  }
   if (job.error && ["KEYWORD_CONFLICT", "CUSTOMIZER_FORM_MISSING", "SEO_PERSONALIZATION_UNVERIFIED"].includes(job.error)) return describeCliReason(job.error);
   if (job.error === "SEO_DESCRIPTION_POLICY" || issue.includes("visual-design-only policy")) return describeCliReason("SEO_DESCRIPTION_POLICY");
   if (issue.includes("unsupported personalization claim")) return describeCliReason("SEO_PERSONALIZATION_UNVERIFIED");

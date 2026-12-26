@@ -172,6 +172,53 @@ function evaluate(catalog: SizeCatalog, value: unknown): NormalizedSizeOptions {
   return { version: 1, sourceHash: catalog.sourceHash, groups, warnings: [...new Set(warnings)] };
 }
 
+const AUXILIARY_SIZE_PHRASE = /\b(?:very\s+small|super\s+small|tiny\s+size|recommended|best\s+seller|popular|hot|best\s+choice|for\s+entryways)\b/gi;
+const KIDS_SIZE_NOTE = /\(?\b\d+\s*(?:[-–—]\s*\d+)?\s*kids?\b\)?/gi;
+const ROOM_FIT_NOTE = /\(?\bfits\s+\d[^,;()]*?\s+room\b\)?/gi;
+
+export function cleanSizeLabelDeterministically(label: string): string {
+  if (!label || !(/\(?\b\d+\s*(?:[-–—]\s*\d+)?\s*kids?\b\)?/i.test(label)
+    || /\(?\bfits\s+\d[^,;()]*?\s+room\b\)?/i.test(label)
+    || /\b(?:very\s+small|super\s+small|tiny\s+size|recommended|best\s+seller|popular|hot|best\s+choice|for\s+entryways)\b/i.test(label)
+    || /\([!*\s]+\)/.test(label))) {
+    return label;
+  }
+  const stripped = label
+    .replace(KIDS_SIZE_NOTE, "")
+    .replace(ROOM_FIT_NOTE, "")
+    .replace(AUXILIARY_SIZE_PHRASE, "")
+    .replace(/\([!*\s]*\)/g, "")
+    .replace(/\s+([,;:])/g, "$1")
+    .replace(/\s*[-–—]\s*(?=[-–—]|$)/g, "")
+    .replace(/(?:\s*[-–—]\s*){2,}/g, " - ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/^[ \t\r\n\-–— ,;:]+|[ \t\r\n\-–— ,;:]+$/g, "");
+  return stripped && safeLabel(label, stripped) ? stripped : label;
+}
+
+export function normalizeSizeOptionsDeterministically(job: GptSeoJob): NormalizedSizeOptions | undefined {
+  const catalog = catalogFor(job);
+  if (!catalog) return undefined;
+  const proposedGroups = catalog.groups.map(group => {
+    const cleanedGroupLabel = sizeName(cleanSizeLabelDeterministically(group.label))
+      ? cleanSizeLabelDeterministically(group.label)
+      : group.label;
+    const choices = group.choices.map(choice => ({
+      choiceId: choice.choiceId,
+      label: cleanSizeLabelDeterministically(choice.label),
+    }));
+    const didChange = cleanedGroupLabel !== group.label
+      || choices.some((choice, index) => choice.label !== group.choices[index]?.label);
+    return {
+      groupId: group.groupId,
+      label: cleanedGroupLabel,
+      reason: didChange ? "Server deterministic auxiliary size-note cleanup" : "Original labels retained",
+      choices,
+    };
+  });
+  return evaluate(catalog, { version: 1, groups: proposedGroups });
+}
+
 export function validateSizeOptionSubmission(job: GptSeoJob, value: unknown): NormalizedSizeOptions | undefined {
   const catalog = catalogFor(job);
   if (!catalog) return undefined;

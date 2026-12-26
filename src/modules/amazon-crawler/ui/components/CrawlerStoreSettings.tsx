@@ -120,7 +120,7 @@ export function CrawlerStoreSettings({ storeId, manager, imageProfiles, disabled
           {imageProfiles.map((profile) => <option key={profile.slug} value={profile.slug}>{profile.name} · {profile.enabled ? "bật" : "tắt"}</option>)}
         </select>
       </label>
-      {profileSlug === "jeminise" ? <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 sm:col-span-2"><input type="checkbox" checked={preset} onChange={(event) => setPreset(event.target.checked)} />Thay variants bằng preset Jeminise (Bedding 47v / Blanket 8v)</label> : null}
+      {profileSlug === "jeminise" ? <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 sm:col-span-2"><input type="checkbox" checked={preset} onChange={(event) => setPreset(event.target.checked)} />Áp dụng bảng size, giá &amp; mô tả theo Hồ sơ loại sản phẩm của store (AI tự phân loại)</label> : null}
       {profileSlug === "chillgen" ? <p className="text-xs text-slate-700 dark:text-slate-300 sm:col-span-2">Tự động áp preset 6 nhánh DES của Chillgen (chọn theo lô hoặc tự nhận diện theo từng sản phẩm).</p> : null}
       <div className="flex flex-wrap gap-2 sm:col-span-2">
         <button type="button" className={CRAWLER_BTN_SECONDARY} disabled={!imageProfiles.some((profile) => profile.slug === imageSlug)} onClick={() => onEditImage(imageSlug)}>Cấu hình ảnh</button>

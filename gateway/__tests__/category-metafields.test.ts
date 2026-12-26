@@ -72,7 +72,7 @@ test("category catalog reads all pages and uses each store's definitions and ref
       pageInfo: variables?.after ? page : { hasNextPage: true, endCursor: "next" },
     } } as T;
     throw new Error("Unexpected query");
-  } }, storeId => ({ storeId } as StoreConfig));
+  } }, storeId => ({ storeId } as StoreConfig), { autoActivate: false });
   const first = await service.load("store-a", context.categoryId);
   const second = await service.load("store-b", "gid://shopify/TaxonomyCategory/hg-2");
   assert.equal(first.fields[0].active, true);
@@ -81,6 +81,91 @@ test("category catalog reads all pages and uses each store's definitions and ref
   assert.match(second.fields[0].choices[0].value, /store-b/);
   assert.notEqual(first.sourceHash, second.sourceHash);
   assert.equal(calls.length, 10);
+});
+
+test("category catalog auto-enables inactive standard definitions and materializes missing Taxonomy choices", async () => {
+  const enabledTemplates: string[] = [];
+  const upsertedHandles: string[] = [];
+  const service = createCategoryMetafieldService({ query: async <T>(_store: StoreConfig, document: string, variables?: Record<string, unknown>): Promise<T> => {
+    const page = { hasNextPage: false, endCursor: null };
+    if (document.includes("CategoryDefinitionTemplates")) {
+      return {
+        standardMetafieldDefinitionTemplates: {
+          nodes: [{
+            id: "gid://shopify/StandardMetafieldDefinitionTemplate/11628",
+            name: "Season",
+            namespace: "shopify",
+            key: "season",
+            type: { name: "list.metaobject_reference" },
+            validations: [],
+          }],
+          pageInfo: page,
+        },
+      } as T;
+    }
+    if (document.includes("CategoryActiveDefinitions")) {
+      return { metafieldDefinitions: { nodes: [], pageInfo: page } } as T;
+    }
+    if (document.includes("CategoryEnableStandardDefinition")) {
+      enabledTemplates.push(String(variables?.id));
+      return {
+        standardMetafieldDefinitionEnable: {
+          createdDefinition: {
+            id: "gid://shopify/MetafieldDefinition/782549352770",
+            name: "Season",
+            namespace: "shopify",
+            key: "season",
+            type: { name: "list.metaobject_reference" },
+            validations: [{ name: "metaobject_definition_id", value: "gid://shopify/MetaobjectDefinition/47894790466" }],
+          },
+          userErrors: [],
+        },
+      } as T;
+    }
+    if (document.includes("CategoryTaxonomyAttributes")) {
+      return {
+        node: {
+          attributes: {
+            nodes: [{
+              id: "gid://shopify/TaxonomyAttribute/1628",
+              name: "Season",
+              values: {
+                nodes: [
+                  { id: "gid://shopify/TaxonomyValue/20180", name: "Spring" },
+                  { id: "gid://shopify/TaxonomyValue/10776", name: "Winter" },
+                ],
+              },
+            }],
+          },
+        },
+      } as T;
+    }
+    if (document.includes("CategoryMetaobjectDefinition")) {
+      return { metaobjectDefinition: { type: "shopify--season" } } as T;
+    }
+    if (document.includes("CategoryMetaobjectChoices")) {
+      return { metaobjects: { nodes: [], pageInfo: page } } as T;
+    }
+    if (document.includes("CategoryMetaobjectUpsert")) {
+      const handle = (variables?.handle as { handle: string }).handle;
+      upsertedHandles.push(handle);
+      const label = ((variables?.metaobject as { fields: { key: string; value: string }[] }).fields.find(f => f.key === "label")?.value) ?? handle;
+      return {
+        metaobjectUpsert: {
+          metaobject: { id: `gid://shopify/Metaobject/${handle}`, displayName: label },
+          userErrors: [],
+        },
+      } as T;
+    }
+    throw new Error(`Unexpected query: ${document}`);
+  } }, storeId => ({ storeId } as StoreConfig));
+
+  const loaded = await service.load("store-new", "gid://shopify/TaxonomyCategory/hg-15-1-4-2");
+  assert.deepEqual(enabledTemplates, ["gid://shopify/StandardMetafieldDefinitionTemplate/11628"]);
+  assert.deepEqual(upsertedHandles, ["spring", "winter"]);
+  assert.equal(loaded.fields.length, 1);
+  assert.equal(loaded.fields[0].active, true);
+  assert.deepEqual(loaded.fields[0].choices.map(c => c.label), ["Spring", "Winter"]);
 });
 
 test("existing products expose actual Shopify options only as category evidence and track changes", async () => {

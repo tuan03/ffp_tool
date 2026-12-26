@@ -1989,7 +1989,8 @@ class CoreTests(unittest.TestCase):
         self.assertIsNone(product["preset"])
         self.assertEqual(product["variants"], [])
         self.assertEqual(product["sourceVariants"][0]["asin"], "B012345678")
-        self.assertIn("Chọn Bedding hoặc Blanket", product["syncBlockers"][0])
+        self.assertEqual(product.get("productProfileResolution"), "pending_ai")
+        self.assertFalse(product.get("syncBlockers"))
 
     def test_versioned_cache_invalidates_incomplete_matrix(self) -> None:
         family = cache_family()

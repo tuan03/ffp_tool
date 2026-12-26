@@ -377,6 +377,299 @@ export function getSavedCustomizerAudit(job: GptSeoJob): ValidatedCustomizerAudi
   return saved as unknown as ValidatedCustomizerAudit;
 }
 
+export interface CustomizerControlSummary {
+  readonly id: string;
+  readonly kind: "text" | "image" | "option" | "font" | "color";
+  readonly label: string;
+  readonly required: boolean;
+  readonly choicesCount?: number;
+  readonly choiceSample?: readonly string[];
+}
+
+export interface CustomizerControlDigest {
+  readonly version: 2;
+  readonly sourceHash: string;
+  readonly firstImageId: string;
+  readonly hasCurrentJson: boolean;
+  readonly hasSourceJson: boolean;
+  readonly hasPurchasedDesignForm: boolean;
+  readonly currentControls: readonly CustomizerControlSummary[];
+  readonly sourceControls: readonly CustomizerControlSummary[];
+}
+
+export interface SynthesizedTextControlSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly required: boolean;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly maxLines?: number;
+  readonly inputMode?: "text" | "numeric";
+}
+
+export type CustomizerSemanticDecision =
+  | { readonly action: "remove_customizer" }
+  | { readonly action: "keep_current" }
+  | { readonly action: "restore_source" }
+  | { readonly action: "mark_error" }
+  | {
+      readonly action: "compile_controls";
+      readonly baseFrom?: "current" | "source" | "none";
+      readonly keepControlIds?: readonly string[];
+      readonly synthesizedTextInputs?: readonly SynthesizedTextControlSpec[];
+    };
+
+export interface CustomizerSemanticAssessment {
+  readonly mainImageId?: string;
+  readonly hasVisibleCustomizationEvidence: boolean;
+  readonly imageObservation: string;
+  readonly reason: string;
+  readonly confidence: number;
+  readonly sourceEvidence: readonly string[];
+  readonly decision: CustomizerSemanticDecision;
+}
+
+function summarizeControls(form: ProductCustomization | null): readonly CustomizerControlSummary[] {
+  if (!isRecord(form)) return [];
+  const items: CustomizerControlSummary[] = [];
+  for (const [arrayKey, kind] of [
+    ["textInputs", "text"],
+    ["imageInputs", "image"],
+    ["optionGroups", "option"],
+    ["fontGroups", "font"],
+    ["colorGroups", "color"],
+  ] as const) {
+    const entries = Array.isArray(form[arrayKey]) ? form[arrayKey] : [];
+    for (const entry of entries) {
+      if (!isRecord(entry) || typeof entry.id !== "string" || typeof entry.label !== "string") continue;
+      const options = Array.isArray(entry.options) ? entry.options.filter(isRecord) : undefined;
+      const labels = options
+        ?.map(opt => (typeof opt.label === "string" ? opt.label.trim() : ""))
+        .filter(Boolean);
+      items.push({
+        id: entry.id,
+        kind,
+        label: entry.label,
+        required: Boolean(entry.required),
+        ...(labels && labels.length > 0
+          ? { choicesCount: labels.length, choiceSample: labels.slice(0, 8) }
+          : {}),
+      });
+    }
+  }
+  return items;
+}
+
+export function buildCustomizerControlDigest(job: GptSeoJob): CustomizerControlDigest | undefined {
+  const audit = snapshot(job);
+  if (!audit) return undefined;
+  return {
+    version: CUSTOMIZER_AUDIT_VERSION,
+    sourceHash: audit.sourceHash,
+    firstImageId: audit.imageIds[0] ?? "",
+    hasCurrentJson: audit.current !== null,
+    hasSourceJson: audit.source !== null,
+    hasPurchasedDesignForm: hasPurchasedDesignForm(audit.current),
+    currentControls: summarizeControls(audit.current),
+    sourceControls: summarizeControls(audit.source),
+  };
+}
+
+function buildCompiledTargetCustomization(
+  audit: CustomizerAuditSnapshot,
+  decision: Extract<CustomizerSemanticDecision, { readonly action: "compile_controls" }>,
+): ProductCustomization {
+  const baseline = decision.baseFrom === "source"
+    ? audit.source
+    : decision.baseFrom === "none"
+      ? null
+      : (audit.current ?? audit.source);
+  const baselineRecord = isRecord(baseline) ? baseline : {};
+  const keepIds = new Set(decision.keepControlIds ?? []);
+  const synthesizedIds = new Set((decision.synthesizedTextInputs ?? []).map(item => item.id));
+
+  const pickControls = (arrayKey: string, componentType: string): Record<string, unknown>[] => {
+    const primary = isRecord(baseline) && Array.isArray(baseline[arrayKey]) ? baseline[arrayKey] as unknown[] : [];
+    const fallbackBase = baseline === audit.current ? audit.source : audit.current;
+    const secondary = isRecord(fallbackBase) && Array.isArray(fallbackBase[arrayKey]) ? fallbackBase[arrayKey] as unknown[] : [];
+    const combined = [...primary, ...secondary];
+    const seen = new Set<string>();
+    const picked: Record<string, unknown>[] = [];
+    for (const raw of combined) {
+      if (!isRecord(raw) || typeof raw.id !== "string" || !keepIds.has(raw.id) || seen.has(raw.id) || synthesizedIds.has(raw.id)) {
+        continue;
+      }
+      seen.add(raw.id);
+      picked.push({
+        ...JSON.parse(JSON.stringify(raw)) as Record<string, unknown>,
+        type: componentType,
+        required: typeof raw.required === "boolean" ? raw.required : false,
+      });
+    }
+    return picked;
+  };
+
+  const keptTextInputs = pickControls("textInputs", "TextInputComponent");
+  const synthesizedTextInputs = (decision.synthesizedTextInputs ?? []).map(spec => ({
+    id: spec.id.trim(),
+    type: "TextInputComponent",
+    label: spec.label.trim(),
+    required: spec.required,
+    minLength: spec.minLength ?? (spec.required ? 1 : 0),
+    maxLength: spec.maxLength ?? (spec.inputMode === "numeric" ? 4 : 50),
+    maxLines: spec.maxLines ?? 1,
+    placeholder: "",
+    instructions: "",
+    ...(spec.inputMode === "numeric" ? { inputMode: "numeric" } : {}),
+  }));
+  const textInputs = [...keptTextInputs, ...synthesizedTextInputs];
+  const optionGroups = pickControls("optionGroups", "OptionChooserComponent");
+  const imageInputs = pickControls("imageInputs", "ImageInputComponent");
+  const fontGroups = pickControls("fontGroups", "FontChooserComponent");
+  const colorGroups = pickControls("colorGroups", "ColorChooserComponent");
+
+  const surfaces = Array.isArray(baselineRecord.surfaces) ? JSON.parse(JSON.stringify(baselineRecord.surfaces)) as unknown[] : [];
+  const surfaceIds = new Set(surfaces.map(entry => (isRecord(entry) && typeof entry.id === "string" ? entry.id : "")).filter(Boolean));
+  const placements = (Array.isArray(baselineRecord.placements) ? JSON.parse(JSON.stringify(baselineRecord.placements)) as unknown[] : [])
+    .filter(entry => isRecord(entry) && typeof entry.id === "string" && typeof entry.surfaceId === "string" && surfaceIds.has(entry.surfaceId));
+  const placementIds = new Set(placements.map(entry => (isRecord(entry) ? String(entry.id) : "")));
+
+  const cleanedImageInputs = imageInputs.map(input => {
+    if (typeof input.placementId === "string" && !placementIds.has(input.placementId)) {
+      const { placementId: _removed, ...rest } = input;
+      return rest;
+    }
+    return input;
+  });
+
+  const regexChoices = isRecord(baselineRecord.regexChoices)
+    ? JSON.parse(JSON.stringify(baselineRecord.regexChoices)) as Record<string, unknown>
+    : {};
+  const cleanedTextInputs = textInputs.map((input): Record<string, unknown> => {
+    const record: Record<string, unknown> = { ...input };
+    if (typeof record.regexChoice === "string" && !isRecord(regexChoices[record.regexChoice])) {
+      delete record.regexChoice;
+    }
+    return record;
+  });
+
+  const controlOrder: { type: string; id: string }[] = [];
+  const componentTypes: Record<string, string> = {};
+  for (const [entries, orderType, componentType] of [
+    [optionGroups, "option", "OptionChooserComponent"],
+    [cleanedTextInputs, "text", "TextInputComponent"],
+    [cleanedImageInputs, "image", "ImageInputComponent"],
+    [fontGroups, "font", "FontChooserComponent"],
+    [colorGroups, "color", "ColorChooserComponent"],
+  ] as const) {
+    for (const entry of entries) {
+      const id = String(entry.id);
+      controlOrder.push({ type: orderType, id });
+      componentTypes[id] = componentType;
+    }
+  }
+  if (controlOrder.length === 0) {
+    throw new SeoWorkerError("CUSTOMIZER_AUDIT_INVALID");
+  }
+
+  const choiceIds = new Set<string>();
+  for (const group of [...optionGroups, ...fontGroups, ...colorGroups]) {
+    if (Array.isArray(group.options)) {
+      for (const option of group.options) {
+        if (isRecord(option) && typeof option.id === "string") choiceIds.add(option.id);
+      }
+    }
+  }
+  if (isRecord(baselineRecord.pricing) && Array.isArray(baselineRecord.pricing.paidOptionGroups)) {
+    for (const group of baselineRecord.pricing.paidOptionGroups) {
+      if (isRecord(group) && Array.isArray(group.options)) {
+        for (const option of group.options) {
+          if (isRecord(option) && typeof option.id === "string") choiceIds.add(option.id);
+        }
+      }
+    }
+  }
+
+  const conditionalRules = (Array.isArray(baselineRecord.conditionalRules)
+    ? JSON.parse(JSON.stringify(baselineRecord.conditionalRules)) as unknown[]
+    : []).filter(rule => {
+    if (!isRecord(rule) || typeof rule.ownerComponentId !== "string" || typeof rule.dependentId !== "string") return false;
+    if (!(rule.ownerComponentId in componentTypes) || !(rule.dependentId in componentTypes)) return false;
+    const matcher = rule.matcher;
+    return isRecord(matcher)
+      && matcher.matcherType === "ChoiceMatcher"
+      && typeof matcher.componentIdentifier === "string"
+      && matcher.componentIdentifier in componentTypes
+      && Array.isArray(matcher.choiceIds)
+      && matcher.choiceIds.every(id => typeof id === "string" && choiceIds.has(id));
+  });
+
+  const envelopeFields: Record<string, unknown> = {};
+  for (const key of ["source", "product", "pricing", "fingerprint", "shopifyProductId", "productId"] as const) {
+    if (key in baselineRecord && baselineRecord[key] !== undefined) {
+      envelopeFields[key] = JSON.parse(JSON.stringify(baselineRecord[key])) as unknown;
+    }
+  }
+  const assets = Array.isArray(baselineRecord.assets)
+    ? JSON.parse(JSON.stringify(baselineRecord.assets)) as unknown[]
+    : [];
+
+  return {
+    schemaVersion: 1,
+    hasCustomization: true,
+    ...envelopeFields,
+    surfaces,
+    optionGroups,
+    textInputs: cleanedTextInputs,
+    imageInputs: cleanedImageInputs,
+    fontGroups,
+    colorGroups,
+    placements,
+    conditionalRules,
+    regexChoices,
+    controlOrder,
+    componentParent: {},
+    componentTypes,
+    assets,
+  } as unknown as ProductCustomization;
+}
+
+export function compileCustomizerGraph(
+  job: GptSeoJob,
+  assessment: CustomizerSemanticAssessment | undefined,
+): ValidatedCustomizerAudit | undefined {
+  const audit = snapshot(job);
+  if (!audit) return undefined;
+  if (!assessment) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
+  const firstImageId = audit.imageIds[0] ?? "";
+  const action = assessment.decision.action;
+  const mappedAction: CustomizerAuditAction = action === "compile_controls" ? "rebuild_customizer" : action;
+  const mappedOutcome: CustomizerAuditOutcome = mappedAction === "remove_customizer"
+    ? "static"
+    : mappedAction === "keep_current"
+      ? "valid"
+      : mappedAction === "restore_source"
+        ? "mismatched"
+        : mappedAction === "mark_error"
+          ? "error"
+          : (audit.current ? "mismatched" : "missing");
+  const targetCustomization = action === "compile_controls"
+    ? buildCompiledTargetCustomization(audit, assessment.decision)
+    : undefined;
+  return validateCustomizerAuditSubmission(job, {
+    version: CUSTOMIZER_AUDIT_VERSION,
+    sourceHash: audit.sourceHash,
+    outcome: mappedOutcome,
+    action: mappedAction,
+    confidence: assessment.confidence,
+    reason: assessment.reason,
+    hasVisibleCustomizationEvidence: assessment.hasVisibleCustomizationEvidence,
+    imageEvidence: [{ imageId: assessment.mainImageId ?? firstImageId, observation: assessment.imageObservation }],
+    sourceEvidence: assessment.sourceEvidence.length > 0 ? assessment.sourceEvidence : [assessment.reason],
+    ...(targetCustomization ? { targetCustomization } : {}),
+  });
+}
+
 export function applyCustomizerAudit(product: CrawlProduct, value: unknown): CrawlProduct {
   if (!isRecord(value) || value.version !== CUSTOMIZER_AUDIT_VERSION
     || !("normalizedCustomization" in value)

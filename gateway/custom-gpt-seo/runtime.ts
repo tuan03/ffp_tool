@@ -6,9 +6,6 @@ import { PostgresCustomGptQueue } from "./postgres-queue";
 import { getAutoSeoDatabaseUrl } from "../auto-seo-database-url";
 import { getAutoSeoBackupRepository } from "../auto-seo-postgres-repository";
 import { recoverAutoSeoHandoffs } from "./auto-seo-outbox";
-import { createCodexSeoMcpHandler } from "./mcp-handler";
-import { createExternalSeoWorkflow } from "./workflow";
-import { getPerformanceService } from "../seo-performance/runtime";
 import { processSeoPublish } from "../seo-worker/publish-worker";
 import type { SeoPublishTransport } from "../seo-worker/publish-worker";
 
@@ -43,8 +40,6 @@ function createRuntime() {
   if (!databaseUrl) throw new Error("SEO_QUEUE_DATABASE_URL_REQUIRED: configure AUTO_SEO_DATABASE_URL or DATABASE_URL; SQLite fallback is disabled");
   const queue = new PostgresCustomGptQueue({ databaseUrl, legacySourcePath: config.databasePath });
   const handler = createCustomGptHandler({ queue, ...config });
-  const workflow = createExternalSeoWorkflow({ queue });
-  const mcpHandler = createCodexSeoMcpHandler({ workflow, mcpCredentials: config.mcpCredentials, performance: getPerformanceService });
   let isRunning = false;
   let publishTransport: SeoPublishTransport | undefined;
   let lastWorkerRecoveryAt = 0;
@@ -71,6 +66,6 @@ function createRuntime() {
   }
   const timer = setInterval(() => { void tick().catch(() => { console.error("[GPT SEO] Background storage operation failed; inspect database health before retrying."); }); }, 3000);
   timer.unref();
-  return { queue, handler, mcpHandler, tick, configurePublisher: (transport: SeoPublishTransport) => { publishTransport = transport; }, initialize: () => queue.initialize(), close: async () => { clearInterval(timer); await queue.close(); } };
+  return { queue, handler, tick, configurePublisher: (transport: SeoPublishTransport) => { publishTransport = transport; }, initialize: () => queue.initialize(), close: async () => { clearInterval(timer); await queue.close(); } };
 }
 export function getCustomGptRuntime(): ReturnType<typeof createRuntime> { return runtime ??= createRuntime(); }

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { z } from "zod";
 
 import { autoSeoTagProposalSchema, newAutoSeoTagProposalSchema } from "../../src/shared/product-search-tags";
 import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
@@ -9,6 +10,47 @@ import { SeoWorkerError } from "./protocol";
 
 export type AutoSeoTagContext = Pick<AutoSeoTagReview,
   "version" | "storeId" | "productId" | "sourceHash" | "originalTags" | "protectedTags" | "variantOptions" | "collectionRules">;
+
+export const searchIntentGroupSchema = z.object({
+  intent: z.enum(["product", "theme", "style", "season", "use", "recipient"]),
+  imageIds: z.array(z.string().min(1)).min(1).max(50),
+  reason: z.string().trim().min(1).max(500),
+  tags: z.array(z.string().trim().min(1).max(60)).min(1).max(50),
+}).strict();
+
+export const searchIntentGroupsSchema = z.array(searchIntentGroupSchema).min(1).max(50);
+
+export type SearchIntentGroupInput = z.infer<typeof searchIntentGroupSchema>;
+
+export interface ExpandedSearchIntentEntry {
+  readonly tag: string;
+  readonly intent: "product" | "theme" | "style" | "season" | "use" | "recipient";
+  readonly imageIds: readonly string[];
+  readonly reason: string;
+}
+
+export function expandSearchIntentGroups(
+  groups: readonly SearchIntentGroupInput[],
+): readonly ExpandedSearchIntentEntry[] {
+  const expanded: ExpandedSearchIntentEntry[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    const cleanReason = group.reason.trim();
+    for (const rawTag of group.tags) {
+      const cleanTag = rawTag.trim().replace(/\s+/g, " ");
+      const dedupKey = cleanTag.toLowerCase().replace(/-/g, " ");
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      expanded.push({
+        tag: cleanTag,
+        intent: group.intent,
+        imageIds: [...group.imageIds],
+        reason: cleanReason,
+      });
+    }
+  }
+  return expanded;
+}
 
 const CUSTOM_WORDS = /\b(personalized|personalised|custom|customized|customised|customizable)\b/i;
 

@@ -2498,6 +2498,7 @@ class AmazonCrawler:
                     "surcharge": None,
                     "metadata": {"priceInference": deepcopy(variant.get("priceInference"))},
                 })
+            product_profile_resolution: str | None = None
             if uses_preset and not sync_blockers:
                 if uses_preaureum_preset:
                     include_wallet = detect_preaureum_wallet_option(
@@ -2534,20 +2535,27 @@ class AmazonCrawler:
                             "Chưa xác định được dòng thảm Chillgen (DES-01 → DES-05). Mở chi tiết mẫu trong Phiên & kết quả để xác nhận loại thảm."
                         )
                 else:
-                    source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
-                                    if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
-                                    for value in values]
-                    final_variants, preset = build_jeminise_preset_variants(
-                        group_key,
-                        product_type=self.settings.product_type,
-                        title=family["sourceTitle"],
-                        categories=categories,
-                        source_types=source_types,
-                    )
-                    if preset:
-                        customization = remove_option_choosers(customization)
+                    if self.settings.product_type:
+                        source_types = [value for name, values in self._source_variant_dimensions(source_variants).items()
+                                        if name.casefold().strip() in {"bedding type", "product type", "style", "type"}
+                                        for value in values]
+                        final_variants, preset = build_jeminise_preset_variants(
+                            group_key,
+                            product_type=self.settings.product_type,
+                            title=family["sourceTitle"],
+                            categories=categories,
+                            source_types=source_types,
+                        )
+                        if preset:
+                            customization = remove_option_choosers(customization)
+                        else:
+                            product_profile_resolution = "pending_ai"
                     else:
-                        sync_blockers.append("Chưa xác định được loại sản phẩm. Chọn Bedding hoặc Blanket rồi cào lại mẫu này.")
+                        # Defer product-type selection to AI visual classification (images + leaf breadcrumb)
+                        # instead of trusting keyword-stuffed seller titles/descriptions.
+                        final_variants = []
+                        preset = None
+                        product_profile_resolution = "pending_ai"
             else:
                 final_variants = [] if sync_blockers else expand_paid_variants(
                     base_variants,
@@ -2606,6 +2614,8 @@ class AmazonCrawler:
                 "canonicalUrl": f"https://www.amazon.com/dp/{representative['asin']}",
                 "sourceTitle": family["sourceTitle"], "title": title, "description": description,
                 "bulletPoints": deepcopy(bullet_points), "categories": deepcopy(categories),
+                "leafCategory": categories[-1] if categories else None,
+                **({"productProfileResolution": product_profile_resolution} if product_profile_resolution else {}),
                 "productDetails": deepcopy(product_details), "media": product_media,
                 "sourceVariants": [{
                     key: deepcopy(variant.get(key))

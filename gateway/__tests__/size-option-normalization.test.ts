@@ -96,11 +96,10 @@ test("renaming a size group cannot overwrite an existing axis", () => {
   assert.deepEqual(applySizeOptionNormalization(product, normalized).variants, product.variants);
 });
 
-test("MCP contract advertises size mappings without making them mandatory for unrelated jobs", () => {
+test("MCP v2 contract omits sizeOptions from AI submission schema because Server normalizes size labels deterministically", () => {
   const contracts = getWorkerContracts();
-  assert.match(JSON.stringify(contracts.submission), /"sizeOptions"/);
-  assert.ok(!contracts.submission.required?.includes("sizeOptions"));
-  assert.match(contracts.rules, /display-only data/);
+  assert.doesNotMatch(JSON.stringify(contracts.submission), /"sizeOptions"/);
+  assert.match(contracts.rules, /Server-driven FFP SEO Queue Worker/i);
 });
 
 test("distinct original choices cannot collapse after AI cleanup", () => {

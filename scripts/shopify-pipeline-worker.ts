@@ -6,6 +6,7 @@ import { buildClassificationSyncFields, createClassificationCatalogLoader, creat
 import type { ProductClassification } from "../gateway/seo-worker/product-classification";
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
+import { syncGoogleShoppingVariantMetafields } from "../gateway/seo-worker/google-shopping-variant-metafields";
 import { applySizeOptionNormalization } from "../gateway/seo-worker/size-option-normalization";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
@@ -492,11 +493,12 @@ function productBlockers(product: CrawlProduct): string[] {
   })) {
     blockers.push("At least one source variant has no Amazon selling price.");
   }
+  const isPendingAiProfile = (product as unknown as Record<string, unknown>).productProfileResolution === "pending_ai";
   const finalVariants = Array.isArray(product.variants) ? product.variants : [];
-  if (finalVariants.length === 0 || finalVariants.some((variant) => {
+  if (!isPendingAiProfile && (finalVariants.length === 0 || finalVariants.some((variant) => {
     if (!variant || typeof variant !== "object") return true;
     return (variant as Record<string, unknown>).price == null;
-  })) {
+  }))) {
     blockers.push("At least one final variant has no selling price.");
   }
   const warnings = Array.isArray(product.warnings) ? product.warnings : [];
@@ -755,7 +757,9 @@ async function processClaim(
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
-              ...((!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
+              ...((baseNormalizedProduct as unknown as Record<string, unknown>).productProfileResolution === "pending_ai"
+                ? {}
+                : (!isEtsyClaim && targetStore.toLowerCase().startsWith("jeminise")) || String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_")
                 ? {
                     crawlerConfiguredProductType:
                       String(baseNormalizedProduct.preset ?? "").startsWith("jeminise_bedding_")
@@ -1001,12 +1005,34 @@ async function processClaim(
       const seoExecution = externalSeoExecution;
       let seoProduct: CrawlProduct;
       try {
-        const sizeNormalizedProduct = isEtsyClaim && baseNormalizedProduct.etsyCatalogOnly === true
-          ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
+        const submissionRecord = galleryJob?.checkpoints.submission && typeof galleryJob.checkpoints.submission === "object"
+          ? galleryJob.checkpoints.submission as Record<string, unknown>
+          : undefined;
+        const resolvedProfile = submissionRecord?.productProfile && typeof submissionRecord.productProfile === "object"
+          ? submissionRecord.productProfile as {
+              readonly shopifyProductType?: string;
+              readonly optionOrder?: readonly string[];
+              readonly variants?: CrawlProduct["variants"];
+            }
+          : undefined;
+        const profileAppliedProduct: CrawlProduct = resolvedProfile?.variants?.length
+          ? ({
+              ...baseNormalizedProduct,
+              variants: resolvedProfile.variants,
+              preset: (resolvedProfile.variants[0] as { metadata?: { preset?: string } } | undefined)?.metadata?.preset ?? baseNormalizedProduct.preset,
+              productType: resolvedProfile.shopifyProductType ?? baseNormalizedProduct.productType,
+              ...(resolvedProfile.optionOrder?.length ? { optionOrder: resolvedProfile.optionOrder } : {}),
+            } as CrawlProduct)
+          : baseNormalizedProduct;
+        if (resolvedProfile?.shopifyProductType && !customProductType) {
+          customProductType = resolvedProfile.shopifyProductType;
+        }
+        const sizeNormalizedProduct = isEtsyClaim && profileAppliedProduct.etsyCatalogOnly === true
+          ? applyEtsyGalleryCatalog(profileAppliedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
           : applySizeOptionNormalization(
-              baseNormalizedProduct,
-              (claim.settings.profileSlug ?? "default") === "default" ? externalSizeOptions : undefined,
+              profileAppliedProduct,
+              (claim.settings.profileSlug ?? "default") === "default" && !resolvedProfile?.variants?.length ? externalSizeOptions : undefined,
             );
         const auditedProduct = isEtsyClaim
           ? sizeNormalizedProduct
@@ -1278,6 +1304,27 @@ async function processClaim(
       });
       if (!syncResult.success && syncResult.productWriteNotStarted === true) {
         hasStartedShopifyWrite = false;
+      }
+    }
+
+    if (!isNoOp && syncResult.success && syncResult.productId && claimStoreConfig) {
+      try {
+        const gsResult = await syncGoogleShoppingVariantMetafields(
+          duplicateCheckClient,
+          claimStoreConfig,
+          syncResult.productId,
+          {
+            title: shopifyProduct.title,
+            audience: classification?.seoTagProfile?.audience,
+            tags: classification?.derivedSeoTags ?? shopifyProduct.tags,
+          },
+        );
+        console.log(
+          `[Shopify pipeline] Set ${String(gsResult.metafieldsWritten)} Google Shopping variant metafields across ${String(gsResult.variantsCount)} variants for ${syncResult.productId}`,
+        );
+      } catch (gsError: unknown) {
+        const msg = gsError instanceof Error ? gsError.message : String(gsError);
+        console.warn(`[Shopify pipeline] Non-fatal: Failed to set Google Shopping variant metafields for ${syncResult.productId}: ${msg}`);
       }
     }
 

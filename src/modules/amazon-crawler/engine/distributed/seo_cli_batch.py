@@ -457,6 +457,7 @@ class SeoCli:
         if self._settle_product_blocker(db, batch, token, product_status):
             return
         state["productLabel"] = str(product_status.get("sourceIdentity") or job)[:200]
+        bootstrap_prompt = str(product_status.get("bootstrapPrompt") or "").strip()
         ticket = secrets.token_urlsafe(32)
         state["ticketHash"] = hashlib.sha256(ticket.encode()).hexdigest()
         deadline = state.setdefault("deadline", int(time.time()) + state.pop("secondsLeft", 45 * 60))
@@ -468,6 +469,7 @@ class SeoCli:
         return {"type": "seo_cli_assignment", "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
                 "productLabel": state["productLabel"], "processed": state["cursor"], "total": len(state["jobIds"]),
                 "awaitDelivery": job_status in AWAITING_DELIVERY, "secondsLeft": max(1, int(deadline - time.time())),
+                **({"bootstrapPrompt": bootstrap_prompt} if bootstrap_prompt else {}),
                 **({"resetConversation": True} if reset_conversation else {}),
                 **{k: state[k] for k in ("runner", "model", "effort")}}
 
@@ -595,6 +597,12 @@ class SeoCli:
             if not self.authorized(batch, body.get("ticket")) or batch.agent != agent:
                 return
             token, state = self.token(db, batch), batch.state
+            token_usage = body.get("tokenUsage")
+            if isinstance(token_usage, dict) and isinstance(state.get("lease"), dict) and "leaseVersion" in state["lease"]:
+                try:
+                    self.gateway.tool(token, "job_record_usage", lease=state["lease"], tokenUsage=token_usage)
+                except GatewayError:
+                    pass
             try:
                 status = self.gateway.tool(token, "run_status", runId=state["run"])
                 if status["successful"] == 1:
