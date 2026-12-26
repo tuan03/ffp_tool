@@ -267,21 +267,33 @@ def _summarize_preset(preset_id, label, raw_variants):
 
 
 COVER_PROFILE = "preaureum_bible_cover_v1"
+NOTEBOOK_PROFILE = "preaureum_notebook_v1"
+NOTEBOOK_SET_PROFILE = "preaureum_notebook_set_v1"
 
 
-def _cover_presets(product):
+def _fixed_profile_presets(product, *, notebook=False):
     # Only the server-compiled table used for this sync may be proposed for repair.
-    context = {"family": "bible_cover", "presets": [], "normalizationRules": [
-        "Bible Cover dùng đúng bảng biến thể đã đồng bộ từ hồ sơ. Dây da và sổ là tùy chọn trả phí, kể cả khi ảnh không có phụ kiện. Không áp dụng bảng túi hoặc ví.",
-    ]}
+    if notebook:
+        key = NOTEBOOK_SET_PROFILE if product.get("profileKey") == NOTEBOOK_SET_PROFILE else NOTEBOOK_PROFILE
+        label = "Notebook"
+        counts = (2, 2) if key == NOTEBOOK_SET_PROFILE else (2,)
+        rule = ("Notebook luôn có hai kiểu in. Chỉ thêm lựa chọn bộ có bút khi ảnh chính cho thấy sổ và bút cùng hộp. "
+                "Màu sổ và màu thiết kế thuộc Customize. Không áp dụng bảng túi hoặc ví.")
+    else:
+        key, label, counts = COVER_PROFILE, "Bible Cover", (2, 4, 2)
+        rule = "Bible Cover dùng đúng bảng biến thể đã đồng bộ từ hồ sơ. Dây da và sổ là tùy chọn trả phí, kể cả khi ảnh không có phụ kiện. Không áp dụng bảng túi hoặc ví."
+    context = {"family": "notebook" if notebook else "bible_cover", "presets": [], "normalizationRules": [rule]}
+    expected = 1
+    for count in counts:
+        expected *= count
     order, variants = product.get("optionOrder"), product.get("variants")
-    if (product.get("profileKey") != COVER_PROFILE or not isinstance(order, list) or len(order) != 3
-            or not all(isinstance(name, str) and name for name in order)
-            or not isinstance(variants, list) or len(variants) != 16):
+    if (product.get("profileKey") != key or not isinstance(order, list) or len(order) != len(counts)
+            or not all(isinstance(name, str) and name for name in order) or len(set(order)) != len(order)
+            or not isinstance(variants, list) or len(variants) != expected):
         return context
     ordered = []
     for row in variants:
-        if not isinstance(row, dict) or (row.get("metadata") or {}).get("profileKey") != COVER_PROFILE:
+        if not isinstance(row, dict) or not isinstance(row.get("metadata"), dict) or row["metadata"].get("profileKey") != key:
             return context
         opts, price = row.get("options"), row.get("price")
         if (not isinstance(opts, dict) or set(opts) != set(order)
@@ -290,8 +302,9 @@ def _cover_presets(product):
                 or not isinstance(price.get("amount"), (int, float)) or not 0 < price["amount"] < 1_000_000):
             return context
         ordered.append({"options": {name: opts[name] for name in order}, "price": price})
-    if len({tuple(row["options"].values()) for row in ordered}) == 16:
-        context["presets"] = [_summarize_preset(COVER_PROFILE, "Bible Cover", ordered)]
+    if (len({tuple(row["options"].values()) for row in ordered}) == expected
+            and all(len({row["options"][name] for row in ordered}) == count for name, count in zip(order, counts))):
+        context["presets"] = [_summarize_preset(key, label, ordered)]
     return context
 
 
@@ -304,10 +317,14 @@ def review_presets(db, row):
 def store_variant_presets(store, product=None, snapshot=None):
     family = _store_preset_family(store)
     product = product or {}
+    if family == "preaureum" and (product.get("profileKey") in (NOTEBOOK_PROFILE, NOTEBOOK_SET_PROFILE)
+                                   or product.get("productType") == "Notebook"
+                                   or (snapshot or {}).get("type") == "Notebook"):
+        return _fixed_profile_presets(product, notebook=True)
     if family == "preaureum" and (product.get("profileKey") == COVER_PROFILE
                                    or product.get("productType") == "Bible Cover"
                                    or (snapshot or {}).get("type") == "Bible Cover"):
-        return _cover_presets(product)
+        return _fixed_profile_presets(product)
     if family == "preaureum":
         bag_only, _ = build_preaureum_handbag_variants("SAMPLE", include_wallet=False)
         bag_wallet, _ = build_preaureum_handbag_variants("SAMPLE", include_wallet=True)

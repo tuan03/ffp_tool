@@ -23,6 +23,7 @@ export interface StageInstructionContext {
   readonly personalizationVerdict?: CustomizerAuditStatus;
   readonly fixedProductType?: string;
   readonly hasProductProfileCatalog?: boolean;
+  readonly hasNotebookProfiles?: boolean;
   readonly hasResolvedProductProfile?: boolean;
   readonly productProfileCopyRules?: readonly string[];
 }
@@ -103,6 +104,12 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       if (context.source === "etsy") {
         parts.push("For each gallery analysis.evidence entry report matchingWallet as visible only for a separate matching long wallet clearly seen in that image, absent if none or uncertain if ambiguous. Cite observations. Never infer it from text, straps, phones, pouches or printed artwork. The server selects the price table.");
       }
+    }
+    if (context.hasProductProfileCatalog && context.hasNotebookProfiles) {
+      parts.push(
+        "If the store offers Notebook profiles and the sold product is a writing journal or notebook, use the MAIN image (firstImageId) alone to choose the set. Include exactly one analysis.evidence entry for that image with an observation and notebookSet. Use visible only for a notebook and a pen clearly presented together in a fitted box. Use absent for a standalone notebook, including a loose desk pen as a prop. Use uncertain for a possible set with unclear contents. Ignore title, form choices and secondary photos for this decision. A notebook offered with a fitted Bible cover is an accessory, not the main product.",
+        "For a notebook preserve real name, journal color and design color controls in Customize. Prefer keep_current when they are present. The server handles print side and book set as product variants and removes seller notes.",
+      );
     }
     if (context.hasProductProfileCatalog) {
       parts.push(

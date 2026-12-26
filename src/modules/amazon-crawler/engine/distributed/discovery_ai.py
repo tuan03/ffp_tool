@@ -185,6 +185,8 @@ async def ask(work, rows=None, image_sheet=None):
         "For Bible cover requests, look for dedicated fitted Bible cases, book sleeves or Bible carriers, "
         "including handled or zippered covers. Reject standalone Bibles, notebooks, straps and ordinary handbags "
         "with religious motifs. The phrase Bible Bag or a cross alone does not establish the product type. "
+        "For writing notebook or journal searches, accept bound writing notebooks, including boxed pen sets. "
+        "Exclude laptops, empty covers, Bible cases, pens alone and notebooks sold only as accessories to another item. "
         "For leather handbags, genuine, PU, faux and vegan leather qualify unless explicitly restricted. "
         "A handbag-shaped purse qualifies; an actual tote, backpack, briefcase, wallet alone or charm does not. "
         "For bedding/blanket stores (such as Jeminise), blankets mean indoor throw/fleece/sherpa/plush blankets only. "

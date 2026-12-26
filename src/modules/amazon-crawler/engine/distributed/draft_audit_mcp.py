@@ -222,7 +222,7 @@ def review_rpc(service, batch_id, ticket, message=None):
                         "findings": findings,
                         "summary": args["summary"][:3000],
                         "type": row.snapshot.get("type"),
-                        **({"variantPresets": presets["presets"]} if presets["family"] == "bible_cover" else {}),
+                        **({"variantPresets": presets["presets"]} if presets["family"] in ("bible_cover", "notebook") else {}),
                         "seoTitle": row.snapshot["fields"]["seoTitle"],
                         "image": next((i["imageUrl"] for i in row.snapshot["images"]), ""),
                         "collections": [x["title"] for x in row.snapshot.get("collections") or []],

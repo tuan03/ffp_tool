@@ -16,8 +16,9 @@ import {
   resolveStoreProfile,
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
+import { hasUnsupportedNotebookPricing } from "../product-profiles/notebook-form";
 import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
-import { BAG_KEY, COVER_KEY, WALLET_KEY } from "../product-profiles/store-presets";
+import { BAG_KEY, COVER_KEY, isNotebookProfile, WALLET_KEY } from "../product-profiles/store-presets";
 import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
 import { compileProfileVariants, productProfilePresetKey, toAiCatalogSummary } from "../product-profiles";
 import type {
@@ -261,7 +262,8 @@ function categoryVariantEvidence(job: GptSeoJob, profile?: ResolvedProductProfil
 
 function walletContext(job: GptSeoJob, matched = pinnedProductProfile(job)) {
   const snapshot = job.execution.originalSnapshot;
-  if (matched?.profileKey === COVER_KEY || (!matched && isRecord(snapshot) && snapshot.productProfileResolution === "pending_ai")) return undefined;
+  if (matched?.profileKey === COVER_KEY || isNotebookProfile(matched?.profileKey)
+    || (!matched && isRecord(snapshot) && snapshot.productProfileResolution === "pending_ai")) return undefined;
   return getPreaureumWalletContext(job.input.storeProfile, matched ? { variants: matched.variants } : snapshot);
 }
 
@@ -545,6 +547,7 @@ export function createWorkerWorkflowEngine(
             hasEtsySource: Boolean(etsySource),
             remainingImagesCount: remainingImageIds.length,
             hasProductProfileCatalog: Boolean(productProfileCatalog),
+            hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
           }),
         },
         workspace: {
@@ -948,6 +951,7 @@ export function createWorkerWorkflowEngine(
               remainingImagesCount: remainingImageIds.length,
               hasProductProfileCatalog: activeProductProfiles.length > 0
                 && !productProfilePresetKey(job.execution.source, job.execution.originalSnapshot),
+              hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
             }),
           },
           workspace: { remainingImageIds },
@@ -1078,6 +1082,10 @@ export function createWorkerWorkflowEngine(
           return stoppedResult;
         }
         const selectedKey = resolvePreaureumChoice(decision.profileKey, latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
+        if (!selectedKey) return stopForProfileProblem(token, lease, latestJob, {
+          code: "NOTEBOOK_SET_UNCERTAIN", mutationKey, requestId: effectiveRequestId,
+          instructions: "Check whether the main product image shows a notebook and pen together in a presentation box.",
+        });
         const matchedProfile = activeProductProfiles.find(p => p.profileKey === selectedKey);
         if (!matchedProfile && selectedKey !== decision.profileKey) return stopForProfileProblem(token, lease, latestJob);
         if (!matchedProfile || decision.confidence < 0.75) {
@@ -1102,15 +1110,17 @@ export function createWorkerWorkflowEngine(
       }
 
       const isCover = resolvedProductProfile?.profileKey === COVER_KEY;
+      const isNotebook = isNotebookProfile(resolvedProductProfile?.profileKey);
       const isHandbag = resolvedProductProfile?.profileKey === BAG_KEY || resolvedProductProfile?.profileKey === WALLET_KEY;
-      if (isRecord(snapshot) && ((isCover && snapshot.coverFormIssue) || (isHandbag && snapshot.handbagBackgroundUnsupported))) {
+      if (isRecord(snapshot) && ((isCover && snapshot.coverFormIssue) || (isHandbag && snapshot.handbagBackgroundUnsupported)
+        || (isNotebook && hasUnsupportedNotebookPricing(snapshot.customizationAuditSource ?? snapshot.customization)))) {
         return stopForProfileProblem(token, lease, latestJob, {
-          code: isCover ? "PROFILE_PERSONALIZATION_CONFLICT" : "PREAUREUM_BACKGROUND_UNSUPPORTED",
+          code: isHandbag ? "PREAUREUM_BACKGROUND_UNSUPPORTED" : "PROFILE_PERSONALIZATION_CONFLICT",
           mutationKey, requestId: effectiveRequestId,
           instructions: "Review paid or conditional inputs against the selected profile before retrying.",
         });
       }
-      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isCover);
+      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isNotebook ? "notebook" : isCover);
 
       const suggestions = await (dependencies.research ?? researchExternalSeo)(
         [...input.keywordSeeds],

@@ -5,7 +5,7 @@ import { canonicalizeJson } from "../canonical-json";
 import type { SeoContentInput } from "../../src/modules/seo-content";
 import type { ProductProfileDescriptionTemplate } from "./types";
 
-import { COVER_KEY } from "./store-presets";
+import { COVER_KEY, isNotebookProfile } from "./store-presets";
 import { productProfileDescriptionTemplateSchema, productProfileKeySchema, salesPolicySchema } from "./types";
 
 interface ProfileCopy {
@@ -23,7 +23,8 @@ export function buildProfileSeoInput(input: SeoContentInput, profile?: ProfileCo
     images: input.images,
     niche,
     storeProfile: {
-      profileId: profile?.profileKey === COVER_KEY ? COVER_KEY : profileId, profileVersion, storeId, storeName, language, locale, brandVoice, seoConstraints, niche,
+      profileId: profile && (profile.profileKey === COVER_KEY || isNotebookProfile(profile.profileKey)) ? profile.profileKey : profileId,
+      profileVersion, storeId, storeName, language, locale, brandVoice, seoConstraints, niche,
       contentRules: profile?.descriptionTemplate.aiCopyRules ?? [],
       prohibitedClaims: ["Do not infer specifications, alternative formats or included accessories from images or store identity."],
     },

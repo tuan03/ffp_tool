@@ -28,7 +28,7 @@ function createPgliteDb(pg: PGlite) {
 
 test("starter profiles preserve store pricing and Etsy wallet evidence is scoped to viewed images", () => {
   const bags = buildDefaultProfilesForStore("preaureum_real").map(profile => storeProductProfileInputSchema.parse(profile));
-  assert.deepEqual(bags.map(p => p.variants.length), [3, 6, 16]);
+  assert.deepEqual(bags.map(p => p.variants.length), [3, 6, 16, 2, 4]);
   assert.deepEqual(bags[0]?.variants.map(v => v.price), [48.90, 68.90, 99.90]);
   assert.deepEqual(bags[1]?.variants.map(v => v.price), [48.90, 74.90, 68.90, 94.90, 99.90, 125.90]);
   const rugs = buildDefaultProfilesForStore("chillgen-real").map(profile => storeProductProfileInputSchema.parse(profile));
@@ -38,6 +38,8 @@ test("starter profiles preserve store pricing and Etsy wallet evidence is scoped
     etsyWalletCatalog: { preset: "preaureum_handbag_wallet_v1" } };
   const entry = { imageId: "gallery", observation: "Separate matching wallet", matchingWallet: "visible" };
   assert.equal(workerAnalysisSchema.shape.evidence.safeParse([entry]).success, true);
+  assert.equal(workerAnalysisSchema.shape.evidence.safeParse([{ imageId: "front", observation: "Boxed notebook and pen", notebookSet: "visible" }]).success, true);
+  assert.equal(workerAnalysisSchema.shape.evidence.safeParse([{ imageId: "front", observation: "Unknown", notebookSet: "maybe" }]).success, false);
   const analysis = { evidence: [entry] };
   assert.equal(productProfilePresetKey("etsy", snapshot, analysis, ["main"]), snapshot.preset);
   assert.equal(productProfilePresetKey("etsy", snapshot, analysis, ["main", "gallery"]), snapshot.etsyWalletCatalog.preset);
@@ -61,7 +63,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
     assert.ok(original);
     const savedBag = await profilesRepo.upsertProfile("preaureum", { ...original, displayName: "My bag" });
     const existing = await profilesRepo.ensureStoreDefaultsSeeded("preaureum");
-    assert.equal(existing.length, 2);
+    assert.equal(existing.length, 4);
     assert.deepEqual(existing.find(item => item.profileKey === original.profileKey), savedBag);
     const cover = existing.find(item => item.shopifyProductType === "Bible Cover");
     assert.equal(cover?.salesPolicy?.requiredCollectionHandle, "bible-covers");
@@ -69,8 +71,12 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
     await profilesRepo.upsertProfile("preaureum", { ...buildDefaultProfilesForStore("preaureum")[2], isActive: false });
     assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).find(p => p.profileKey === cover.profileKey)?.isActive, false);
     await profilesRepo.deleteProfile("preaureum", cover.profileKey);
-    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 1);
-    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum_real")).length, 3);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 3);
+    const notebooks = existing.filter(p => p.shopifyProductType === "Notebook");
+    assert.equal(notebooks.length, 2);
+    await profilesRepo.deleteProfile("preaureum", notebooks[0].profileKey);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 2);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum_real")).length, 5);
 
     // 1. Jeminise starter seed parity (7 profiles: Quilt 15v, Duvet 12v, Comforter 20v, Throw 8v, Coloring 4v, Hooded 6v, Grave 0v)
     const jeminiseProfiles = await profilesRepo.ensureStoreDefaultsSeeded("jeminise");
@@ -202,10 +208,12 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
         semanticMode: "local_with_gpt_review" as const,
       }),
       taxonomyCategorySearch: async () => [leafCat],
-      taxonomyCategoryResolve: async store => store === "preaureum" ? bookCoverCategory : leafCat,
+      taxonomyCategoryResolve: async (store, id) => id === "gid://shopify/TaxonomyCategory/os-4-9-9-3"
+        ? { ...leafCat, id, name: "Journals", fullName: "Notebooks & Notepads > Journals" }
+        : store === "preaureum" ? bookCoverCategory : leafCat,
       classificationCatalog: async store => store === "preaureum" ? ({
-        collections: ["Bible Covers", "Handbags", "Christian Designs"].map(title => ({
-          id: title, title, handle: title.toLowerCase().replaceAll(" ", "-"), description: "",
+        collections: ["Bible Covers", "Handbags", "Christian Designs", "Notebook"].map(title => ({
+          id: title, title, handle: title === "Notebook" ? "notebooks" : title.toLowerCase().replaceAll(" ", "-"), description: "",
         })),
         productTypes: ["Leather Handbag"],
       }) : ({
@@ -218,6 +226,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
 
     // Claim Job 1 -> receives lightweight productProfileCatalog + leafBreadcrumb "Throws" (NOT 47 variants!)
     const claim1 = await engine.claimWorkspace(issued.token, randomUUID(), { storeId: "jeminise", targetCount: 2 });
+    assert.doesNotMatch(claim1.envelope.nextAction?.instructions ?? "", /notebookSet/);
     assert.equal(claim1.envelope.stage, "OBSERVE_AND_ANALYZE");
     const ws1 = claim1.envelope.workspace as {
       productProfileCatalog?: readonly { profileKey: string; variants?: unknown }[];
@@ -365,6 +374,55 @@ test("Store Product Profiles: per-store isolation, Jeminise 7-profile seed parit
     assert.deepEqual(authoring.classificationContext.eligibleCollections.map(c => c.title), ["Bible Covers", "Christian Designs"]);
     assert.deepEqual(authoring.leafCategories.map(c => c.id), [bookCoverCategory.id]);
     assert.doesNotMatch(observed.envelope.nextAction?.instructions ?? "", /wallet policy active/i);
+    await workerRepo.release(worker.token, (await workerRepo.resolveWorkToken(worker.token, claim.envelope.workToken ?? "")).lease, {
+      code: "TEST_ADVANCE", retryable: false, requestId: randomUUID(),
+    });
+
+    for (const [verdict, count] of [["visible", 4], ["absent", 2], ["uncertain", 0]] as const) {
+      const id = "job-note-" + verdict;
+      const base = makeJob(id, "amazon:B0H2YYVYJQ:color:" + verdict, ["Journals"]);
+      const original = { categories: ["Journals"], crawlerUseProductProfiles: true, productProfileResolution: "pending_ai",
+        crawlerClassificationMode: "automatic", variants: [] };
+      const note = { ...base, storeId, execution: { ...base.execution, storeId, originalSnapshot: original }, original,
+        input: { ...base.input, storeProfile: bagProfile } };
+      await pg.query(
+        "INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ($1,$2,$3,'PENDING',$4,$5,'codex_mcp')",
+        [id, storeId, id, JSON.stringify(note), base.createdAt],
+      );
+      await workerRepo.enableStore(storeId);
+      const agent = await workerRepo.issueToken({ storeId, workerId: id, createdBy: "op" });
+      const task = await engine.claimWorkspace(agent.token, randomUUID(), { storeId, targetCount: 1 });
+      assert.equal(task.envelope.stage, "OBSERVE_AND_ANALYZE", task.envelope.stopReason);
+      assert.match(task.envelope.nextAction?.instructions ?? "", /notebookSet/);
+      const response = await engine.analyzeAndResearch(agent.token, task.envelope.workToken ?? "", randomUUID(), {
+        analysis: {
+          physicalProductIdentity: "Notebook", visualEntities: "Floral notebook", sceneContext: "table",
+          identityCandidates: ["Notebook"], excludedSceneEntities: ["table"], confidence: 0.97, reviewRequired: false,
+          typography: { visibleTexts: [], customizationSampleTexts: [], styleSummary: "plain lettering" },
+          shoppingContext: { targetAudience: ["writers"], suitableOccasions: ["graduation"],
+            useCases: ["journaling"], buyerIntentKeywords: ["floral notebook"] },
+          evidence: [{ imageId: "img-1", observation: verdict === "visible" ? "Notebook and pen in box" : "Notebook", notebookSet: verdict }],
+        },
+        keywordSeeds: ["floral notebook"], taxonomyQueries: ["notebook"],
+        productProfileDecision: { status: "matched", profileKey: "preaureum_notebook_v1", confidence: 0.95, imageIds: ["img-1"],
+          visualReason: "Bound journal with visible pages.", usedBreadcrumbFallback: false },
+      });
+      if (!count) {
+        assert.equal(response.envelope.status, "WAITING_INPUT");
+        assert.equal(response.envelope.stopReason, "NOTEBOOK_SET_UNCERTAIN");
+        continue;
+      }
+      assert.equal(response.envelope.stage, "AUTHOR_AND_SUBMIT");
+      const notebook = response.envelope.authoringContext as typeof authoring;
+      assert.equal(notebook.resolvedProductProfile.variantCount, count);
+      assert.equal(notebook.resolvedProductProfile.requiredCollectionHandle, "notebooks");
+      assert.equal(notebook.classificationContext.fixedProductType, "Notebook");
+      assert.deepEqual(notebook.classificationContext.eligibleCollections.map(c => c.title), ["Notebook", "Christian Designs"]);
+      assert.deepEqual(notebook.leafCategories.map(c => c.id), ["gid://shopify/TaxonomyCategory/os-4-9-9-3"]);
+      await workerRepo.release(agent.token, (await workerRepo.resolveWorkToken(agent.token, task.envelope.workToken ?? "")).lease, {
+        code: "TEST_ADVANCE", retryable: false, requestId: randomUUID(),
+      });
+    }
   } finally {
     await pg.close();
   }

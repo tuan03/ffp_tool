@@ -1,7 +1,7 @@
 import type { WorkerDatabase } from "../seo-worker/database";
 
 import { buildDefaultProfilesForStore } from "./seed";
-import { COVER_KEY } from "./store-presets";
+import { COVER_KEY, isNotebookProfile } from "./store-presets";
 import { salesPolicySchema, storeProductProfileInputSchema } from "./types";
 import type {
   AiProductProfileCatalogEntry,
@@ -216,16 +216,22 @@ export class ProductProfileRepository {
     const existing = await this.listProfiles(normalized);
     const defaults = buildDefaultProfilesForStore(normalized);
     if (!defaults.length) return existing;
-    const cover = defaults.find(p => p.profileKey === COVER_KEY);
-    if (!cover) return existing.length ? existing : this.importProfiles(normalized, defaults);
-    if (existing.some(p => p.profileKey === COVER_KEY)) return existing;
+    const additions = defaults.filter(p => p.profileKey === COVER_KEY || isNotebookProfile(p.profileKey));
+    if (!additions.length) return existing.length ? existing : this.importProfiles(normalized, defaults);
+    const missing = additions.filter(p => !existing.some(saved => saved.profileKey === p.profileKey));
+    if (!missing.length) return existing;
     await this.database.transaction(async sql => {
-      const marker = await sql.query(
-        "INSERT INTO store_product_profile_rollouts(store_id, profile_key) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING store_id",
-        [normalized, cover.profileKey],
-      );
-      if (!marker.rows.length) return;
-      for (const profile of existing.length ? [cover] : defaults) {
+      const pending: StoreProductProfileInput[] = [];
+      for (const profile of missing) {
+        const marker = await sql.query(
+          "INSERT INTO store_product_profile_rollouts(store_id, profile_key) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING store_id",
+          [normalized, profile.profileKey],
+        );
+        if (marker.rows.length) pending.push(profile);
+      }
+      // The original cover rollout also initialized the two bag profiles on fresh stores.
+      const isNew = !existing.length && pending.some(p => p.profileKey === COVER_KEY);
+      for (const profile of defaults.filter(p => pending.includes(p) || (isNew && !additions.includes(p)))) {
         await sql.query(
           "INSERT INTO store_product_profiles (store_id, profile_key, display_name, shopify_product_type, visual_recognition_guide, "
           + "breadcrumb_hints, option_order, variants, description_template, is_active, version, created_at, updated_at, sales_policy) "

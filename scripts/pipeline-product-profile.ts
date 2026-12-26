@@ -1,5 +1,6 @@
 import { productProfilePresetKey } from "../gateway/product-profiles";
-import { BAG_KEY, COVER_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
+import { projectNotebookForm } from "../gateway/product-profiles/notebook-form";
+import { BAG_KEY, COVER_KEY, isNotebookProfile, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
 import { salesPolicySchema } from "../gateway/product-profiles/types";
 
 import type { SalesPolicy } from "../gateway/product-profiles/types";
@@ -26,6 +27,8 @@ export function applyPipelineProfile(
   ]));
   const resolved: CrawlProduct = {
     ...product, variants: profile.variants,
+    ...(isNotebookProfile(profile.profileKey) && product.customization
+      ? { customization: projectNotebookForm(product.customization) } : {}),
     ...(pending ? {
       variantMatrix: {
         ...(isRecord(product.variantMatrix) ? product.variantMatrix : {}),
@@ -42,22 +45,29 @@ export function applyPipelineProfile(
 
 export function readPipelinePolicy(product: CrawlProduct): SalesPolicy | undefined {
   const policy = salesPolicySchema.optional().parse(product.profileSalesPolicy);
-  if (product.profileKey !== COVER_KEY) return policy;
+  const key = product.profileKey;
+  if (key !== COVER_KEY && !isNotebookProfile(key)) return policy;
+  const dimensions = key === COVER_KEY ? [2, 4, 2] : key === NOTEBOOK_SET_KEY ? [2, 2] : [2];
+  const expected = dimensions.reduce((total, count) => total * count, 1);
   const order = product.optionOrder;
   const rows = product.variants ?? [];
-  if (!policy?.fixedPrices || !Array.isArray(order) || order.length !== 3 || rows.length !== 16) {
+  if (!policy?.fixedPrices || !Array.isArray(order) || order.length !== dimensions.length
+    || new Set(order).size !== order.length || rows.length !== expected) {
     throw new Error("PRODUCT_PROFILE_INVALID");
   }
   const options = rows.map(row => {
     if (!isRecord(row) || !isRecord(row.options) || !isRecord(row.price) || row.price.currency !== "USD"
-      || typeof row.price.amount !== "number" || !(row.price.amount > 0) || row.compareAtPrice != null
-      || !isRecord(row.metadata) || row.metadata.profileKey !== COVER_KEY) throw new Error("PRODUCT_PROFILE_INVALID");
+      || typeof row.price.amount !== "number" || !Number.isFinite(row.price.amount) || !(row.price.amount > 0) || row.compareAtPrice != null
+      || !isRecord(row.metadata) || row.metadata.profileKey !== key) throw new Error("PRODUCT_PROFILE_INVALID");
     const values = row.options;
-    if (Object.keys(values).length !== 3 || order.some(k => typeof k !== "string" || !values[k])) {
+    if (Object.keys(values).length !== order.length || order.some(k => typeof k !== "string" || typeof values[k] !== "string" || !values[k].trim())) {
       throw new Error("PRODUCT_PROFILE_INVALID");
     }
-    return JSON.stringify(order.map(k => values[k]));
+    return order.map(k => values[k]);
   });
-  if (new Set(options).size !== 16) throw new Error("PRODUCT_PROFILE_INVALID");
+  if (new Set(options.map(row => JSON.stringify(row))).size !== expected
+    || dimensions.some((count, index) => new Set(options.map(row => row[index])).size !== count)) {
+    throw new Error("PRODUCT_PROFILE_INVALID");
+  }
   return policy;
 }

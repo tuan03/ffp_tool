@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { canonicalizeJson } from "../canonical-json";
+import { projectNotebookForm } from "../product-profiles/notebook-form";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import type { CrawlProduct, ProductCustomization } from "../../src/modules/customization-normalizer";
 
@@ -637,8 +638,9 @@ function buildCompiledTargetCustomization(
 export function compileCustomizerGraph(
   job: GptSeoJob,
   assessment: CustomizerSemanticAssessment | undefined,
-  isCover = false,
+  profile: boolean | "notebook" = false,
 ): ValidatedCustomizerAudit | undefined {
+  const isCover = profile === true;
   const audit = snapshot(job);
   if (!audit) return undefined;
   if (!assessment) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
@@ -675,6 +677,13 @@ export function compileCustomizerGraph(
     ...(targetCustomization ? { targetCustomization } : {}),
   });
   // Restoring the source must not also restore storefront choices as paid form fields.
+  if (profile === "notebook" && verified?.auditStatus === "verified_custom") {
+    // A partial list of AI-selected controls cannot discard the source's color choices or rules.
+    const baseline = projectNotebookForm(audit.source ?? audit.current);
+    const projected = baseline?.textInputs?.length || baseline?.imageInputs?.length
+      ? baseline : projectNotebookForm(verified.normalizedCustomization);
+    return { ...verified, normalizedCustomization: projected };
+  }
   if (!isCover || verified?.auditStatus !== "verified_custom"
     || (verified.action !== "keep_current" && verified.action !== "restore_source")) return verified;
   return { ...verified, normalizedCustomization: coverForm };

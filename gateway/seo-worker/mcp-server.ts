@@ -45,6 +45,7 @@ export const workerAnalysisSchema = z.object({
     imageId: shortText,
     observation: shortText,
     matchingWallet: z.enum(["visible", "absent", "uncertain"]).optional(),
+    notebookSet: z.enum(["visible", "absent", "uncertain"]).optional(),
   }).strict()).min(1),
 }).strict();
 
@@ -205,6 +206,7 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   PRODUCT_PROFILE_REQUIRED: "Include productProfileDecision classifying the product from original images (with leafBreadcrumb as secondary hint) against workspace.productProfileCatalog.",
   PRODUCT_PROFILE_INVALID: "Verify productProfileDecision.profileKey exists in workspace.productProfileCatalog, confidence >= 0.75, and imageIds match viewed product images.",
   PROFILE_COLLECTION_REQUIRED: "Check the required collection in the store before retrying.",
+  NOTEBOOK_SET_UNCERTAIN: "Review the main image for a notebook and pen in the same presentation box before retrying.",
   PROFILE_PERSONALIZATION_CONFLICT: "Review unsupported charges or conditional personalization for this profile.",
   PREAUREUM_BACKGROUND_UNSUPPORTED: "Review unsupported handbag background options.",
   NEW_PRODUCT_PROFILE_REQUIRED: "Product does not match any configured product profile for this store; operator must add the new product type profile before retrying.",

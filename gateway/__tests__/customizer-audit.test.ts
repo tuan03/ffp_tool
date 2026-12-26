@@ -597,3 +597,37 @@ test("a cover retains name controls without restoring Shopify size or the paid s
     assert.equal(audit?.normalizedCustomization?.pricing?.paidOptionGroups?.length ?? 0, 0);
   }
 });
+
+test("notebook form preserves independent colors, names and rules while removing seller notes and storefront options", () => {
+  const target = job();
+  const groups = [
+    { id: "journal", label: "Choose Journal Color", options: [{ id: "blue", label: "Haze Blue" }] },
+    { id: "design", label: "Choose Design Color", options: [{ id: "white", label: "White" }] },
+    { id: "side", label: "Select Print Side", options: [{ id: "one", label: "One-sided Print" }] },
+  ];
+  const validRule = { ownerComponentId: "journal", dependentId: "design", matcher: { choiceIds: ["blue"] } };
+  const form = { ...source, optionGroups: groups, textInputs: [
+    { id: "name", label: "Enter Name / Family Name / Text", required: true, maxLength: 50 },
+    { id: "note", label: "Message to seller (optional)" }, { id: "gift", label: "Message to print" }],
+    controlOrder: ["name", "note", "side", "design", "journal", "gift"].map(id => ({ id, type: "text" })),
+    conditionalRules: [validRule, { dependentId: "note", matcher: { choiceIds: ["blue"] } }],
+    componentParent: { note: "panel", name: "panel" }, componentTypes: { name: "TextInputComponent", note: "TextInputComponent" },
+    pricing: { paidOptionGroups: [{ id: "set", label: "Select Book Set Option" }] },
+  };
+  const notebook = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: form,
+  } } };
+  for (const decision of [{ action: "restore_source" }, { action: "keep_current" },
+    { action: "compile_controls", baseFrom: "source", keepControlIds: ["name", "note"] }] as const) {
+    const checked = compileCustomizerGraph(notebook, {
+      decision, confidence: 1, imageObservation: "Printed name", reason: "Name is editable",
+      sourceEvidence: ["Name field"], hasVisibleCustomizationEvidence: true,
+    }, "notebook")?.normalizedCustomization;
+    assert.deepEqual(checked?.textInputs?.map(row => row.id), ["name", "gift"]);
+    assert.deepEqual(checked?.optionGroups, groups.slice(0, 2));
+    assert.deepEqual(checked?.conditionalRules, [validRule]);
+    assert.deepEqual(checked?.componentParent, { name: "panel" });
+    assert.doesNotMatch(JSON.stringify(checked), /"note"|Message to seller|Select Print Side|Select Book Set Option/);
+    assert.equal(form.textInputs.length, 3);
+  }
+});

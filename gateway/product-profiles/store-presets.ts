@@ -93,8 +93,58 @@ export function buildRugProfiles(): StoreProductProfileInput[] {
 }
 
 export const COVER_KEY = "preaureum_bible_cover_v1";
+export const NOTEBOOK_KEY = "preaureum_notebook_v1";
+export const NOTEBOOK_SET_KEY = "preaureum_notebook_set_v1";
 export const BAG_KEY = "preaureum_handbag_v1";
 export const WALLET_KEY = "preaureum_handbag_wallet_v1";
+
+export function isNotebookProfile(key: unknown): key is typeof NOTEBOOK_KEY | typeof NOTEBOOK_SET_KEY {
+  return key === NOTEBOOK_KEY || key === NOTEBOOK_SET_KEY;
+}
+
+export function buildNotebookProfiles(): StoreProductProfileInput[] {
+  const setOption = "Select Book Set Option";
+  const printOption = "Select Print Side";
+  return [false, true].map(hasSet => {
+    const variants: ProductProfileVariant[] = [];
+    for (const withPen of hasSet ? [false, true] : [false]) {
+      for (const doubleSided of [false, true]) {
+        const options: Record<string, string> = {};
+        if (hasSet) options[setOption] = withPen ? "Notebook + Pen Set" : "Notebook Only (No Box, No Pen)";
+        options[printOption] = doubleSided ? "Double-sided Print" : "One-sided Print";
+        variants.push({
+          code: "NB-" + (withPen ? "SET" : "ONLY") + (doubleSided ? "-2" : "-1"),
+          options, price: (2599 + (withPen ? 1600 : 0) + (doubleSided ? 395 : 0)) / 100, currency: "USD",
+        });
+      }
+    }
+    return {
+      profileKey: hasSet ? NOTEBOOK_SET_KEY : NOTEBOOK_KEY,
+      displayName: hasSet ? "Notebook with optional pen set" : "Notebook",
+      shopifyProductType: "Notebook", isActive: true,
+      visualRecognitionGuide: "A bound writing notebook or journal as the main item. Exclude fitted Bible covers and their optional matching notebooks. "
+        + (hasSet ? "The main image clearly shows the notebook and a pen together in a presentation box."
+          : "The main image shows a notebook without a boxed pen set. Ignore desk props."),
+      breadcrumbHints: ["Journals", "Notebooks", "Notebooks & Notepads"],
+      optionOrder: hasSet ? [setOption, printOption] : [printOption], variants,
+      salesPolicy: {
+        fixedPrices: true, requiredCollectionHandle: "notebooks",
+        categoryId: "gid://shopify/TaxonomyCategory/os-4-9-9-3", categorySearch: "Journals",
+      },
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: "<p>Choose one-sided or double-sided printing.</p>"
+          + (hasSet ? "<p>The base price is for the notebook alone. Select Notebook + Pen Set to add the pen and box for an extra charge.</p>" : ""),
+        aiCopyRules: [
+          "Use Notebook in both titles. Focus on the design. Omit accessories from titles. Do not infer paper, materials, dimensions or page counts.",
+          "The server appends print options. Do not duplicate them. Choose only relevant theme collections alongside Notebook.",
+          hasSet ? "The pen and box are available only in the paid set. Never imply they are included with the notebook. The server appends the set explanation."
+            : "Sell only the notebook. Do not offer or promise a pen, gift box or set.",
+        ],
+      },
+    };
+  });
+}
 
 export function buildBibleCoverProfile(): StoreProductProfileInput {
   const sizes = [

@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { applyPipelineProfile, readPipelinePolicy } from "../../scripts/pipeline-product-profile";
+import { fromCustomizationNormalizerProduct, prepareShopifySyncProduct } from "../../src/modules/shopify-sync";
+import { buildDefaultProfilesForStore, compileProfileVariants, storeProductProfileInputSchema } from "../product-profiles";
+import { hasUnsupportedNotebookPricing, projectNotebookForm } from "../product-profiles/notebook-form";
+import { profileAdjustments, profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
+import { applyProfileTemplate } from "../product-profiles/seo-input";
+
+const single = "preaureum_notebook_v1";
+const bundle = "preaureum_notebook_set_v1";
+const bookOption = "Select Book Set Option";
+const side = "Select Print Side";
+
+test("only explicit evidence for the main notebook image can select the pen set", () => {
+  const main = { imageId: "front", notebookSet: "visible", observation: "Notebook with pen inside a fitted box" };
+  const secondary = { ...main, imageId: "detail" };
+  const absent = { ...main, notebookSet: "absent", observation: "Blue notebook only" };
+  for (const source of ["amazon", "etsy"]) {
+    const decide = (key: string, evidence: unknown[]) => resolvePreaureumChoice(key, source,
+      { handbagWalletOption: true }, { evidence }, ["front", "detail"]);
+    assert.equal(decide(single, [main]), bundle);
+    assert.equal(decide(bundle, [secondary, absent]), single);
+    assert.equal(decide(bundle, [secondary]), undefined);
+    assert.equal(decide(bundle, [{ ...main, observation: "  " }]), undefined);
+    assert.equal(decide(single, [main, absent]), undefined);
+    assert.equal(decide(single, [{ ...main, notebookSet: "uncertain" }]), undefined);
+    assert.equal(decide("preaureum_bible_cover_v1", [main]), "preaureum_bible_cover_v1");
+  }
+});
+
+test("fixed notebook tables survive a Shopify dry run for Amazon and Etsy without inheriting bag options", () => {
+  const defaults = buildDefaultProfilesForStore("preaureum_real");
+  for (const key of [single, bundle]) {
+    const table = storeProductProfileInputSchema.parse(defaults.find(p => p.profileKey === key));
+    const profile = { ...table, version: 1, createdAt: 1, updatedAt: 1, storeId: "preaureum_real" };
+    const hasSet = key === bundle;
+    const prices = hasSet ? ["25.99", "29.94", "41.99", "45.94"] : ["25.99", "29.94"];
+    assert.equal(table.shopifyProductType, "Notebook");
+    assert.deepEqual(table.optionOrder, hasSet ? [bookOption, side] : [side]);
+    assert.deepEqual(table.variants.map(row => row.options[side]), prices.map((_, i) => i % 2 ? "Double-sided Print" : "One-sided Print"));
+    if (hasSet) assert.deepEqual(table.variants.map(row => row.options[bookOption]),
+      ["Notebook Only (No Box, No Pen)", "Notebook Only (No Box, No Pen)", "Notebook + Pen Set", "Notebook + Pen Set"]);
+    assert.deepEqual(profileAdjustments(profile.salesPolicy, 16, 10), { priceAddition: 0, discountPercent: 0 });
+    const collections = [{ title: "Notebook", handle: "notebooks" }, { title: "Bible Covers", handle: "bible-covers" },
+      { title: "Christian Designs", handle: "christian" }, { title: "Wallets", handle: "wallets" }];
+    assert.deepEqual(profileCollections(collections, profile.salesPolicy), [collections[0], collections[2]]);
+    assert.throws(() => profileCollections(collections.slice(1), profile.salesPolicy), /PROFILE_COLLECTION_REQUIRED/);
+    const description = applyProfileTemplate("<p>Floral Notebook</p>", profile.descriptionTemplate);
+    assert.equal(/\bpen\b/i.test(description), hasSet);
+    assert.doesNotMatch(description, /handbag|wallet|bible cover/i);
+    for (const sourcePlatform of ["amazon", "etsy"]) {
+      const sourceKey = sourcePlatform === "amazon" ? "amazon:B0H29XBX8F:color:blue" : "etsy:123456789";
+      const variants = compileProfileVariants(profile, sourceKey).map(row => ({
+        ...row, options: Object.fromEntries(Object.entries(row.options).reverse()),
+      }));
+      const identity = sourcePlatform === "amazon" ? { asin: "B0H29XBX8F", parentAsin: "B0H29XBX8F" }
+        : { sourceProductId: "123456789", etsyCatalogOnly: true };
+      const product = applyPipelineProfile({ sourcePlatform, sourceKey, ...identity,
+        productProfileResolution: "pending_ai" }, { ...profile, variants });
+      const payload = prepareShopifySyncProduct(fromCustomizationNormalizerProduct(product));
+      assert.deepEqual(payload.variants?.map(v => v.price), prices);
+      assert.equal(new Set(payload.variants?.map(v => v.sku)).size, prices.length);
+      assert.deepEqual(payload.variants?.[0]?.optionValues?.map(o => o.optionName), profile.optionOrder);
+      assert.throws(() => readPipelinePolicy({ ...product, variants: variants.slice(1) }), /PRODUCT_PROFILE_INVALID/);
+      assert.throws(() => readPipelinePolicy({ ...product, variants: variants.map(() => variants[0]) }), /PRODUCT_PROFILE_INVALID/);
+    }
+  }
+});
+
+test("notebook personalization keeps name limits and independent colors on the purchased design only", () => {
+  const name = { id: "name", label: "Enter Name / Family Name / Text", required: true, maxLength: 50 };
+  const seller = { id: "seller", label: "Message to seller", required: false };
+  const groups = [{ id: "book", label: "Select Book Set Option" }, { id: "print", label: "Select Print Side" }]
+    .map(group => ({ ...group, options: [{ id: group.id + "-extra", label: "Extra" }] }));
+  const paid = { textInputs: [name, seller], pricing: { paidOptionGroups: groups } };
+  assert.equal(hasUnsupportedNotebookPricing(paid), false);
+  const projected = projectNotebookForm(paid);
+  assert.deepEqual(projected?.textInputs, [name]);
+  assert.equal(projected?.pricing, undefined);
+  assert.equal(hasUnsupportedNotebookPricing({ pricing: { paidOptionGroups: [{ label: "Gold foil" }] } }), true);
+  const colors = ["Choose Journal Color", "Choose Design Color"].map((label, i) => ({
+    id: "color-" + i, label, options: Array.from({ length: i ? 2 : 8 }, (_, x) => ({ id: String(x), label: "Shade " + x })),
+  }));
+  const form = projectNotebookForm({ ...paid, optionGroups: colors, pricing: { paidOptionGroups: [],
+    designSelection: { version: 1, fixedChoices: [{ componentId: "style", optionId: "personalized", amount: 15.95 }], choiceGroupIds: [] } } });
+  assert.deepEqual(form?.optionGroups, colors);
+  assert.deepEqual(form?.textInputs, [name]);
+  assert.equal(form?.pricing, undefined);
+  assert.equal(projectNotebookForm({ textInputs: [seller] }), null);
+});

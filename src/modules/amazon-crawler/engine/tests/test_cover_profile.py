@@ -51,6 +51,21 @@ class CoverProfileTests(unittest.TestCase):
         self.assertEqual(store_variant_presets("preaureum", {"productType": "Bible Cover"})["presets"], [])
         self.assertEqual(store_variant_presets("preaureum", {**product, "variants": rows[:-1]})["presets"], [])
 
+    def test_notebook_review_locks_the_synced_matrix_and_never_offers_handbags(self):
+        from engine.distributed.draft_audit import store_variant_presets, find_store_variant_preset
+        for key, count in (("preaureum_notebook_v1", 2), ("preaureum_notebook_set_v1", 4)):
+            rows = [{"options": {"Select Print Side": side, **({"Select Book Set Option": mode} if count == 4 else {})},
+                     "metadata": {"profileKey": key}, "price": {"amount": price + extra, "currency": "USD"}}
+                    for mode, extra in (("Only", 0), ("Set", 16))[:count // 2]
+                    for side, price in (("One", 25.99), ("Double", 29.94))]
+            product = {"profileKey": key, "productType": "Notebook", "optionOrder": list(rows[0]["options"]), "variants": rows}
+            context = store_variant_presets("preaureum_real", product)
+            self.assertEqual(context["family"], "notebook")
+            self.assertEqual(find_store_variant_preset("preaureum_real", key, context)["variantCount"], count)
+            self.assertIsNone(find_store_variant_preset("preaureum_real", "preaureum_handbag_v1", context))
+            self.assertEqual(store_variant_presets("preaureum", {**product, "variants": rows[:-1]})["presets"], [])
+        self.assertEqual(store_variant_presets("preaureum", {}, {"type": "Notebook"})["presets"], [])
+
     def test_legacy_gallery_never_submits_untested_prices_or_rebuilds_a_missing_source(self):
         from engine.distributed.coordinator_store import _prepare_preaureum_gallery
         raw = {"media": [{"url": "https://example.test/image.jpg"}], "variants": [{"price": 68.90}],
