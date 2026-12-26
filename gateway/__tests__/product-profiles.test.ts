@@ -50,7 +50,7 @@ test("starter profiles preserve store pricing and Etsy wallet evidence is scoped
     hasCustomizerAudit: false, hasWalletPolicy: true, hasEtsySource: true }), /matchingWallet/);
 });
 
-test("Store Product Profiles: per-store isolation, Jeminise 10-profile seed parity, AI visual match, and new product type report", async () => {
+test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed parity, AI visual match, and new product type report", async () => {
   const pg = await PGlite.create();
   try {
     await pg.exec(getQueueSchemaSql("public"));
@@ -72,9 +72,9 @@ test("Store Product Profiles: per-store isolation, Jeminise 10-profile seed pari
     assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 1);
     assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum_real")).length, 3);
 
-    // 1. Jeminise starter seed parity (10 profiles: Quilt 15v, Duvet 12v, Comforter 20v, Throw 8v, Woven 8v, Coloring 4v, Hooded 6v, Grave 0v, Sofa Cover 9v, Pillow 0v)
+    // 1. Jeminise starter seed parity (12 profiles: Quilt 15v, Duvet 12v, Comforter 20v, Throw 8v, Woven 8v, Coloring 4v, Hooded 6v, Grave 0v, Sofa Cover 9v, Shaped Pillow 6v, Pocket Pillow 3v, Pillow Cover 3v)
     const jeminiseProfiles = await profilesRepo.ensureStoreDefaultsSeeded("jeminise");
-    assert.equal(jeminiseProfiles.length, 10);
+    assert.equal(jeminiseProfiles.length, 12);
     const byKey = new Map(jeminiseProfiles.map(p => [p.profileKey, p]));
     assert.equal(byKey.get("quilt-set")?.variants.length, 15);
     assert.equal(byKey.get("duvet-cover-set")?.variants.length, 12);
@@ -88,8 +88,11 @@ test("Store Product Profiles: per-store isolation, Jeminise 10-profile seed pari
     assert.equal(byKey.get("sofa-cover")?.variants.length, 9);
     assert.equal(byKey.get("sofa-cover")?.shopifyProductType, "Sofa Cover");
     assert.match(byKey.get("sofa-cover")?.descriptionTemplate.suffixHtml ?? "", /Sofa Cover Series/);
-    assert.equal(byKey.get("pillow")?.variants.length, 0);
-    assert.equal(byKey.get("pillow")?.shopifyProductType, "Pillow");
+    assert.equal(byKey.get("pillow"), undefined);
+    assert.equal(byKey.get("shaped-pillow")?.variants.length, 6);
+    assert.equal(byKey.get("pocket-pillow")?.variants.length, 3);
+    assert.equal(byKey.get("pillow-cover")?.variants.length, 3);
+    assert.match(byKey.get("pillow-cover")?.descriptionTemplate.suffixHtml ?? "", /Cover only/);
     assert.match(byKey.get("coloring-blanket")?.descriptionTemplate.prefixHtml ?? "", /DIY Coloring Blanket/);
     assert.match(byKey.get("quilt-set")?.descriptionTemplate.suffixHtml ?? "", /Quilt Set/);
 
@@ -230,7 +233,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 10-profile seed pari
       productProfileCatalog?: readonly { profileKey: string; variants?: unknown }[];
       sourceBreadcrumb?: { leafBreadcrumb: string; fullBreadcrumb: string };
     };
-    assert.equal(ws1.productProfileCatalog?.length, 10);
+    assert.equal(ws1.productProfileCatalog?.length, 12);
     assert.equal("fixedProductType" in ws1, false);
     assert.doesNotMatch(JSON.stringify(ws1), /Retired rule|visual-design-only/);
     assert.equal(ws1.productProfileCatalog?.[0]?.variants, undefined, "Never send full variant matrices to AI context");

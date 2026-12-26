@@ -126,9 +126,9 @@ function buildJeminiseHoodedBlanketVariants(): ProductProfileVariant[] {
 
 function buildJeminiseSofaCoverVariants(): ProductProfileVariant[] {
   const sizes: readonly (readonly [string, string, number])[] = [
-    ['Armchair (1 Seat - 24" Seat)', "1S", 62.9],
-    ['Loveseat (2 Seats - 46" Seat)', "2S", 69.9],
-    ['Sofa (3 Seats - 66" Seat)', "3S", 79.9],
+    ['Armchair (1 Seat - 24" Seat)', "1S", 63.9],
+    ['Loveseat (2 Seats - 46" Seat)', "2S", 70.9],
+    ['Sofa (3 Seats - 66" Seat)', "3S", 80.9],
   ];
   const setOptions: readonly (readonly [string, string, number])[] = [
     ["Sofa Cover Only", "P0", 0],
@@ -151,6 +151,19 @@ function buildJeminiseSofaCoverVariants(): ProductProfileVariant[] {
     }
   }
   return variants;
+}
+
+function buildSizeOnlyVariants(spec: {
+  readonly code: string;
+  readonly sizes: readonly (readonly [string, string, number])[];
+}): ProductProfileVariant[] {
+  return spec.sizes.map(([sizeName, sizeCode, price]) => ({
+    code: `${spec.code}-${sizeCode}`,
+    skuSuffix: `${spec.code}-${sizeCode}`,
+    options: { Size: sizeName },
+    price,
+    currency: "USD",
+  }));
 }
 
 const QUILT_SET_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
@@ -341,6 +354,126 @@ const HOODED_BLANKET_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-sp
         <tr><td class="cell-spec-item">Machine Wash</td><td>Wash in cold water (≤ 30°C / 86°F) on gentle or delicate cycle with mild detergent.</td></tr>
         <tr><td class="cell-spec-item">Drying</td><td>Tumble dry on very low heat or hang dry to preserve ultra-soft texture.</td></tr>
         <tr><td class="cell-spec-item">Precautions</td><td>Never use chlorine bleach. Do not iron on high heat to protect fiber softness and print colors.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>`;
+
+const SHAPED_PILLOW_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
+  <div class="product-tech-specs__header">
+    <h3 class="product-tech-specs__title">Technical Specifications &amp; Sizing</h3>
+    <span class="product-tech-specs__badge">Shaped Pillow Series</span>
+  </div>
+  <div class="product-tech-specs__intro-note"><em>Fully stuffed 3D plush pillow with a smooth crystal velvet exterior and rounded pleated silhouette—a huggable cuddle cushion and decorative accent in one.</em></div>
+  <h4 class="product-tech-specs__subheading">Dimensions &amp; Uses</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table">
+      <thead><tr><th style="width: 25%;">Size</th><th style="width: 30%;">Metric (cm)</th><th style="width: 45%;">Ideal Uses</th></tr></thead>
+      <tbody>
+        <tr><td class="cell-label">4"</td><td>10 cm</td><td>Keychain-size keepsake, desk buddy, party favor</td></tr>
+        <tr><td class="cell-label">8"</td><td>20 cm</td><td>Mini hug pillow, shelf or car decor</td></tr>
+        <tr><td class="cell-label">12"</td><td>30 cm</td><td>Kids' cuddle pillow, stress-relief squeeze</td></tr>
+        <tr><td class="cell-label">14"</td><td>35 cm</td><td>Bed or sofa accent, nap companion</td></tr>
+        <tr><td class="cell-label">16"</td><td>40 cm</td><td>Statement cushion for bed, couch, or reading nook</td></tr>
+        <tr><td class="cell-label">18"</td><td>45 cm</td><td>Giant hug pillow, eye-catching room centerpiece</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading">Material &amp; Construction</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Exterior</td><td>Smooth, soft-touch crystal velvet with vivid fade-resistant printed artwork.</td></tr>
+        <tr><td class="cell-spec-item">Filling</td><td>Plush cushion stuffing sewn in for a full, squishy, huggable shape (not removable).</td></tr>
+        <tr><td class="cell-spec-item">Construction</td><td>3D shaped silhouette with rounded pleats; no zipper, no pocket.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading" style="margin-top: 1.1rem;">Care &amp; Maintenance</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Cleaning</td><td>Spot clean with a damp cloth and mild soap.</td></tr>
+        <tr><td class="cell-spec-item">Drying</td><td>Air dry completely before use; do not tumble dry on high heat.</td></tr>
+        <tr><td class="cell-spec-item">Precautions</td><td>Do not bleach or iron to protect the velvet pile and print colors.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>`;
+
+const POCKET_PILLOW_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
+  <div class="product-tech-specs__header">
+    <h3 class="product-tech-specs__title">Technical Specifications &amp; Sizing</h3>
+    <span class="product-tech-specs__badge">Pocket Pillow Series</span>
+  </div>
+  <div class="product-tech-specs__intro-note"><em>Complete square reading pillow (insert included) with a deep built-in front pocket to keep a book, e-reader, glasses, or remote within reach.</em></div>
+  <h4 class="product-tech-specs__subheading">Dimensions &amp; Uses</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table">
+      <thead><tr><th style="width: 25%;">Size</th><th style="width: 30%;">Metric (cm)</th><th style="width: 45%;">Ideal Uses</th></tr></thead>
+      <tbody>
+        <tr><td class="cell-label">12" x 12"</td><td>30 x 30 cm</td><td>Kids' reading corner, small chair accent</td></tr>
+        <tr><td class="cell-label">14" x 14"</td><td>35 x 35 cm</td><td>Bed or sofa reading companion, holds a paperback</td></tr>
+        <tr><td class="cell-label">18" x 18"</td><td>45 x 45 cm</td><td>Standard throw pillow size, holds hardcovers &amp; tablets</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading">Material &amp; Construction</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Cover Fabric</td><td>Soft-touch woven polyester-linen blend, fade-resistant and wrinkle-resistant.</td></tr>
+        <tr><td class="cell-spec-item">Insert</td><td>Supportive pillow insert included—arrives ready to use.</td></tr>
+        <tr><td class="cell-spec-item">Pocket &amp; Closure</td><td>Deep front pocket for books, e-readers, notebooks, or glasses; hidden auto-lock zipper for a removable cover.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading" style="margin-top: 1.1rem;">Care &amp; Maintenance</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Machine Wash</td><td>Remove the insert and machine wash the cover cold (≤ 30°C / 86°F) on gentle cycle.</td></tr>
+        <tr><td class="cell-spec-item">Drying</td><td>Tumble dry low or hang dry.</td></tr>
+        <tr><td class="cell-spec-item">Precautions</td><td>Do not bleach. Do not iron directly on the printed design.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>`;
+
+const PILLOW_COVER_SUFFIX_HTML = `<div class="product-tech-specs" data-tech-specs-root="true">
+  <div class="product-tech-specs__header">
+    <h3 class="product-tech-specs__title">Technical Specifications &amp; Sizing</h3>
+    <span class="product-tech-specs__badge">Pillow Cover Series</span>
+  </div>
+  <div class="product-tech-specs__intro-note"><em>Decorative square throw pillow cover with double-sided print and an invisible zipper. Cover only—pillow insert not included.</em></div>
+  <h4 class="product-tech-specs__subheading">Dimensions &amp; Fit</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table">
+      <thead><tr><th style="width: 25%;">Size</th><th style="width: 30%;">Metric (cm)</th><th style="width: 45%;">Fits Insert</th></tr></thead>
+      <tbody>
+        <tr><td class="cell-label">18" x 18"</td><td>45 x 45 cm</td><td>Standard 18" square insert — sofa &amp; bed accent</td></tr>
+        <tr><td class="cell-label">20" x 20"</td><td>50 x 50 cm</td><td>20" square insert — fuller look on sofas &amp; beds</td></tr>
+        <tr><td class="cell-label">24" x 24"</td><td>60 x 60 cm</td><td>24" square insert — oversized statement or floor cushion</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading">Material &amp; Construction</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Fabric</td><td>Soft, breathable polyester with vivid fade-resistant printing.</td></tr>
+        <tr><td class="cell-spec-item">Print &amp; Closure</td><td>Double-sided print with an invisible zipper for a clean, seamless finish.</td></tr>
+        <tr><td class="cell-spec-item">Package</td><td>1 pillow cover only. Insert sold separately.</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h4 class="product-tech-specs__subheading" style="margin-top: 1.1rem;">Care &amp; Maintenance</h4>
+  <div class="product-tech-specs__table-wrapper">
+    <table class="product-tech-specs__table product-tech-specs__table--2col">
+      <tbody>
+        <tr><td class="cell-spec-item">Machine Wash</td><td>Turn inside out and machine wash cold (≤ 30°C / 86°F) on gentle cycle.</td></tr>
+        <tr><td class="cell-spec-item">Drying</td><td>Tumble dry low or hang dry.</td></tr>
+        <tr><td class="cell-spec-item">Precautions</td><td>Do not bleach. Do not iron directly on the printed design.</td></tr>
       </tbody>
     </table>
   </div>
@@ -594,18 +727,83 @@ export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[]
       isActive: true,
     },
     {
-      profileKey: "pillow",
-      displayName: "Pillow (chưa có bảng giá/size)",
-      shopifyProductType: "Pillow",
+      profileKey: "shaped-pillow",
+      displayName: "Shaped Pillow (6 variants)",
+      shopifyProductType: "Shaped Pillow",
       visualRecognitionGuide:
-        "Standalone decorative throw pillow, cushion, or pillow cover (square, lumbar, round, or novelty-shaped) shown as the primary product on its own or styled on a sofa/bed without a matching quilt, duvet, or comforter bedding set.",
-      breadcrumbHints: ["Throw Pillows", "Throw Pillow Covers", "Decorative Pillows", "Pillows", "Cushions"],
-      optionOrder: [],
-      variants: [],
+        "Fully stuffed 3D plush pillow in a novelty silhouette (e.g., giant dumpling / bao bun with rounded pleats, or other character shape) with a velvet exterior; no zipper, no front pocket, not a flat square cushion.",
+      breadcrumbHints: ["Plush Pillows", "Stuffed Animals & Plush Toys", "Throw Pillows", "Decorative Pillows"],
+      optionOrder: ["Size"],
+      variants: buildSizeOnlyVariants({
+        code: "SP",
+        sizes: [
+          ['4" (10 cm)', "04", 29.9],
+          ['8" (20 cm)', "08", 39.9],
+          ['12" (30 cm)', "12", 44.9],
+          ['14" (35 cm)', "14", 49.9],
+          ['16" (40 cm)', "16", 54.9],
+          ['18" (45 cm)', "18", 59.9],
+        ],
+      }),
       descriptionTemplate: {
         prefixHtml: "",
-        suffixHtml: "",
-        aiCopyRules: [],
+        suffixHtml: SHAPED_PILLOW_SUFFIX_HTML,
+        aiCopyRules: [
+          "The pipeline appends the standard Shaped Pillow Series sizing, material, and care table; do not repeat dimensions, fabric, or cleaning instructions.",
+          "Focus the product description on the visible character artwork, colors, personalization, and gifting appeal.",
+        ],
+      },
+      isActive: true,
+    },
+    {
+      profileKey: "pocket-pillow",
+      displayName: "Pocket Pillow (3 variants)",
+      shopifyProductType: "Pocket Pillow",
+      visualRecognitionGuide:
+        "Square reading pillow with a visible built-in front pocket (often holding a book, tablet, or glasses), typically book-lover or reading themed artwork; shown as a complete stuffed pillow.",
+      breadcrumbHints: ["Reading & Bed Rest Pillows", "Decorative Pillows & Covers", "Throw Pillows", "Kids' Bedding"],
+      optionOrder: ["Size"],
+      variants: buildSizeOnlyVariants({
+        code: "PP",
+        sizes: [
+          ['12" x 12"', "12", 35.9],
+          ['14" x 14"', "14", 43.9],
+          ['18" x 18"', "18", 49.9],
+        ],
+      }),
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: POCKET_PILLOW_SUFFIX_HTML,
+        aiCopyRules: [
+          "The pipeline appends the standard Pocket Pillow Series sizing, pocket, material, and care table; do not repeat dimensions, insert, zipper, or washing instructions.",
+          "Focus the product description on the visible artwork, reading theme, personalization, and cozy reading-nook styling.",
+        ],
+      },
+      isActive: true,
+    },
+    {
+      profileKey: "pillow-cover",
+      displayName: "Pillow Cover (3 variants)",
+      shopifyProductType: "Pillow Cover",
+      visualRecognitionGuide:
+        "Flat square decorative throw pillow / cushion cover with printed artwork on the face, no front pocket and not a 3D novelty shape; shown standalone or styled on a sofa/bed without a matching quilt, duvet, or comforter set.",
+      breadcrumbHints: ["Throw Pillow Covers", "Throw Pillows", "Decorative Pillows, Inserts & Covers", "Pillowcases"],
+      optionOrder: ["Size"],
+      variants: buildSizeOnlyVariants({
+        code: "PC",
+        sizes: [
+          ['18" x 18"', "18", 28.9],
+          ['20" x 20"', "20", 30.9],
+          ['24" x 24"', "24", 32.9],
+        ],
+      }),
+      descriptionTemplate: {
+        prefixHtml: "",
+        suffixHtml: PILLOW_COVER_SUFFIX_HTML,
+        aiCopyRules: [
+          "The pipeline appends the standard Pillow Cover Series sizing, material, cover-only note, and care table; do not repeat dimensions, zipper, or washing instructions.",
+          "Never claim a pillow insert is included. Focus the product description on the visible artwork, colors, personalization, and room styling.",
+        ],
       },
       isActive: true,
     },
