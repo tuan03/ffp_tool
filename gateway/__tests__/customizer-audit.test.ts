@@ -598,6 +598,97 @@ test("a cover retains name controls without restoring Shopify size or the paid s
   }
 });
 
+test("retry restores a color omitted from a saved form even if AI only keeps the name", () => {
+  const target = job();
+  const color = { id: "shade", label: "Choose Cover Colour", required: true, defaultOptionId: "b",
+    options: [{ id: "b", label: "Black", cost: 0.99 }, { id: "w", label: "White", price: { amount: 1 } }] };
+  const form = { ...source, pricing: { paidOptionGroups: [color] }, controlOrder: [{ type: "text", id: "name" }],
+    componentTypes: { shade: "OptionChooserComponent", name: "TextInputComponent" } };
+  const retry = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: source, customizationAuditSource: form,
+  } } };
+  for (const profile of ["notebook", false] as const) {
+    for (const decision of [{ action: "restore_source" }, { action: "keep_current" },
+      { action: "compile_controls", baseFrom: "current", keepControlIds: ["name"] }] as const) {
+      const checked = compileCustomizerGraph(retry, {
+        decision, confidence: 1, imageObservation: "Name", reason: "Editable name",
+        sourceEvidence: ["Name"], hasVisibleCustomizationEvidence: true,
+      }, profile)?.normalizedCustomization;
+      assert.deepEqual(checked?.textInputs?.map(row => row.id), ["name"]);
+      assert.deepEqual(checked?.optionGroups?.map(group => group.id), ["shade"]);
+      assert.ok(checked?.optionGroups?.[0]?.options.every(o => !o.cost && o.price?.amount === 0));
+      assert.equal(checked?.pricing?.paidOptionGroups?.length ?? 0, 0);
+    }
+  }
+  assert.equal(color.options[0]?.cost, 0.99);
+});
+
+test("a true color chooser survives a static main image without restoring discarded text inputs", () => {
+  const target = job();
+  const color = { id: "cover", label: "Choose Color", required: true,
+    options: [{ id: "red", label: "Red" }, { id: "blue", label: "Blue" }] };
+  const strap = { id: "strap", label: "Strap Color", required: false, options: [{ id: "black", label: "Black" }] };
+  const rule = { ownerComponentId: "panel", dependentId: "strap",
+    matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "cover", choiceIds: ["red"] } };
+  const form = { ...source, optionGroups: [color, strap], conditionalRules: [rule],
+    componentTypes: { panel: "ContainerComponent", cover: "OptionChooserComponent", strap: "OptionChooserComponent" },
+    componentParent: { cover: "panel", strap: "panel" } };
+  const audit = compileCustomizerGraph({ ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: form,
+  } } }, {
+    decision: { action: "remove_customizer" }, confidence: 1, imageObservation: "Artwork only",
+    reason: "No editable name", sourceEvidence: ["Static artwork"], hasVisibleCustomizationEvidence: false,
+  }, "notebook");
+  assert.equal(audit?.auditStatus, "verified_custom");
+  assert.deepEqual(audit?.normalizedCustomization?.optionGroups?.map(g => g.id), ["cover", "strap"]);
+  assert.deepEqual(audit?.normalizedCustomization?.conditionalRules, [rule]);
+  assert.deepEqual(audit?.normalizedCustomization?.componentParent, form.componentParent);
+  assert.equal(audit?.normalizedCustomization?.textInputs?.length ?? 0, 0);
+});
+
+test("a compiled form preserves a color-controlled name field, including its original parent and optional default", () => {
+  const target = job();
+  const shade = { id: "shade", label: "Notebook Color", type: "OptionChooserComponent", required: false,
+    defaultOptionId: "", options: [{ id: "b", label: "Black", price: { amount: 0 } }] };
+  const rule = { dependentId: "name", ownerComponentId: "panel",
+    matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "shade", choiceIds: ["b"] } };
+  const form = { ...source, optionGroups: [shade], conditionalRules: [rule],
+    componentTypes: { panel: "ContainerComponent", shade: "OptionChooserComponent", name: "TextInputComponent" },
+    componentParent: { shade: "panel", name: "panel" }, controlOrder: [{ type: "option", id: "shade" }, { type: "text", id: "name" }] };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: form,
+  } } };
+  for (const keepControlIds of [["name"], ["shade", "name"]]) {
+    const checked = compileCustomizerGraph(saved, {
+      decision: { action: "compile_controls", baseFrom: "current", keepControlIds }, confidence: 1,
+      imageObservation: "Name", reason: "Editable name", sourceEvidence: ["Name"], hasVisibleCustomizationEvidence: true,
+    })?.normalizedCustomization;
+    assert.deepEqual(checked?.conditionalRules, [rule]);
+    assert.deepEqual(checked?.componentParent, form.componentParent);
+    assert.deepEqual(checked?.controlOrder, form.controlOrder);
+    assert.equal(checked?.optionGroups?.[0]?.defaultOptionId, "");
+  }
+});
+
+test("an engraved Bible retains the source personalization when the agent sees only the sample artwork", () => {
+  const target = job();
+  const form = { ...source, textInputs: [...source.textInputs, { id: "back", label: "Back message", required: true }],
+    pricing: { paidOptionGroups: [{ id: "side", label: "Select Engraving Side",
+      options: [{ id: "both", label: "Front & Back", cost: 20 }] }] } };
+  const bible = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, customization: source, customizationAuditSource: form,
+  } } };
+  for (const action of ["keep_current", "restore_source", "remove_customizer"] as const) {
+    const checked = compileCustomizerGraph(bible, { decision: { action }, confidence: 1,
+      hasVisibleCustomizationEvidence: action !== "remove_customizer", imageObservation: "Finished artwork",
+      reason: "Engraving on cover", sourceEvidence: ["Name"] }, "niv");
+    assert.equal(checked?.auditStatus, "verified_custom");
+    assert.deepEqual(checked?.normalizedCustomization?.textInputs?.map(input => input.id), ["name", "back"]);
+    assert.equal(checked?.normalizedCustomization?.textInputs?.[1].required, false);
+    assert.equal(checked?.normalizedCustomization?.pricing, undefined);
+  }
+});
+
 test("notebook form preserves independent colors, names and rules while removing seller notes and storefront options", () => {
   const target = job();
   const groups = [

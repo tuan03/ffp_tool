@@ -69,6 +69,44 @@ test("fixed notebook tables survive a Shopify dry run for Amazon and Etsy withou
   }
 });
 
+test("priced color groups in captured notebook forms become selectable without taking a Shopify axis", () => {
+  const swatch = { url: "https://example.com/black.jpg" };
+  const group = { id: "shade", label: "Choose Color", required: true, defaultOptionId: "random",
+    options: ["RANDOM", "Black (+$0.99)", "Green", "Brown", "Blue", "Red", "Grey"].map((label, i) => ({
+      id: i ? "c" + i : "random", label, price: { amount: i ? 0.99 : 0 }, thumbnailImage: swatch,
+    })) };
+  const set = { id: "set", label: "Choose Book Set Options", options: [{ id: "pen", label: "With pen", cost: 8.99 }] };
+  const name = { id: "name", label: "Enter Name" };
+  for (const pricing of [{ pricing: { paidOptionGroups: [set, group] } }, { pricingGroups: [group, set] }]) {
+    const raw = { ...pricing, textInputs: [name], componentTypes: {
+      set: "OptionChooserComponent", shade: "OptionChooserComponent", name: "TextInputComponent" },
+      controlOrder: [{ type: "text", id: "name" }],
+      conditionalRules: [{ dependentId: "name", matcher: { componentIdentifier: "shade", choiceIds: ["c1"] } }] };
+    const before = structuredClone(raw);
+    assert.equal(hasUnsupportedNotebookPricing(raw), false);
+    const projected = projectNotebookForm(raw);
+    const color = projected?.optionGroups?.[0];
+    assert.deepEqual(color?.options.map(o => o.label), ["RANDOM", "Black", "Green", "Brown", "Blue", "Red", "Grey"]);
+    assert.ok(color?.options.every(o => o.price?.amount === 0 && o.thumbnailImage?.url === swatch.url));
+    assert.equal(color?.defaultOptionId, "random");
+    assert.equal(color?.displayHint, "choice-grid");
+    assert.deepEqual(projected?.controlOrder, [{ type: "option", id: "shade" }, { type: "text", id: "name" }]);
+    assert.deepEqual(projected?.conditionalRules, raw.conditionalRules);
+    assert.equal(projected?.pricing, undefined);
+    assert.equal(projected?.pricingGroups, undefined);
+    assert.deepEqual(projectNotebookForm(projected), projected);
+    assert.deepEqual(raw, before);
+  }
+  for (const label of ["Choose Colour", "Select Leather Color", "Choose Design Color", "Journal Colors"]) {
+    assert.equal(hasUnsupportedNotebookPricing({ pricingGroups: [{ ...group, label }] }), false);
+  }
+  for (const label of ["Size & Color", "Full Color Print", "Coloring book", "Gold foil"]) {
+    assert.equal(hasUnsupportedNotebookPricing({ pricingGroups: [group, { ...set, label }] }), true);
+  }
+  assert.equal(hasUnsupportedNotebookPricing({ pricing: { paidOptionGroups: [group],
+    designSelection: { choiceGroupIds: [group.id] } } }), true);
+});
+
 test("notebook personalization keeps name limits and independent colors on the purchased design only", () => {
   const name = { id: "name", label: "Enter Name / Family Name / Text", required: true, maxLength: 50 };
   const seller = { id: "seller", label: "Message to seller", required: false };

@@ -1,3 +1,5 @@
+import { freeColorChoice, isCustomizationColor, withoutColorFee } from "../../shared/customization-color";
+
 import { assignEtsyVariantSkus } from "./variant-sku";
 import type { ShopifySyncProductInput, ShopifyVariantInput } from "./types";
 
@@ -14,14 +16,29 @@ function blocked(reason: string): never {
 }
 
 /** Pure projection; crawl evidence is retained unchanged for future syncs. */
-export function projectEtsyPersonalizationVariants(product: ShopifySyncProductInput): ShopifySyncProductInput {
-  if (product.sourcePlatform !== "etsy" && !product.sourceKey?.startsWith("etsy:")) return product;
+export function projectEtsyPersonalizationVariants(source: ShopifySyncProductInput): ShopifySyncProductInput {
+  if (source.sourcePlatform !== "etsy" && !source.sourceKey?.startsWith("etsy:")) return source;
+  const original = source.customization;
+  const allGroups = original?.optionGroups ?? [];
+  const normalizedGroups = allGroups.map((group): Record<string, unknown> => {
+    if (!isCustomizationColor(group.label)) return group;
+    if (!clean(group.id) || !Array.isArray(group.options) || !group.options.length) {
+      blocked("Nhóm màu thiếu mã hoặc lựa chọn trên Etsy.");
+    }
+    return { ...group, label: withoutColorFee(clean(group.label)), options: group.options.map((option: unknown) => {
+      if (!record(option) || !clean(option.id) || !clean(option.label)) blocked("Lựa chọn màu không hợp lệ trên Etsy.");
+      return freeColorChoice({ ...option, label: clean(option.label) });
+    }) };
+  });
+  const colors = normalizedGroups.filter(group => isCustomizationColor(group.label));
+  const product: ShopifySyncProductInput = colors.length && original
+    ? { ...source, customization: { ...original, optionGroups: normalizedGroups } } : source;
   // Store catalogs own every Shopify option. Keep buyer choices in the Customizer form.
   if (product.etsyVariantProjection || product.etsyCatalogOnly) return product;
   const variants = product.variants ?? [];
   const baseAxes = [...new Set(variants.flatMap(v => (v.optionValues ?? []).map(o => o.optionName)))];
   const config = product.customization;
-  const groups = config?.optionGroups ?? [];
+  const groups = allGroups.filter(group => !isCustomizationColor(group.label));
   if (baseAxes.length > 3) blocked("Biến thể nguồn có hơn 3 nhóm lựa chọn.");
   if (!groups.length) return product;
   if (!variants.length) blocked("Không có biến thể nguồn hợp lệ để chuyển personalization.");
@@ -29,7 +46,7 @@ export function projectEtsyPersonalizationVariants(product: ShopifySyncProductIn
     blocked("Personalization có điều kiện phụ thuộc; chưa thể chuyển thành tổ hợp độc lập.");
   }
   for (const question of product.etsyPersonalizationQuestions ?? []) {
-    if (question.type === "dropdown" && question.addOnPrice != null) {
+    if (question.type === "dropdown" && question.addOnPrice != null && !isCustomizationColor(question.label)) {
       blocked("Dropdown có phụ phí Etsy; cần kiểm tra giá trước khi chuyển thành biến thể.");
     }
   }
@@ -103,11 +120,11 @@ export function projectEtsyPersonalizationVariants(product: ShopifySyncProductIn
   const projectedVariants = assignEtsyVariantSkus(expanded.map(v => ({ ...v,
     listingId: product.etsyListingId ?? product.sourceKey?.slice(5) ?? "", etsyProductId: v.variant.etsyProductId,
   })));
-  const hasFreeform = Boolean(config?.textInputs?.length || (Array.isArray(config?.imageInputs) && config.imageInputs.length));
+  const hasFreeform = Boolean(colors.length || config?.textInputs?.length || (Array.isArray(config?.imageInputs) && config.imageInputs.length));
   const retainedTypes = record(config?.componentTypes)
     ? Object.fromEntries(Object.entries(config.componentTypes).filter(([id]) => !groupIds.has(id))) : {};
   const customization = hasFreeform && config ? { ...config,
-    optionGroups: [], componentTypes: retainedTypes,
+    optionGroups: colors, componentTypes: retainedTypes,
     controlOrder: config.controlOrder?.filter(control => !groupIds.has(clean(control.id))),
   } : null;
   const optionNames = [...baseAxes, ...choices.map(g => g.label)];

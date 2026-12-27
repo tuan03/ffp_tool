@@ -10,6 +10,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
+from .customization_colors import is_customization_color, without_color_fee
 from .design_choices import (
     choice_dependencies, component_type as _component_type, identifier as _identifier, label as _label,
     option_cost as _additional_cost, priced_selections, project_design_choices,
@@ -327,13 +328,19 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
                 next_placement = component_id
             elif component_type == OPTION_CHOOSER:
                 options = _normalize_options(value, add_asset)
+                # Do this before the paid/free split so the original control, order and rules survive.
+                design_choice = design_selection and component_id in design_selection["choiceGroupIds"]
+                if is_customization_color(label) and not design_choice:
+                    label = without_color_fee(label)
+                    for option in options:
+                        option["label"] = without_color_fee(option["label"])
+                        option["price"] = money(0)
                 default_option_id = _default_option_id(value)
                 available_option_ids = {str(option.get("id") or "") for option in options}
                 if default_option_id not in available_option_ids:
                     default_option_id = str(options[0].get("id") or "") if required and options else ""
                 control = {"id": component_id, "type": component_type, "label": label, "required": required, "defaultOptionId": default_option_id, "instructions": str(value.get("instructions") or ""), "options": options, "displayHint": "choice-grid" if options and all(option.get("thumbnailImage") or option.get("overlayImage") for option in options) else "select"}
-                if (any(float(option["price"]["amount"]) > 0 for option in options)
-                        or design_selection and component_id in design_selection["choiceGroupIds"]):
+                if design_choice or any(float(option["price"]["amount"]) > 0 for option in options):
                     if not required and not any(float(option["price"]["amount"]) == 0 for option in options):
                         options.insert(0, {"id": f"{component_id}__none", "label": "None", "price": money(0), "isAvailable": True, "overlayImage": None, "thumbnailImage": None})
                     paid_groups.append(control)
@@ -390,8 +397,12 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
         free = {group["id"]: group for group in option_groups}
         for group in paid_summary:
             for rule in choice_dependencies(normalized, group["id"]):
-                controller = free.pop(rule["matcher"].get("componentIdentifier"), None)
+                controller = free.get(rule["matcher"].get("componentIdentifier"))
                 if controller is not None:
+                    if is_customization_color(controller["label"]):
+                        # A dependent paid branch must still pass the normal pricing checks.
+                        continue
+                    del free[controller["id"]]
                     if not controller["required"] and not controller["defaultOptionId"]:
                         controller["options"].insert(0, {"id": f"{controller['id']}__none", "label": "None", "price": money(0)})
                     paid_summary.append(controller)
@@ -785,7 +796,7 @@ def detect_preaureum_background_customization(customization: dict[str, Any] | No
         groups.extend(entry for entry in pricing["paidOptionGroups"] if isinstance(entry, dict))
     for control in groups:
         label = str(control.get("label") or "").strip()
-        if _PREAUREM_BACKGROUND_RE.search(label):
+        if _PREAUREM_BACKGROUND_RE.search(label) and not is_customization_color(label):
             return label
         for option in control.get("options") or []:
             if not isinstance(option, dict):
@@ -839,7 +850,7 @@ def _remove_selected_option_choosers(
     for candidate in filtered.get("optionGroups") or []:
         if not isinstance(candidate, dict):
             continue
-        if remove_free_group(candidate):
+        if remove_free_group(candidate) and not is_customization_color(str(candidate.get("label") or "")):
             removed_groups.append(candidate)
         else:
             kept_free_groups.append(candidate)
@@ -992,7 +1003,7 @@ def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, An
 
 def _cover_variant_group(group: dict[str, Any]) -> bool:
     label = str(group.get("label") or "").strip()
-    if _PREAUREM_NON_VARIANT_SIZE_RE.search(label) or re.search(r"\b(font|letter|text|monogram|image)\s*size\b", label, re.I):
+    if is_customization_color(label) or _PREAUREM_NON_VARIANT_SIZE_RE.search(label) or re.search(r"\b(font|letter|text|monogram|image)\s*size\b", label, re.I):
         return False
     return bool(re.search(r"\b(?:sizes?|dimensions?|(?:leather\s+)?straps?|note[\s-]?books?)\b", label, re.I))
 

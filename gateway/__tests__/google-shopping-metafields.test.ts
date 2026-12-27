@@ -86,18 +86,45 @@ function makeReview(overrides?: Partial<CategoryMetafieldReview["fields"][number
   return { ...base, sourceHash: categoryMetafieldContextHash(base) };
 }
 
-test("buildGoogleShoppingMetafields skips non-apparel stores and categories", () => {
+test("non-apparel categories get a Google category without apparel defaults in every store", () => {
   const plan = buildGoogleShoppingMetafields({
-    categoryId: "gid://shopify/TaxonomyCategory/hg-11-1",
+    categoryId: "gid://shopify/TaxonomyCategory/hg-15-1-5",
     storeProfileId: "jeminise-bedding",
     storeId: "jeminise-real",
     title: "Floral Fleece Throw Blanket",
   });
   assert.deepEqual(plan, {
-    productMetafields: [],
+    productMetafields: [googleCategory("2541")],
     variantMetafields: [],
     fallbackCategoryMetafields: [],
   });
+});
+
+function googleCategory(value: string) {
+  return { namespace: "mm-google-shopping", key: "google_product_category", type: "single_line_text_field", value };
+}
+
+test("the Shopify taxonomy ID alone selects one Google product category, never a title or store default", () => {
+  for (const [id, value] of [["me-1-3", "543543"], ["os-4-9-9-3", "961"], ["os-1-1", "6176"], ["aa-5-4-16", "3032"],
+    ["hg-3-26", "2675"], ["hg-3-57", "598"], ["hg-15-1-4", "1985"]]) {
+    for (const storeId of ["preaureum", "chillgen-real", "jeminise-real", "new-store"]) {
+      const categoryId = "gid://shopify/TaxonomyCategory/" + id;
+      const plan = buildGoogleShoppingMetafields({ storeId, categoryId, title: "Unrelated name" });
+      assert.deepEqual(plan.productMetafields, [googleCategory(value)]);
+      assert.ok(!plan.variantMetafields.some(field => field.key === "google_product_category"));
+      if (!id.startsWith("aa-")) assert.deepEqual(plan.variantMetafields, []);
+    }
+  }
+  for (const categoryId of [null, "", "me-1-3", "gid://shopify/TaxonomyCategory/me-1-3-missing", "gid://shopify/TaxonomyCategory/constructor"]) {
+    assert.deepEqual(buildGoogleShoppingMetafields({ categoryId, title: "NIV Engraved Bible" }).productMetafields, []);
+  }
+});
+
+test("a manually assigned Google product category is preserved", () => {
+  const categoryId = "gid://shopify/TaxonomyCategory/me-1-3";
+  const categoryMetafields = { ...makeReview(), categoryId, preserveGoogleProductCategory: true };
+  assert.deepEqual(buildGoogleShoppingMetafields({ categoryId, categoryMetafields }).productMetafields, []);
+  assert.deepEqual(buildGoogleShoppingMetafields({ categoryId, existingProductId: "123" }).productMetafields, []);
 });
 
 test("buildGoogleShoppingMetafields maps AI-selected category metafields into mm-google-shopping writes", () => {
@@ -118,6 +145,7 @@ test("buildGoogleShoppingMetafields maps AI-selected category metafields into mm
   ]);
   assert.deepEqual(plan.productMetafields, [
     { namespace: "mm-google-shopping", key: "color", type: "single_line_text_field", value: "Brown/Beige" },
+    googleCategory("3032"),
   ]);
   assert.deepEqual(plan.fallbackCategoryMetafields, []);
 });
@@ -141,7 +169,7 @@ test("buildGoogleShoppingMetafields falls back to adult/female defaults for prea
     { namespace: "mm-google-shopping", key: "gender", type: "single_line_text_field", value: "female" },
     { namespace: "mm-google-shopping", key: "condition", type: "single_line_text_field", value: "new" },
   ]);
-  assert.deepEqual(plan.productMetafields, []);
+  assert.deepEqual(plan.productMetafields, [googleCategory("3032")]);
   assert.deepEqual(plan.fallbackCategoryMetafields, [
     {
       namespace: "shopify",

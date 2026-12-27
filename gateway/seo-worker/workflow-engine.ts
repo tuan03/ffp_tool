@@ -16,9 +16,11 @@ import {
   resolveStoreProfile,
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
+import { engravedBibleHints, supportsEngravedBible } from "../product-profiles/engraved-bible-evidence";
+import { hasUnsupportedEngravingPricing } from "../product-profiles/engraved-bible-form";
 import { hasUnsupportedNotebookPricing } from "../product-profiles/notebook-form";
 import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
-import { BAG_KEY, COVER_KEY, isNotebookProfile, WALLET_KEY } from "../product-profiles/store-presets";
+import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NIV_KEY, WALLET_KEY } from "../product-profiles/store-presets";
 import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
 import { compileProfileVariants, productProfilePresetKey, toAiCatalogSummary } from "../product-profiles";
 import type {
@@ -33,6 +35,7 @@ import { assertV2WorkerJob, SEO_WORKER_SCHEMA_VERSION } from "../custom-gpt-seo/
 
 import { expandSearchIntentGroups, validateAutoSeoTags } from "./auto-seo-tags";
 import type { AutoSeoTagContext, SearchIntentGroupInput } from "./auto-seo-tags";
+import { withCategoryEvidence } from "./category-attribute-evidence";
 import {
   categoryMetafieldProposalFromReview,
   mergePreResolvedCategoryMetafields,
@@ -262,7 +265,7 @@ function categoryVariantEvidence(job: GptSeoJob, profile?: ResolvedProductProfil
 
 function walletContext(job: GptSeoJob, matched = pinnedProductProfile(job)) {
   const snapshot = job.execution.originalSnapshot;
-  if (matched?.profileKey === COVER_KEY || isNotebookProfile(matched?.profileKey)
+  if (isFixedPreaureumProfile(matched?.profileKey)
     || (!matched && isRecord(snapshot) && snapshot.productProfileResolution === "pending_ai")) return undefined;
   return getPreaureumWalletContext(job.input.storeProfile, matched ? { variants: matched.variants } : snapshot);
 }
@@ -389,11 +392,14 @@ export function createWorkerWorkflowEngine(
     try {
       const context = await dependencies.categoryMetafields(job.storeId, categoryId, job.execution.productId);
       if (context.storeId !== job.storeId || context.categoryId !== categoryId) throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
-      return {
+      return withCategoryEvidence({
         ...context,
         variantEvidence: profile ? categoryVariantEvidence(job, profile)
           : [...(context.variantEvidence ?? []), ...categoryVariantEvidence(job)],
-      };
+      }, job.execution.originalSnapshot, profile ? {
+        options: summarizeProfileOptionValues(profile),
+        specs: [profile.descriptionTemplate.prefixHtml, profile.descriptionTemplate.suffixHtml].join("\n"),
+      } : undefined);
     } catch (error) {
       if (error instanceof SeoWorkerError) throw error;
       throw new SeoWorkerError("CATEGORY_METAFIELDS_UNAVAILABLE");
@@ -514,6 +520,8 @@ export function createWorkerWorkflowEngine(
       : undefined;
     const productProfileCatalog = activeProductProfiles.length && !presetKey ? toAiCatalogSummary(activeProductProfiles) : undefined;
     const sourceBreadcrumb = productProfileCatalog ? extractSourceBreadcrumb(job) : undefined;
+    const nivBibleHints = productProfileCatalog?.some(profile => profile.profileKey === NIV_KEY)
+      ? engravedBibleHints(job.execution.originalSnapshot) : undefined;
     const variantOptions = needsProfile ? [] : getSearchIntentVariantContext(job.execution.originalSnapshot)
       .filter(option => !findPreaureumWalletReferences(job.input.storeProfile, option).length);
     const autoSeoTagSummary = job.execution.source === "auto_seo"
@@ -548,6 +556,7 @@ export function createWorkerWorkflowEngine(
             remainingImagesCount: remainingImageIds.length,
             hasProductProfileCatalog: Boolean(productProfileCatalog),
             hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
+            hasNivBibleProfile: Boolean(nivBibleHints),
           }),
         },
         workspace: {
@@ -561,6 +570,7 @@ export function createWorkerWorkflowEngine(
           ...(variantOptions.length > 0 ? { variantOptions } : {}),
           ...(productProfileCatalog ? { productProfileCatalog } : {}),
           ...(sourceBreadcrumb ? { sourceBreadcrumb } : {}),
+          ...(nivBibleHints ? { nivBibleHints } : {}),
           ...(walletPolicy ? { walletPolicy } : {}),
           ...(etsySource ? { etsySource } : {}),
           ...(customizerDigest ? { customizerDigest } : {}),
@@ -734,7 +744,7 @@ export function createWorkerWorkflowEngine(
       throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
     }
 
-    const categoryContext = await loadCategoryMetafields(job, resolvedCategory.id);
+    const categoryContext = await loadCategoryMetafields(job, resolvedCategory.id, resolvedProductProfile);
     const preResolved = preResolveCategoryMetafields(categoryContext);
     const mergedMetafieldProposal = mergePreResolvedCategoryMetafields(
       categoryContext,
@@ -952,6 +962,7 @@ export function createWorkerWorkflowEngine(
               hasProductProfileCatalog: activeProductProfiles.length > 0
                 && !productProfilePresetKey(job.execution.source, job.execution.originalSnapshot),
               hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
+              hasNivBibleProfile: activeProductProfiles.some(profile => profile.profileKey === NIV_KEY),
             }),
           },
           workspace: { remainingImageIds },
@@ -1111,6 +1122,19 @@ export function createWorkerWorkflowEngine(
 
       const isCover = resolvedProductProfile?.profileKey === COVER_KEY;
       const isNotebook = isNotebookProfile(resolvedProductProfile?.profileKey);
+      const isNiv = resolvedProductProfile?.profileKey === NIV_KEY;
+      if (isNiv && !supportsEngravedBible(snapshot, preparedAnalysis)) {
+        return stopForProfileProblem(token, lease, latestJob, {
+          code: "NIV_EDITION_UNCERTAIN", mutationKey, requestId: effectiveRequestId,
+          instructions: "Verify that the sold item is a personalized New International Version Bible and resolve conflicting edition evidence.",
+        });
+      }
+      if (isNiv && isRecord(snapshot) && hasUnsupportedEngravingPricing(snapshot.customizationAuditSource ?? snapshot.customization)) {
+        return stopForProfileProblem(token, lease, latestJob, {
+          code: "NIV_ENGRAVING_OPTIONS_UNSUPPORTED", mutationKey, requestId: effectiveRequestId,
+          instructions: "Review extra charges outside the two engraving choices before retrying.",
+        });
+      }
       const isHandbag = resolvedProductProfile?.profileKey === BAG_KEY || resolvedProductProfile?.profileKey === WALLET_KEY;
       if (isRecord(snapshot) && ((isCover && snapshot.coverFormIssue) || (isHandbag && snapshot.handbagBackgroundUnsupported)
         || (isNotebook && hasUnsupportedNotebookPricing(snapshot.customizationAuditSource ?? snapshot.customization)))) {
@@ -1120,7 +1144,7 @@ export function createWorkerWorkflowEngine(
           instructions: "Review paid or conditional inputs against the selected profile before retrying.",
         });
       }
-      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isNotebook ? "notebook" : isCover);
+      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isNiv ? "niv" : isNotebook ? "notebook" : isCover);
 
       const suggestions = await (dependencies.research ?? researchExternalSeo)(
         [...input.keywordSeeds],
@@ -1191,6 +1215,7 @@ export function createWorkerWorkflowEngine(
         readonly metafieldsPreloaded: boolean;
         readonly actionableMetafields?: readonly CategoryMetafieldDefinition[];
         readonly variantEvidence?: CategoryMetafieldContext["variantEvidence"];
+        readonly attributeEvidence?: CategoryMetafieldContext["attributeEvidence"];
       }[] = [];
 
       for (let idx = 0; idx < leafCandidates.length; idx += 1) {
@@ -1213,6 +1238,7 @@ export function createWorkerWorkflowEngine(
               fullName: leaf.fullName,
               metafieldsPreloaded: true,
               actionableMetafields: pre.actionableFields,
+              ...(mfContext.attributeEvidence ? { attributeEvidence: mfContext.attributeEvidence } : {}),
               ...(mfContext.variantEvidence?.length ? { variantEvidence: mfContext.variantEvidence } : {}),
             });
             continue;
@@ -1347,6 +1373,7 @@ export function createWorkerWorkflowEngine(
       readonly actionableMetafields: readonly CategoryMetafieldDefinition[];
       readonly preResolvedCount: number;
       readonly variantEvidence: CategoryMetafieldContext["variantEvidence"];
+      readonly attributeEvidence?: CategoryMetafieldContext["attributeEvidence"];
     }> {
       const { lease, job } = await repository.resolveWorkToken(token, workToken);
       assertV2WorkerJob(job);
@@ -1365,6 +1392,7 @@ export function createWorkerWorkflowEngine(
         actionableMetafields: pre.actionableFields,
         preResolvedCount: pre.preResolvedFields.length,
         variantEvidence: context.variantEvidence,
+        ...(context.attributeEvidence ? { attributeEvidence: context.attributeEvidence } : {}),
       };
     },
 

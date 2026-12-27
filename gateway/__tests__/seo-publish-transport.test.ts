@@ -27,10 +27,11 @@ test("Auto SEO revalidates category before writing and reads back the actual cat
     return { success: true, data: {} };
   } } as unknown as Pick<GatewayDispatcher, "dispatch">;
   let stale = false;
+  let manualCategory = false;
   let staleTags = false;
   const transport = createSeoPublishTransport(dispatcher, undefined, () => new Date(), {
     resolve: async () => ({ id: categoryId, name: "Clothing", fullName: "Apparel > Clothing", isLeaf: true }),
-    load: async () => stale ? { ...context, storeId: "other-store" } : context,
+    load: async () => stale ? { ...context, storeId: "other-store" } : { ...context, preserveGoogleProductCategory: manualCategory },
     tags: async () => staleTags ? { ...tagging, originalTags: ["changed"] } : tagging,
   });
   const op: PublishOperation = { id: "receipt", jobId: "job", storeId: "demo", productId: "123", sourceVersion: "v1", state: "CHECKING",
@@ -44,6 +45,10 @@ test("Auto SEO revalidates category before writing and reads back the actual cat
   await assert.rejects(transport.read(op, "BEFORE"), /CATEGORY_METAFIELDS_STALE/);
   assert.equal(applied, undefined);
   stale = false;
+  manualCategory = true;
+  const categoryWrite = { namespace: "mm-google-shopping", key: "google_product_category", type: "single_line_text_field", value: "1604" };
+  await assert.rejects(transport.read({ ...op, fields: { ...op.fields, metafields: [categoryWrite] } }, "BEFORE"), /CATEGORY_METAFIELDS_STALE/);
+  assert.equal(applied, undefined);
   assert.equal((await transport.read(op, "BEFORE")).fields.category, "old");
   await transport.write(op);
   function readApplied(): unknown { return applied; }

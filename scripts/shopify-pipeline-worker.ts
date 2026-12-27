@@ -1127,6 +1127,7 @@ async function processClaim(
       }
     }
     const googleShoppingPlan = buildGoogleShoppingMetafields({
+      existingProductId,
       categoryId: classification?.taxonomyCategoryId,
       categoryMetafields: classification?.categoryMetafields,
       storeProfileId: storeProfile?.profileId,
@@ -1142,7 +1143,7 @@ async function processClaim(
       classificationSeoTags: [...(classification?.derivedSeoTags ?? [])].sort(),
       taxonomyCategoryId: classification?.taxonomyCategoryId ?? null,
       categoryMetafields: classification?.categoryMetafields ?? null,
-      ...(googleShoppingPlan.variantMetafields.length > 0 ? { googleShoppingPlan } : {}),
+      ...(googleShoppingPlan.variantMetafields.length || googleShoppingPlan.productMetafields.length ? { googleShoppingPlan } : {}),
       priceAddition,
       discountPercent,
       storeVendor,

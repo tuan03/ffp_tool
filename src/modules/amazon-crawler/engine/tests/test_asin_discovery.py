@@ -27,6 +27,15 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual([(row["asin"], row["title"]) for row in rows], [("B000000001", "Fishing rug")])
         self.assertTrue(more)
 
+    def test_engraved_bible_search_checks_ambiguous_binding_or_journal_images(self):
+        from engine.distributed.discovery_worker import needs_photo
+        work = {"seed": "personalized NIV engraved Bible"}
+        for title in ("NIV Personal Bible with Leather Bible Cover Engraved", "NIV Journal Bible"):
+            self.assertTrue(needs_photo(work, title, {"fit": "match"}))
+            self.assertFalse(needs_photo(work, title, {"fit": "reject"}))
+        self.assertFalse(needs_photo(work, "NIV engraved Holy Bible", {"fit": "match"}))
+        self.assertFalse(needs_photo({"seed": "NIV Bible Cover"}, "NIV Bible Cover", {"fit": "match"}))
+
     def test_handbag_with_conflicting_shape_requires_photo(self):
         from engine.distributed.discovery_worker import needs_photo
         title = "Personalized Christmas Leather Handbag - Winter Tote Bag"

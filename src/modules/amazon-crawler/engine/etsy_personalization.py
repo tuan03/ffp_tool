@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
+from .customization_colors import is_customization_color, without_color_fee
+
 SCHEMA_VERSION = 1
 SUPPORTED_QUESTION_TYPES = frozenset({"text_input", "dropdown", "unlabeled_upload", "labeled_upload"})
 
@@ -218,7 +220,10 @@ def convert_etsy_personalization_to_customizer(
                 warnings.append(message)
             continue
 
-        if addon_amount > 0:
+        is_color = q_type == "dropdown" and is_customization_color(label)
+        if is_color:
+            label = without_color_fee(label)
+        elif addon_amount > 0:
             price_note = f"Trường cá nhân hóa '{label}' có phụ phí +${addon_amount:.2f} trên Etsy."
             if required:
                 blockers.append(
@@ -263,7 +268,7 @@ def convert_etsy_personalization_to_customizer(
                 opt_id = _clean(opt.get("id")) or f"{control_id}_opt_{opt_index + 1}"
                 options.append({
                     "id": opt_id,
-                    "label": opt_label,
+                    "label": without_color_fee(opt_label) if is_color else opt_label,
                     "price": _zero_money("USD"),
                     "isAvailable": True,
                     "overlayImage": None,

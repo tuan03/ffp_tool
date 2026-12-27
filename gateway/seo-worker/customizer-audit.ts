@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 
 import { canonicalizeJson } from "../canonical-json";
+import { isColorGroup, projectFormColors } from "../product-profiles/color-form";
+import { projectEngravedBibleForm } from "../product-profiles/engraved-bible-form";
 import { projectNotebookForm } from "../product-profiles/notebook-form";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import type { CrawlProduct, ProductCustomization } from "../../src/modules/customization-normalizer";
@@ -69,8 +71,8 @@ function snapshot(job: GptSeoJob): CustomizerAuditSnapshot | undefined {
     || ![1, CUSTOMIZER_AUDIT_VERSION].includes(Number(original.crawlerCustomizerAuditVersion))) return undefined;
   const imageIds = job.input.images.map(image => image.id);
   if (imageIds.length === 0) throw new SeoWorkerError("CUSTOMIZER_AUDIT_IMAGE_REQUIRED");
-  const current = cloneCustomization(original.customization);
-  const source = cloneCustomization(original.customizationAuditSource);
+  const source = projectFormColors(cloneCustomization(original.customizationAuditSource));
+  const current = projectFormColors(cloneCustomization(original.customization), source);
   const sourceHash = createHash("sha256").update(canonicalizeJson({ current, source, imageIds })).digest("hex");
   return { current, source, imageIds, sourceHash };
 }
@@ -197,7 +199,8 @@ function parseTargetCustomization(value: unknown, audit: CustomizerAuditSnapshot
       if (arrayKey === "optionGroups") {
         if (!Array.isArray(entry.options) || entry.options.length < 1 || entry.options.length > 100
           || typeof entry.defaultOptionId !== "string"
-          || !entry.options.some(option => isRecord(option) && option.id === entry.defaultOptionId)
+          || (!(isColorGroup(entry) && !entry.required && entry.defaultOptionId === "")
+            && !entry.options.some(option => isRecord(option) && option.id === entry.defaultOptionId))
           || entry.options.some(option => !isRecord(option) || typeof option.id !== "string"
             || typeof option.label !== "string" || !option.label.trim())) return undefined;
       }
@@ -316,11 +319,19 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
       : action === "rebuild_customizer" && targetCustomization ? targetCustomization
         : audit.current;
   const keepPurchasedForm = hasPurchasedDesignForm(audit.current) && action !== "mark_error";
+  // The artwork can be static while the buyer still chooses a color.
+  const baseline = audit.current ?? audit.source;
+  const colorIds = baseline?.optionGroups?.filter(isColorGroup).map(group => group.id) ?? [];
+  const colorOnly = !keepPurchasedForm && action === "remove_customizer" && colorIds.length
+    ? buildCompiledTargetCustomization(audit, { action: "compile_controls", keepControlIds: colorIds }) : undefined;
+  const retainForm = keepPurchasedForm || Boolean(colorOnly);
+  const checkedForm = colorOnly || action === "rebuild_customizer"
+    ? projectFormColors(colorOnly ?? normalizedCustomization, baseline) : normalizedCustomization;
   return {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
-    outcome: keepPurchasedForm ? "valid" : outcome,
-    action: keepPurchasedForm ? "keep_current" : action,
+    outcome: retainForm ? "valid" : outcome,
+    action: retainForm ? "keep_current" : action,
     confidence: value.confidence,
     reason: keepPurchasedForm && action !== "keep_current"
       ? `Amazon confirms the editable form for the offered design. Main image assessment: ${value.reason.trim()}`
@@ -329,10 +340,10 @@ export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown
     imageEvidence: imageEvidence.map(entry => ({ imageId: String((entry as Record<string, unknown>).imageId),
       observation: String((entry as Record<string, unknown>).observation).trim() })),
     sourceEvidence,
-    verdict: keepPurchasedForm || hasVisibleCustomizationEvidence ? "custom" : "static",
+    verdict: retainForm || hasVisibleCustomizationEvidence ? "custom" : "static",
     ...(targetCustomization && !keepPurchasedForm ? { targetCustomization } : {}),
-    auditStatus: keepPurchasedForm ? "verified_custom" : auditStatus,
-    normalizedCustomization: keepPurchasedForm ? audit.current : normalizedCustomization,
+    auditStatus: retainForm ? "verified_custom" : auditStatus,
+    normalizedCustomization: keepPurchasedForm ? audit.current : checkedForm,
   };
 }
 
@@ -638,7 +649,7 @@ function buildCompiledTargetCustomization(
 export function compileCustomizerGraph(
   job: GptSeoJob,
   assessment: CustomizerSemanticAssessment | undefined,
-  profile: boolean | "notebook" = false,
+  profile: boolean | "notebook" | "niv" = false,
 ): ValidatedCustomizerAudit | undefined {
   const isCover = profile === true;
   const audit = snapshot(job);
@@ -659,7 +670,7 @@ export function compileCustomizerGraph(
   // Use the source hash for validation, but only the store-independent controls for a cover.
   const original = job.execution.originalSnapshot;
   const hasCoverForm = isCover && isRecord(original) && "coverCustomization" in original;
-  const coverForm = hasCoverForm ? cloneCustomization(original.coverCustomization) : audit.current;
+  const coverForm = hasCoverForm ? projectFormColors(cloneCustomization(original.coverCustomization), audit.source) : audit.current;
   const controls = isCover ? { ...audit, source: coverForm, current: coverForm } : audit;
   const targetCustomization = action === "compile_controls"
     ? buildCompiledTargetCustomization(controls, assessment.decision)
@@ -677,14 +688,23 @@ export function compileCustomizerGraph(
     ...(targetCustomization ? { targetCustomization } : {}),
   });
   // Restoring the source must not also restore storefront choices as paid form fields.
+  if (profile === "niv" && verified && verified.auditStatus !== "error") {
+    const baseline = projectEngravedBibleForm(audit.source ?? audit.current);
+    // A photo of a finished book need not show the buyer's editable name.
+    const projected = baseline?.textInputs?.length || baseline?.imageInputs?.length
+      ? baseline : projectEngravedBibleForm(verified.normalizedCustomization);
+    if (!projected) return { ...verified, normalizedCustomization: null };
+    return { ...verified, normalizedCustomization: projected, verdict: "custom", auditStatus: "verified_custom",
+      ...(action === "remove_customizer" ? { action: "keep_current", outcome: "valid" } as const : {}) };
+  }
   if (profile === "notebook" && verified?.auditStatus === "verified_custom") {
     // A partial list of AI-selected controls cannot discard the source's color choices or rules.
     const baseline = projectNotebookForm(audit.source ?? audit.current);
-    const projected = baseline?.textInputs?.length || baseline?.imageInputs?.length
+    const projected = verified.hasVisibleCustomizationEvidence && (baseline?.textInputs?.length || baseline?.imageInputs?.length)
       ? baseline : projectNotebookForm(verified.normalizedCustomization);
     return { ...verified, normalizedCustomization: projected };
   }
-  if (!isCover || verified?.auditStatus !== "verified_custom"
+  if (!isCover || verified?.auditStatus !== "verified_custom" || !verified.hasVisibleCustomizationEvidence
     || (verified.action !== "keep_current" && verified.action !== "restore_source")) return verified;
   return { ...verified, normalizedCustomization: coverForm };
 }

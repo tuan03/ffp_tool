@@ -58,7 +58,7 @@ test("Book Covers must not inherit default Google Shopping handbag fields", () =
   const fields = buildGoogleShoppingMetafields({storeId:"preaureum",storeProfileId:"preaureum-handbags",
     categoryId:"gid://shopify/TaxonomyCategory/os-1-1",title:"Floral Bible Cover"});
   assert.deepEqual(fields.variantMetafields, []);
-  assert.deepEqual(fields.productMetafields, []);
+  assert.deepEqual(fields.productMetafields.map(field => [field.key, field.value]), [["google_product_category", "6176"]]);
 });
 
 test("pending Amazon and Etsy cover profiles keep 16 ordered options through Shopify preflight", () => {

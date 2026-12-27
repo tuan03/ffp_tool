@@ -8,6 +8,7 @@ import { canonicalizeJson } from "../canonical-json";
 import { shopifyCategoryReviewSchema } from "../../src/shared/shopify-category-review";
 import type { ShopifyCategoryReview } from "../../src/shared/shopify-category-review";
 import { buildCategoryMetafieldWrites } from "./category-metafields";
+import { googleProductCategory } from "./google-product-category";
 import { autoSeoTagReviewSchema } from "../../src/shared/product-search-tags";
 import type { AutoSeoTagReview } from "../../src/shared/product-search-tags";
 import type { SeoContentSnapshot } from "../seo-versioning/snapshot-types";
@@ -183,7 +184,8 @@ export class SeoPublishRepository {
       if (active) throw new SeoWorkerError("PRODUCT_PUBLISH_ACTIVE");
       const aeoMetafields = buildApprovedAeoMetafields(review.data);
       const categoryMetafields = submittedCategory ? buildCategoryMetafieldWrites(submittedCategory.categoryMetafields) : [];
-      const metafields = [...(aeoMetafields ?? []), ...categoryMetafields];
+      const googleCategory = googleProductCategory(submittedCategory?.taxonomyCategoryId, submittedCategory?.categoryMetafields.preserveGoogleProductCategory);
+      const metafields = [...(aeoMetafields ?? []), ...categoryMetafields, ...(googleCategory ? [googleCategory] : [])];
       if (new Set(metafields.map(field => `${field.namespace}.${field.key}`)).size !== metafields.length) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
       const fields: PublishFields = { title: review.data.productTitle.value, descriptionHtml: review.data.productDescription.value,
         ...(submittedTags ? { tags: submittedTags.tags, tagging: submittedTags } : {}),

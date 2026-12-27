@@ -182,6 +182,10 @@ async def ask(work, rows=None, image_sheet=None):
     constraints = (
         "searchIntent is the user's original intent. Preserve every specified product type, material and design theme. "
         "The search keyword and store collection names are retrieval hints, never product evidence. "
+        "For engraved NIV Bible requests require a personalized printed New International Version Bible. "
+        "A Personal Bible or Journal Bible with an engraved binding may be the book itself. Use visual for ambiguous "
+        "cover or journal wording. Exclude empty cases, sleeves, writing notebooks and other translations. "
+        "If the translation or personalization is unverified after checking the available evidence, use review. "
         "For Bible cover requests, look for dedicated fitted Bible cases, book sleeves or Bible carriers, "
         "including handled or zippered covers. Reject standalone Bibles, notebooks, straps and ordinary handbags "
         "with religious motifs. The phrase Bible Bag or a cross alone does not establish the product type. "

@@ -7,6 +7,8 @@ from copy import deepcopy
 from math import isfinite
 from typing import Any, Callable
 
+from .customization_colors import is_customization_color
+
 
 _BLANK = re.compile(r"\b(?:no[-\s]+(?:design|print|personalization)|without (?:a )?(?:design|print)|unprinted|blank)\b", re.I)
 _DESIGN = re.compile(r"\b(?:design(?:ed)?|printed|custom(?:ized?)?|personalize[ds]?|personalised)\b", re.I)
@@ -247,7 +249,7 @@ def project_design_choices(tree: Any, is_unavailable: Callable[[dict, str], bool
                                 "initialOptionIdentifier", "selectedOptionIdentifier", "selectedOptionId"):
                 if out.get(default_key) not in allowed[key]:
                     out.pop(default_key, None)
-        if component_type(value) == "OptionChooserComponent" and key not in active:
+        if component_type(value) == "OptionChooserComponent" and key not in active and not is_customization_color(label(value, "")):
             for choice in _choices(value)[1]:
                 if (isinstance(choice, dict) and option_cost(choice) is not None and not is_unavailable(choice, label(choice, ""))
                         and _usd_amount(choice) is None):

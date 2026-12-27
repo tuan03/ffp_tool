@@ -6,7 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from engine.crawler_core import AmazonCrawler, CrawlSettings
-from engine.customization_converter import expand_paid_variants, money, normalize_customization, scoped_seller_components
+from engine.customization_converter import (
+    expand_paid_variants, money, normalize_customization, prepare_cover_form, remove_chillgen_variant_option_choosers,
+    remove_option_choosers, remove_preaureum_variant_option_choosers, scoped_seller_components,
+)
 from engine.tests.test_core import cache_family, source_variant
 
 
@@ -53,6 +56,50 @@ def base(asin="B012345678"):
 
 
 class DesignChoiceTests(unittest.TestCase):
+    def test_paid_color_stays_in_the_form_with_images_order_and_rules_across_profiles(self):
+        shades = [option("random", "RANDOM", 0), option("black", "Black (+$0.99)", 0.99),
+                  option("white", "White", 0.99), {**option("sold", "Sold out", 1), "isAvailable": False}]
+        shades[1]["thumbnailImage"] = {"imageUrl": "https://example.com/black.jpg"}
+        for label in ("Choose Color", "SELECT YOUR COLOUR", "Journal Color", "Design Color", "Notebook Colour",
+                      "Leather Color", "Choose Strap Color", "Font Colors"):
+            with self.subTest(label=label):
+                color = {**chooser("shade", label, shades), "defaultOptionIdentifier": "black"}
+                raw = {"sellerConfigComponents": {"type": "ContainerComponent", "identifier": "panel",
+                       "children": [color, {"type": "TextInputComponent", "identifier": "name", "label": "Name"}],
+                       "conditionalDisplayRules": [rule("name", "shade", "black")]}}
+                before = deepcopy(raw)
+                form, warnings = normalize_customization(raw)
+                self.assertEqual(raw, before)
+                self.assertFalse(warnings)
+                self.assertEqual(expand_paid_variants([base()], form), [base()])
+                cover, issue = prepare_cover_form(form)
+                self.assertIsNone(issue)
+                for projected in (form, cover, remove_preaureum_variant_option_choosers(form),
+                                  remove_chillgen_variant_option_choosers(form), remove_option_choosers(form)):
+                    group, = projected["optionGroups"]
+                    self.assertEqual(group["defaultOptionId"], "black")
+                    self.assertEqual([c["label"] for c in group["options"]], ["RANDOM", "Black", "White"])
+                    self.assertEqual([c["price"] for c in group["options"]], [money(0)] * 3)
+                    self.assertEqual(group["options"][1]["thumbnailImage"]["url"], "https://example.com/black.jpg")
+                    self.assertEqual(projected["controlOrder"], [{"type": "option", "id": "shade"},
+                                                                 {"type": "text", "id": "name"}])
+                    self.assertEqual(projected["conditionalRules"][0]["matcher"]["choiceIds"], ["black"])
+
+    def test_design_and_other_paid_choices_still_change_price_but_optional_colors_do_not(self):
+        color = {**chooser("color", "Cover Color", [option("red", "Red", 1), option("blue", "Blue", 2)]),
+                 "isRequired": False}
+        for label in ("Size & Color", "Book Set", "Gold foil", "Full Color Print", "Coloring book"):
+            with self.subTest(label=label):
+                raw = {"sellerConfigComponents": [
+                    chooser("style", "Style", [option("blank", "Blank - No Design", 0),
+                                               option("full", "Full Design", 10)]),
+                    color, chooser("add", label, [option("no", "No", 0), option("yes", "Yes", 3)])]}
+                form, _ = normalize_customization(raw)
+                self.assertEqual([g["id"] for g in form["pricing"]["paidOptionGroups"]], ["add"])
+                self.assertEqual([o["id"] for o in form["optionGroups"][0]["options"]], ["red", "blue"])
+                variants = expand_paid_variants([base()], form)
+                self.assertEqual([v["price"]["amount"] for v in variants], [19.99, 22.99])
+
     def test_runner_projects_designed_branch_before_price_matrix_and_keeps_nested_conditions(self):
         raw = seller_form()
         original = deepcopy(raw)

@@ -1,5 +1,6 @@
 import { MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS } from "./customizer-audit";
 import type { CustomizerAuditStatus } from "./customizer-audit";
+import { CATEGORY_EVIDENCE_INSTRUCTIONS } from "./category-attribute-evidence";
 
 export const WORKFLOW_CONTRACT_VERSION = "2026.12.1" as const;
 
@@ -24,6 +25,7 @@ export interface StageInstructionContext {
   readonly fixedProductType?: string;
   readonly hasProductProfileCatalog?: boolean;
   readonly hasNotebookProfiles?: boolean;
+  readonly hasNivBibleProfile?: boolean;
   readonly hasResolvedProductProfile?: boolean;
   readonly productProfileCopyRules?: readonly string[];
 }
@@ -105,6 +107,13 @@ export function compileStageInstructions(context: StageInstructionContext): stri
         parts.push("For each gallery analysis.evidence entry report matchingWallet as visible only for a separate matching long wallet clearly seen in that image, absent if none or uncertain if ambiguous. Cite observations. Never infer it from text, straps, phones, pouches or printed artwork. The server selects the price table.");
       }
     }
+    if (context.hasProductProfileCatalog && context.hasNivBibleProfile) {
+      parts.push(
+        "For a possible NIV Engraved Bible, first confirm an actual printed Bible from the images. A Personal Bible or Journal Bible with engraved binding can be a book. Exclude empty Bible cases, sleeves and blank journals. A cross alone is insufficient.",
+        "A closed book may show only artwork or a name. Use workspace.nivBibleHints.printedBook to distinguish the printed volume from a notebook or loose cover when images are consistent. Require NIV or New International Version in visible text or translation=niv, and evidence of personalization. Record the translation in typography.visibleTexts only if legible on this book. Return ambiguous for missing or conflicting evidence. Never copy source claims.",
+        "For a matching NIV Bible preserve editable names, messages, fonts, design and colors. The server removes the engraving-side selector and supplies both engraving variants. Do not invent a back input or require notebookSet or wallet evidence.",
+      );
+    }
     if (context.hasProductProfileCatalog && context.hasNotebookProfiles) {
       parts.push(
         "If the store offers Notebook profiles and the sold product is a writing journal or notebook, use the MAIN image (firstImageId) alone to choose the set. Include exactly one analysis.evidence entry for that image with an observation and notebookSet. Use visible only for a notebook and a pen clearly presented together in a fitted box. Use absent for a standalone notebook, including a loose desk pen as a prop. Use uncertain for a possible set with unclear contents. Ignore title, form choices and secondary photos for this decision. A notebook offered with a fitted Bible cover is an accessory, not the main product.",
@@ -134,6 +143,7 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Author the complete grounded draft and call job_submit_draft.",
       "Select 1-10 non-conflicting keywords from the pre-screened research candidates.",
       "Choose the exact best leaf taxonomyCategoryId from leafCategories. If its actionableMetafields are not yet preloaded, call job_inspect_category first; then return set/keep/missing with viewed imageIds/variantIds and reason for each actionable field. Never infer material, care, or performance from appearance.",
+      CATEGORY_EVIDENCE_INSTRUCTIONS,
       "For active shopify.color-pattern, shopify.age-group and shopify.target-gender use exact store choices supported by evidence. Select 1-3 visible primary colors and the verified audience (Adults and Female for women's handbags). Preserve existing values if uncertain.",
       "Build searchIntentGroups covering 9-50 distinct natural English phrases (<=6 words, <=60 chars each; no technical prefixes, ASINs, slogans or near-duplicate permutations) across supported buyer intents (product, theme, style, season, use, recipient) and offered formats, grouping tags that share the exact same viewed imageIds and visual reason.",
       "Product Title (<=70 chars) and SEO Title (<=70 chars) must name the physical product using the resolved product type when supplied (artwork/design words never replace product identity). Always craft productSeoTitle specifically for Google Search CTR and distinct from productTitle (e.g., tighter search-intent wording or appending ' | <Store Name>' within <=70 chars) so Shopify saves an explicit Page title instead of clearing it to default. Meta description <=160 chars; one alt <=125 chars per imageId; aeo_quick_summary 40-70 words; aeo_faq 3-5 grounded Q&A pairs.",

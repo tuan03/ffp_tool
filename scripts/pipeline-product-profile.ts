@@ -1,6 +1,7 @@
 import { productProfilePresetKey } from "../gateway/product-profiles";
+import { projectEngravedBibleForm } from "../gateway/product-profiles/engraved-bible-form";
 import { projectNotebookForm } from "../gateway/product-profiles/notebook-form";
-import { BAG_KEY, COVER_KEY, isNotebookProfile, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
+import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
 import { salesPolicySchema } from "../gateway/product-profiles/types";
 
 import type { SalesPolicy } from "../gateway/product-profiles/types";
@@ -29,6 +30,8 @@ export function applyPipelineProfile(
     ...product, variants: profile.variants,
     ...(isNotebookProfile(profile.profileKey) && product.customization
       ? { customization: projectNotebookForm(product.customization) } : {}),
+    ...(profile.profileKey === NIV_KEY && (product.customizationAuditSource || product.customization)
+      ? { customization: projectEngravedBibleForm(product.customizationAuditSource ?? product.customization ?? null) } : {}),
     ...(pending ? {
       variantMatrix: {
         ...(isRecord(product.variantMatrix) ? product.variantMatrix : {}),
@@ -46,7 +49,7 @@ export function applyPipelineProfile(
 export function readPipelinePolicy(product: CrawlProduct): SalesPolicy | undefined {
   const policy = salesPolicySchema.optional().parse(product.profileSalesPolicy);
   const key = product.profileKey;
-  if (key !== COVER_KEY && !isNotebookProfile(key)) return policy;
+  if (!isFixedPreaureumProfile(key)) return policy;
   const dimensions = key === COVER_KEY ? [2, 4, 2] : key === NOTEBOOK_SET_KEY ? [2, 2] : [2];
   const expected = dimensions.reduce((total, count) => total * count, 1);
   const order = product.optionOrder;
@@ -65,6 +68,9 @@ export function readPipelinePolicy(product: CrawlProduct): SalesPolicy | undefin
     }
     return order.map(k => values[k]);
   });
+  if (key === NIV_KEY && (order[0] !== NIV_SIDE || options.some(([value], i) => value !== NIV_CHOICES[i]))) {
+    throw new Error("PRODUCT_PROFILE_INVALID");
+  }
   if (new Set(options.map(row => JSON.stringify(row))).size !== expected
     || dimensions.some((count, index) => new Set(options.map(row => row[index])).size !== count)) {
     throw new Error("PRODUCT_PROFILE_INVALID");

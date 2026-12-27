@@ -40,6 +40,9 @@ test("publisher binds approved category attributes to the server checkpoint and 
   const f = await fixture("Description", { ...approvedAeo, category: approvedCategory }, approvedCategory);
   try {
     assert.equal(f.operation.fields.category, approvedCategory.taxonomyCategoryId);
+    assert.deepEqual(f.operation.fields.metafields?.find(field => field.key === "google_product_category"), {
+      namespace: "mm-google-shopping", key: "google_product_category", type: "single_line_text_field", value: "1604",
+    });
     assert.deepEqual(f.operation.fields.metafields?.find(field => field.namespace === "shopify"), {
       namespace: "shopify", key: "color-pattern", type: "list.metaobject_reference", value: '["gid://shopify/Metaobject/1"]',
     });

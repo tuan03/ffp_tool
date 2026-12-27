@@ -207,6 +207,8 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   PRODUCT_PROFILE_INVALID: "Verify productProfileDecision.profileKey exists in workspace.productProfileCatalog, confidence >= 0.75, and imageIds match viewed product images.",
   PROFILE_COLLECTION_REQUIRED: "Check the required collection in the store before retrying.",
   NOTEBOOK_SET_UNCERTAIN: "Review the main image for a notebook and pen in the same presentation box before retrying.",
+  NIV_EDITION_UNCERTAIN: "Verify the NIV translation and engraving on the book being sold.",
+  NIV_ENGRAVING_OPTIONS_UNSUPPORTED: "Review additional paid options outside the engraving profile.",
   PROFILE_PERSONALIZATION_CONFLICT: "Review unsupported charges or conditional personalization for this profile.",
   PREAUREUM_BACKGROUND_UNSUPPORTED: "Review unsupported handbag background options.",
   NEW_PRODUCT_PROFILE_REQUIRED: "Product does not match any configured product profile for this store; operator must add the new product type profile before retrying.",

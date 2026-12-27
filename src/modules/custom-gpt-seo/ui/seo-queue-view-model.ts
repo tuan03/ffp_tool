@@ -241,6 +241,8 @@ export function getJobIssueSummary(job: GptSeoJob): string | null {
   const issue = job.error?.toLowerCase() ?? "";
   if (job.error === "PROFILE_COLLECTION_REQUIRED") return "Thiếu collection bắt buộc của hồ sơ sản phẩm. Kiểm tra collection và quyền truy cập Shopify.";
   if (job.error === "NOTEBOOK_SET_UNCERTAIN") return "Chưa xác định được bộ sổ kèm bút và hộp. Kiểm tra ảnh chính của mẫu rồi thử lại.";
+  if (job.error === "NIV_EDITION_UNCERTAIN") return "Chưa xác nhận được sách NIV có khắc. Kiểm tra bản dịch, ảnh sách và thông tin cá nhân hóa của nguồn.";
+  if (job.error === "NIV_ENGRAVING_OPTIONS_UNSUPPORTED") return "Form sách NIV có tùy chọn tính phí ngoài bảng khắc mặt trước và mặt sau. Kiểm tra form trước khi thử lại.";
   if (job.error === "PROFILE_PERSONALIZATION_CONFLICT") return "Form có phụ phí riêng hoặc ô cá nhân hóa phụ thuộc size, dây hay sổ. Kiểm tra form trước khi thử lại.";
   if (job.error === "PREAUREUM_BACKGROUND_UNSUPPORTED") return "Mẫu túi có tùy chọn nền chưa được hỗ trợ. Kiểm tra form trước khi thử lại.";
   if (job.error === "NEW_PRODUCT_PROFILE_REQUIRED" || job.error === "PRODUCT_PROFILE_REQUIRED") {

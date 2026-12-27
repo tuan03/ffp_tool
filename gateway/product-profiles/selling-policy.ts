@@ -1,4 +1,4 @@
-import { BAG_KEY, isNotebookProfile, NOTEBOOK_KEY, NOTEBOOK_SET_KEY, WALLET_KEY } from "./store-presets";
+import { BAG_KEY, isNotebookProfile, NIV_COLLECTION, NOTEBOOK_KEY, NOTEBOOK_SET_KEY, WALLET_KEY } from "./store-presets";
 
 import type { SalesPolicy } from "./types";
 
@@ -39,7 +39,9 @@ export function profileCollections<T extends { readonly title: string; readonly 
   const required = collections.find(c => c.handle === policy.requiredCollectionHandle);
   if (!required) throw new Error("PROFILE_COLLECTION_REQUIRED");
   const unrelated = /\b(?:hand\s?bags?|totes?|satchels?|purses?|wallets?|notebooks?|engraved bibles?|bibles)\b/i;
-  const isNotebook = policy.requiredCollectionHandle === "notebooks";
-  return [required, ...collections.filter(c => c !== required && !unrelated.test(c.title)
-    && !(isNotebook && /\b(?:bible|book)\s+(?:covers?|cases?|bags?)\b/i.test(c.title)))];
+  const isBible = policy.requiredCollectionHandle === NIV_COLLECTION;
+  const excludeCovers = policy.requiredCollectionHandle === "notebooks" || isBible;
+  return [required, ...collections.filter(c => c.handle !== required.handle && !unrelated.test(c.title)
+    && !(excludeCovers && /\b(?:bible|book)\s+(?:covers?|cases?|bags?|sleeves?)\b/i.test(c.title))
+    && !(isBible && /\b(?:journals?|KJV|NKJV|ESV|NLT|NASB|NRSV)\b/i.test(c.title)))];
 }

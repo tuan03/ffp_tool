@@ -93,6 +93,10 @@ export function buildRugProfiles(): StoreProductProfileInput[] {
 }
 
 export const COVER_KEY = "preaureum_bible_cover_v1";
+export const NIV_KEY = "preaureum_niv_engraved_bible_v1";
+export const NIV_SIDE = "Where do you want to custom?";
+export const NIV_CHOICES = ["Just The Front", "Front & Back"] as const;
+export const NIV_COLLECTION = "niv-engraved-bibles";
 export const NOTEBOOK_KEY = "preaureum_notebook_v1";
 export const NOTEBOOK_SET_KEY = "preaureum_notebook_set_v1";
 export const BAG_KEY = "preaureum_handbag_v1";
@@ -100,6 +104,39 @@ export const WALLET_KEY = "preaureum_handbag_wallet_v1";
 
 export function isNotebookProfile(key: unknown): key is typeof NOTEBOOK_KEY | typeof NOTEBOOK_SET_KEY {
   return key === NOTEBOOK_KEY || key === NOTEBOOK_SET_KEY;
+}
+
+export function isFixedPreaureumProfile(key: unknown): boolean {
+  return key === COVER_KEY || key === NIV_KEY || isNotebookProfile(key);
+}
+
+export function buildEngravedBibleProfile(): StoreProductProfileInput {
+  return {
+    profileKey: NIV_KEY, displayName: "NIV Engraved Bible", shopifyProductType: "NIV Engraved Bible", isActive: true,
+    visualRecognitionGuide: "An actual bound New International Version Bible with personalized engraving on the binding. "
+      + "Look for printed pages, page edges, a bound spine, or Holy Bible lettering on the book. A Personal Bible or Journal Bible "
+      + "can be a Bible with a decorated cover. Exclude empty zippered cases, book sleeves, blank notebooks and other translations.",
+    breadcrumbHints: ["Bibles", "Christian Bibles", "New International Version"],
+    optionOrder: [NIV_SIDE],
+    variants: [
+      { code: "NIV-F", options: { [NIV_SIDE]: NIV_CHOICES[0] }, price: 82.99, currency: "USD" },
+      { code: "NIV-FB", options: { [NIV_SIDE]: NIV_CHOICES[1] }, price: 102.99, currency: "USD" },
+    ],
+    salesPolicy: {
+      fixedPrices: true, requiredCollectionHandle: NIV_COLLECTION,
+      categoryId: "gid://shopify/TaxonomyCategory/me-1-3", categorySearch: "Print Books",
+    },
+    descriptionTemplate: {
+      prefixHtml: "",
+      suffixHtml: "<h3>Engraving options</h3><p>Choose Just The Front for front engraving or Front &amp; Back to add back engraving for an extra charge.</p>",
+      aiCopyRules: [
+        "Use NIV Engraved Bible in the product and SEO titles. Describe the observed design on the actual New International Version Bible.",
+        "Describe the book and its engraving consistently in the description, SEO, AEO and alt text. Never infer materials, dimensions, publisher, print size, edition details or included accessories.",
+        "Back engraving is an optional upgrade. Never promise a separate message field. The server appends the engraving options to the description.",
+        "Select only matching themes alongside NIV Engraved Bibles. Exclude empty covers, handbags, notebooks and other translations.",
+      ],
+    },
+  };
 }
 
 export function buildNotebookProfiles(): StoreProductProfileInput[] {

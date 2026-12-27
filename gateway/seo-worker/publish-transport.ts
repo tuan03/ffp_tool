@@ -9,6 +9,7 @@ import type { SeoPublishTransport } from "./publish-worker";
 import { revalidateCategoryMetafields } from "./category-metafields";
 import type { CategoryMetafieldContext } from "./category-metafields";
 import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "./google-shopping-metafields";
+import { GOOGLE_CATEGORY_KEY } from "./google-product-category";
 import type { TaxonomyCategoryCandidate } from "./product-classification";
 import { revalidateAutoSeoTags } from "./auto-seo-tags";
 import type { AutoSeoTagContext } from "./auto-seo-tags";
@@ -41,6 +42,10 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
         const category = await categoryServices.resolve(op.storeId, op.fields.category ?? "");
         if (!category?.isLeaf || category.id !== op.fields.category) throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
         const current = await categoryServices.load(op.storeId, category.id, id);
+        if (current.preserveGoogleProductCategory && op.fields.metafields?.some(field =>
+          field.namespace === "mm-google-shopping" && field.key === GOOGLE_CATEGORY_KEY)) {
+          throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
+        }
         revalidateCategoryMetafields(op.fields.categoryAssessment.categoryMetafields, current);
       }
       const versionResponse = await dispatcher.dispatch({ storeId: op.storeId, operation: "metafields.get", payload: { ownerId: id, namespace: "custom", key: "seo_version" } });
@@ -78,17 +83,12 @@ export function createSeoPublishTransport(dispatcher: Pick<GatewayDispatcher, "d
         storeId: op.storeId,
         title: op.fields.title,
       });
-      const productMetafields = op.fields.metafields
-        ? mergeMetafieldWrites(
-            op.fields.metafields,
-            googleShoppingPlan.fallbackCategoryMetafields,
-            googleShoppingPlan.productMetafields,
-          )
-        : mergeMetafieldWrites(
-            [],
-            googleShoppingPlan.fallbackCategoryMetafields,
-            googleShoppingPlan.productMetafields,
-          );
+      // A retry must use the approved Google category, even after a taxonomy upgrade.
+      const productMetafields = mergeMetafieldWrites(
+        op.fields.metafields ?? [],
+        googleShoppingPlan.fallbackCategoryMetafields,
+        googleShoppingPlan.productMetafields.filter(field => field.key !== GOOGLE_CATEGORY_KEY),
+      );
       try {
         const response = await dispatcher.dispatch({ storeId: op.storeId, operation: "products.update", mode: "apply", requestId: `seo-publish-${op.id}`,
           payload: { id: `gid://shopify/Product/${op.productId}`, expectedUpdatedAt: op.sourceVersion,

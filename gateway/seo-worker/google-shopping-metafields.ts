@@ -1,4 +1,5 @@
 import type { CategoryMetafieldReview } from "./category-metafields";
+import { googleProductCategory } from "./google-product-category";
 
 export interface GoogleShoppingMetafieldWrite {
   readonly namespace: string;
@@ -9,6 +10,7 @@ export interface GoogleShoppingMetafieldWrite {
 
 export interface BuildGoogleShoppingMetafieldsInput {
   readonly categoryId?: string | null;
+  readonly existingProductId?: string;
   readonly categoryMetafields?: CategoryMetafieldReview | null;
   readonly storeProfileId?: string | null;
   readonly storeId?: string | null;
@@ -34,8 +36,7 @@ function isPreaureumStore(storeProfileId?: string | null, storeId?: string | nul
 
 function isApparelOrHandbagProduct(input: BuildGoogleShoppingMetafieldsInput): boolean {
   const categoryId = (input.categoryId ?? "").trim();
-  if (categoryId.startsWith(APPAREL_CATEGORY_PREFIX)) return true;
-  return isPreaureumStore(input.storeProfileId, input.storeId);
+  return categoryId ? categoryId.startsWith(APPAREL_CATEGORY_PREFIX) : isPreaureumStore(input.storeProfileId, input.storeId);
 }
 
 function isHandbagTarget(input: BuildGoogleShoppingMetafieldsInput): boolean {
@@ -43,7 +44,7 @@ function isHandbagTarget(input: BuildGoogleShoppingMetafieldsInput): boolean {
   if (categoryId === HANDBAG_CATEGORY_PREFIX || categoryId.startsWith(`${HANDBAG_CATEGORY_PREFIX}-`)) {
     return true;
   }
-  return isPreaureumStore(input.storeProfileId, input.storeId);
+  return !categoryId && isPreaureumStore(input.storeProfileId, input.storeId);
 }
 
 function readReviewFieldLabels(
@@ -127,9 +128,11 @@ function findActiveChoiceIdByLabel(
 export function buildGoogleShoppingMetafields(
   input: BuildGoogleShoppingMetafieldsInput,
 ): GoogleShoppingMetafieldPlan {
-  if (input.categoryId === "gid://shopify/TaxonomyCategory/os-1-1"
-    || input.categoryId === "gid://shopify/TaxonomyCategory/os-4-9-9-3" || !isApparelOrHandbagProduct(input)) {
-    return { productMetafields: [], variantMetafields: [], fallbackCategoryMetafields: [] };
+  // Old reviews can predate category inspection. Do not overwrite an uninspected product.
+  const preserve = input.categoryMetafields?.preserveGoogleProductCategory || Boolean(input.existingProductId && !input.categoryMetafields);
+  const category = googleProductCategory(input.categoryId, preserve);
+  if (!isApparelOrHandbagProduct(input)) {
+    return { productMetafields: category ? [category] : [], variantMetafields: [], fallbackCategoryMetafields: [] };
   }
 
   const review = input.categoryMetafields;
@@ -224,7 +227,7 @@ export function buildGoogleShoppingMetafields(
   }
 
   return {
-    productMetafields,
+    productMetafields: category ? [...productMetafields, category] : productMetafields,
     variantMetafields,
     fallbackCategoryMetafields,
   };

@@ -20,12 +20,21 @@ export interface CategoryMetafieldDefinition {
 }
 
 export interface CategoryMetafieldContext {
+  readonly preserveGoogleProductCategory?: boolean;
+  readonly attributeEvidence?: readonly CategoryAttributeEvidence[];
   readonly variantEvidence?: readonly { readonly id: string; readonly name: string; readonly value: string }[];
   readonly version: 1;
   readonly storeId: string;
   readonly categoryId: string;
   readonly sourceHash: string;
   readonly fields: readonly CategoryMetafieldDefinition[];
+}
+
+export interface CategoryAttributeEvidence {
+  readonly fieldId: string;
+  readonly source: "profile" | "specifications" | "listing";
+  readonly values: readonly string[];
+  readonly labels: readonly string[];
 }
 
 export const categoryMetafieldProposalSchema = z.object({
@@ -140,7 +149,7 @@ export function mergePreResolvedCategoryMetafields(
   };
 }
 
-function serializeValues(values: readonly string[], definition: CategoryMetafieldDefinition): string {
+export function serializeCategoryValues(values: readonly string[], definition: CategoryMetafieldDefinition): string {
   const isList = definition.type.startsWith("list.");
   const scalarType = isList ? definition.type.slice(5) : definition.type;
   if (!values.length || new Set(values).size !== values.length || (!isList && values.length !== 1)) {
@@ -187,10 +196,22 @@ export function validateCategoryMetafieldProposal(value: unknown, context: Categ
     if (!field || field.imageIds.some(id => !evidence.imageIds.includes(id)) || field.variantIds.some(id => !evidence.variantIds.includes(id))) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
     if (field.decision !== "set" && field.values.length) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
     if (field.decision === "keep" && definition.currentValue === null) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
-    if (field.decision === "set" && (!definition.active || !field.imageIds.length && !field.variantIds.length)) throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
+    const fact = context.attributeEvidence?.find(entry => entry.fieldId === definition.id);
+    const matches = fact && field.values.length === fact.values.length && fact.values.every(value => field.values.includes(value));
+    if (field.decision === "set" && (!definition.active || (!field.imageIds.length && !field.variantIds.length && !matches))) {
+      throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID");
+    }
     let proposedValue: string | null = null;
-    try { if (field.decision === "set") proposedValue = serializeValues(field.values, definition); }
+    try { if (field.decision === "set") proposedValue = serializeCategoryValues(field.values, definition); }
     catch { throw new SeoWorkerError("CATEGORY_METAFIELDS_INVALID"); }
+    // A matching store fact can stand on its own. Never manufacture an image or variant citation.
+    if (fact && definition.currentValue === null && isActionableCategoryMetafield(definition).actionable
+        && (field.decision === "missing" || matches || fact.source === "profile")) {
+      const source = fact.source === "profile" ? "the approved product profile"
+        : fact.source === "specifications" ? "product specifications" : "listing details";
+      return { ...definition, decision: "set" as const, values: fact.values, imageIds: [], variantIds: [],
+        proposedValue: serializeCategoryValues(fact.values, definition), reason: `${fact.labels.join(", ")} confirmed by ${source}.` };
+    }
     return { ...definition, ...field, proposedValue };
   });
   return { ...context, fields };
@@ -211,14 +232,20 @@ export function categoryMetafieldProposalFromReview(review: CategoryMetafieldRev
 export function revalidateCategoryMetafields(review: CategoryMetafieldReview, current: CategoryMetafieldContext): CategoryMetafieldReview {
   if (review.storeId !== current.storeId || review.categoryId !== current.categoryId) throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
   // A retry may observe our already-applied values. Other baseline/schema/choice changes still block.
-  const baseline = { ...current, fields: current.fields.map(field => {
+  const { attributeEvidence: _newFacts, ...catalog } = current;
+  const baseline = { ...catalog, fields: current.fields.map(field => {
     const previous = review.fields.find(candidate => candidate.id === field.id);
     return previous?.decision === "set" && field.currentValue === previous.proposedValue
       ? { ...field, currentValue: previous.currentValue } : field;
   }) };
   const hash = categoryMetafieldContextHash(baseline);
   if (hash !== review.sourceHash) throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
-  return validateCategoryMetafieldProposal(categoryMetafieldProposalFromReview(review), { ...baseline, sourceHash: hash }, {
+  // Recheck only the exact facts approved in this review, never infer new values during a retry.
+  const approvedFacts = review.attributeEvidence?.filter(fact => review.fields.some(field => field.id === fact.fieldId
+    && field.decision === "set" && canonicalizeJson(field.values) === canonicalizeJson(fact.values)));
+  return validateCategoryMetafieldProposal(categoryMetafieldProposalFromReview(review), { ...baseline, sourceHash: hash,
+    ...(review.preserveGoogleProductCategory ? { preserveGoogleProductCategory: true } : {}),
+    ...(approvedFacts?.length ? { attributeEvidence: approvedFacts } : {}) }, {
     imageIds: review.fields.flatMap(field => field.imageIds), variantIds: review.fields.flatMap(field => field.variantIds),
   });
 }

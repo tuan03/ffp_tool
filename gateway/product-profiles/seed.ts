@@ -1,4 +1,4 @@
-import { buildBibleCoverProfile, buildHandbagProfiles, buildNotebookProfiles, buildRugProfiles } from "./store-presets";
+import { buildBibleCoverProfile, buildEngravedBibleProfile, buildHandbagProfiles, buildNotebookProfiles, buildRugProfiles } from "./store-presets";
 import type { ProductProfileVariant, StoreProductProfileInput } from "./types";
 
 const PILLOW_VALUES: readonly (readonly [string, string])[] = [
@@ -812,7 +812,9 @@ export function buildJeminiseSeedProfiles(): readonly StoreProductProfileInput[]
 
 export function buildDefaultProfilesForStore(storeId: string): readonly StoreProductProfileInput[] {
   const base = storeId.trim().toLowerCase().split("--")[0] ?? "";
-  if (/^preaureu?m(?:[-_]|$)/.test(base)) return [...buildHandbagProfiles(), buildBibleCoverProfile(), ...buildNotebookProfiles()];
+  if (/^preaureu?m(?:[-_]|$)/.test(base)) {
+    return [...buildHandbagProfiles(), buildBibleCoverProfile(), ...buildNotebookProfiles(), buildEngravedBibleProfile()];
+  }
   if (/^chillgen(?:[-_]|$)/.test(base)) return buildRugProfiles();
   if (base.startsWith("jeminise")) {
     return buildJeminiseSeedProfiles();

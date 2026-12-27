@@ -178,6 +178,7 @@ test("category-only changes are written and verified without creating a false SE
     assert.equal(done.seoVersion, 0);
     assert.equal(fields.category, category.taxonomyCategoryId);
     assert.ok(fields.metafields?.some(field => field.key === "color-pattern"));
+    assert.equal(fields.metafields?.find(field => field.key === "google_product_category")?.value, "1604");
     assert.equal((await f.pg.query<{ count: number }>("SELECT count(*)::int AS count FROM seo_versions")).rows[0].count, 1);
   } finally { await f.pg.close(); }
 });

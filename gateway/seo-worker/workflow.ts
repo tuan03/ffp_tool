@@ -20,6 +20,7 @@ import { getSizeOptionContext, validateSizeOptionSubmission } from "./size-optio
 import { getCustomizerAuditContext, getSavedCustomizerAudit, MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "./customizer-audit";
 import { validateCategoryMetafieldProposal } from "./category-metafields";
 import type { CategoryMetafieldContext } from "./category-metafields";
+import { CATEGORY_EVIDENCE_INSTRUCTIONS, withCategoryEvidence } from "./category-attribute-evidence";
 import { validateAutoSeoTags } from "./auto-seo-tags";
 import type { AutoSeoTagContext } from "./auto-seo-tags";
 import { describeCollectionAssignment } from "./collection-assignment";
@@ -75,7 +76,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
     try {
       const context = await dependencies.categoryMetafields(job.storeId, categoryId, job.execution.productId);
       if (context.storeId !== job.storeId || context.categoryId !== categoryId) throw new SeoWorkerError("CATEGORY_METAFIELDS_STALE");
-      return context;
+      return withCategoryEvidence(context, job.execution.originalSnapshot);
     } catch (error) {
       if (error instanceof SeoWorkerError) throw error;
       throw new SeoWorkerError("CATEGORY_METAFIELDS_UNAVAILABLE");
@@ -196,7 +197,8 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       const category = await dependencies.taxonomyCategoryResolve?.(job.storeId, categoryId);
       if (!category?.isLeaf || category.id !== categoryId) throw new SeoWorkerError("CLASSIFICATION_TAXONOMY_INVALID");
       const context = await loadCategoryMetafields(job, categoryId);
-      return { ...context, variantEvidence: [...(context.variantEvidence ?? []), ...categoryVariantEvidence(job)] };
+      return { ...context, variantEvidence: [...(context.variantEvidence ?? []), ...categoryVariantEvidence(job)],
+        ...(context.attributeEvidence ? { evidenceInstructions: CATEGORY_EVIDENCE_INSTRUCTIONS } : {}) };
     },
     async tagContext(token: string, lease: WorkerLease) {
       const job = await repository.readJob(token, lease);

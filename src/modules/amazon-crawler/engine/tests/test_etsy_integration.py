@@ -627,6 +627,20 @@ class EtsyProductAndPersonalizationTests(unittest.TestCase):
             finally:
                 engine.dispose()
 
+    def test_etsy_color_dropdown_ignores_fees_but_other_personalization_still_requires_review(self):
+        question = {"id": "q1", "type": "dropdown", "required": True, "label": "Choose Cover Colour",
+                    "options": [{"id": "b", "label": "Black +$0.99"}], "addOnPrice": {"amount": 0.99}}
+        def convert(label):
+            return convert_etsy_personalization_to_customizer({"questions": [{**question, "label": label}]},
+                listing_id="123456789", canonical_url="https://www.etsy.com/listing/123456789")
+        converted = convert(question["label"])
+        self.assertFalse(converted.blockers)
+        self.assertEqual(converted.audit_status, "verified_custom")
+        choice = converted.customization["optionGroups"][0]["options"][0]
+        self.assertEqual(choice["label"], "Black")
+        self.assertEqual(choice["price"]["amount"], 0)
+        self.assertTrue(convert("Gift box").blockers)
+
     def test_personalization_maps_text_dropdown_upload_and_blocks_unmapped_required_fields(self):
         valid = convert_etsy_personalization_to_customizer(
             {

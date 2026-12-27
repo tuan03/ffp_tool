@@ -267,13 +267,18 @@ def _summarize_preset(preset_id, label, raw_variants):
 
 
 COVER_PROFILE = "preaureum_bible_cover_v1"
+NIV_PROFILE = "preaureum_niv_engraved_bible_v1"
 NOTEBOOK_PROFILE = "preaureum_notebook_v1"
 NOTEBOOK_SET_PROFILE = "preaureum_notebook_set_v1"
 
 
-def _fixed_profile_presets(product, *, notebook=False):
+def _fixed_profile_presets(product, *, family="bible_cover"):
     # Only the server-compiled table used for this sync may be proposed for repair.
-    if notebook:
+    if family == "niv_engraved_bible":
+        key, label, counts = NIV_PROFILE, "NIV Engraved Bible", (2,)
+        rule = ("Sách NIV có hai lựa chọn khắc theo hồ sơ. Khắc mặt sau chỉ áp dụng với Front & Back. "
+                "Ô nội dung mặt sau là tùy chọn nếu nguồn có. Không yêu cầu thêm lựa chọn mặt khắc trong Customize.")
+    elif family == "notebook":
         key = NOTEBOOK_SET_PROFILE if product.get("profileKey") == NOTEBOOK_SET_PROFILE else NOTEBOOK_PROFILE
         label = "Notebook"
         counts = (2, 2) if key == NOTEBOOK_SET_PROFILE else (2,)
@@ -282,7 +287,7 @@ def _fixed_profile_presets(product, *, notebook=False):
     else:
         key, label, counts = COVER_PROFILE, "Bible Cover", (2, 4, 2)
         rule = "Bible Cover dùng đúng bảng biến thể đã đồng bộ từ hồ sơ. Dây da và sổ là tùy chọn trả phí, kể cả khi ảnh không có phụ kiện. Không áp dụng bảng túi hoặc ví."
-    context = {"family": "notebook" if notebook else "bible_cover", "presets": [], "normalizationRules": [rule]}
+    context = {"family": family, "presets": [], "normalizationRules": [rule]}
     expected = 1
     for count in counts:
         expected *= count
@@ -302,6 +307,9 @@ def _fixed_profile_presets(product, *, notebook=False):
                 or not isinstance(price.get("amount"), (int, float)) or not 0 < price["amount"] < 1_000_000):
             return context
         ordered.append({"options": {name: opts[name] for name in order}, "price": price})
+    if key == NIV_PROFILE and (order != ["Where do you want to custom?"]
+                               or [row["options"][order[0]] for row in ordered] != ["Just The Front", "Front & Back"]):
+        return context
     if (len({tuple(row["options"].values()) for row in ordered}) == expected
             and all(len({row["options"][name] for row in ordered}) == count for name, count in zip(order, counts))):
         context["presets"] = [_summarize_preset(key, label, ordered)]
@@ -317,10 +325,14 @@ def review_presets(db, row):
 def store_variant_presets(store, product=None, snapshot=None):
     family = _store_preset_family(store)
     product = product or {}
+    if family == "preaureum" and (product.get("profileKey") == NIV_PROFILE
+                                   or product.get("productType") == "NIV Engraved Bible"
+                                   or (snapshot or {}).get("type") == "NIV Engraved Bible"):
+        return _fixed_profile_presets(product, family="niv_engraved_bible")
     if family == "preaureum" and (product.get("profileKey") in (NOTEBOOK_PROFILE, NOTEBOOK_SET_PROFILE)
                                    or product.get("productType") == "Notebook"
                                    or (snapshot or {}).get("type") == "Notebook"):
-        return _fixed_profile_presets(product, notebook=True)
+        return _fixed_profile_presets(product, family="notebook")
     if family == "preaureum" and (product.get("profileKey") == COVER_PROFILE
                                    or product.get("productType") == "Bible Cover"
                                    or (snapshot or {}).get("type") == "Bible Cover"):

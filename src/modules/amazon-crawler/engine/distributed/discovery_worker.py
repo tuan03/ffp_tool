@@ -50,6 +50,11 @@ def needs_photo(work, title, verdict):
     if verdict.get("fit") == "visual":
         return True
     intent = work.get("seed") or work.get("seedTitle") or (work.get("niche", "") + " " + work.get("request", ""))
+    if (verdict.get("fit") == "match" and re.search(r"\b(?:NIV|New International Version)\b", intent, re.I)
+            and re.search(r"\bbibles?\b", intent, re.I)
+            and not re.search(r"\bbible\s+(?:covers?|cases?|bags?|sleeves?)\b", intent, re.I)
+            and re.search(r"\b(?:covers?|cases?|journals?|notebooks?|sleeves?)\b", title, re.I)):
+        return True
     # Marketplace titles sometimes advertise two incompatible silhouettes for the same bag.
     return (verdict.get("fit") == "match" and re.search(r"\bhand\s?bags?\b", intent, re.I) is not None
             and re.search(r"\b(tote|briefcase|backpack)s?\b", title, re.I) is not None

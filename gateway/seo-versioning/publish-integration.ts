@@ -18,8 +18,8 @@ function applyFields(snapshot: SeoContentSnapshot, fields: PublishFields): SeoCo
   const categoryFields = new Set(fields.categoryAssessment?.categoryMetafields.fields.map(field => `${field.namespace}.${field.key}`));
   for (const field of fields.metafields ?? []) {
     if (field.namespace === "custom" && field.key === "seo_version") continue;
-    // Category attributes are reconciled separately and are outside the existing SEO ledger field set.
-    if (categoryFields.has(`${field.namespace}.${field.key}`)) continue;
+    // The publisher verifies taxonomy and Shopping fields separately from the SEO version ledger.
+    if (field.namespace === "mm-google-shopping" || categoryFields.has(`${field.namespace}.${field.key}`)) continue;
     metafields.set(`${field.namespace}.${field.key}`, {
       namespace: field.namespace,
       key: field.key,

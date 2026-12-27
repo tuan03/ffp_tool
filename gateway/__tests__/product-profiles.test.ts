@@ -28,7 +28,7 @@ function createPgliteDb(pg: PGlite) {
 
 test("starter profiles preserve store pricing and Etsy wallet evidence is scoped to viewed images", () => {
   const bags = buildDefaultProfilesForStore("preaureum_real").map(profile => storeProductProfileInputSchema.parse(profile));
-  assert.deepEqual(bags.map(p => p.variants.length), [3, 6, 16, 2, 4]);
+  assert.deepEqual(bags.map(p => p.variants.length), [3, 6, 16, 2, 4, 2]);
   assert.deepEqual(bags[0]?.variants.map(v => v.price), [48.90, 68.90, 99.90]);
   assert.deepEqual(bags[1]?.variants.map(v => v.price), [48.90, 74.90, 68.90, 94.90, 99.90, 125.90]);
   const rugs = buildDefaultProfilesForStore("chillgen-real").map(profile => storeProductProfileInputSchema.parse(profile));
@@ -63,7 +63,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     assert.ok(original);
     const savedBag = await profilesRepo.upsertProfile("preaureum", { ...original, displayName: "My bag" });
     const existing = await profilesRepo.ensureStoreDefaultsSeeded("preaureum");
-    assert.equal(existing.length, 4);
+    assert.equal(existing.length, 5);
     assert.deepEqual(existing.find(item => item.profileKey === original.profileKey), savedBag);
     const cover = existing.find(item => item.shopifyProductType === "Bible Cover");
     assert.equal(cover?.salesPolicy?.requiredCollectionHandle, "bible-covers");
@@ -71,12 +71,16 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     await profilesRepo.upsertProfile("preaureum", { ...buildDefaultProfilesForStore("preaureum")[2], isActive: false });
     assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).find(p => p.profileKey === cover.profileKey)?.isActive, false);
     await profilesRepo.deleteProfile("preaureum", cover.profileKey);
-    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 3);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 4);
     const notebooks = existing.filter(p => p.shopifyProductType === "Notebook");
     assert.equal(notebooks.length, 2);
     await profilesRepo.deleteProfile("preaureum", notebooks[0].profileKey);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 3);
+    const niv = existing.find(p => p.shopifyProductType === "NIV Engraved Bible");
+    assert.ok(niv);
+    await profilesRepo.deleteProfile("preaureum", niv.profileKey);
     assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum")).length, 2);
-    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum_real")).length, 5);
+    assert.equal((await profilesRepo.ensureStoreDefaultsSeeded("preaureum_real")).length, 6);
 
     // 1. Jeminise starter seed parity (12 profiles: Quilt 15v, Duvet 12v, Comforter 20v, Throw 8v, Woven 8v, Coloring 4v, Hooded 6v, Grave 0v, Sofa Cover 9v, Shaped Pillow 6v, Pocket Pillow 3v, Pillow Cover 3v)
     const jeminiseProfiles = await profilesRepo.ensureStoreDefaultsSeeded("jeminise");
@@ -208,6 +212,14 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     };
     const bookCoverCategory = { ...leafCat, id: "gid://shopify/TaxonomyCategory/os-1-1", name: "Book Covers", fullName: "Book Covers" };
     const engine = createWorkerWorkflowEngine(workerRepo, {
+      categoryMetafields: async (storeId, categoryId) => ({
+        version: 1, storeId, categoryId, sourceHash: "f".repeat(64),
+        fields: categoryId.endsWith("/me-1-3") ? [{
+          id: "shopify.book-cover-type", name: "Book cover type", namespace: "shopify", key: "book-cover-type",
+          active: true, type: "list.metaobject_reference", currentValue: null, validations: [],
+          choices: [{ value: "gid://shopify/Metaobject/99", label: "Soft" }],
+        }] : [],
+      }),
       checkSource: async () => undefined,
       downloadImage: async () => ({ bytes: Buffer.from("fake-png"), contentType: "image/png", extension: "png" }),
       research: async seeds => Object.fromEntries(seeds.map(s => [s, [s]])),
@@ -220,9 +232,11 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
       taxonomyCategorySearch: async () => [leafCat],
       taxonomyCategoryResolve: async (store, id) => id === "gid://shopify/TaxonomyCategory/os-4-9-9-3"
         ? { ...leafCat, id, name: "Journals", fullName: "Notebooks & Notepads > Journals" }
-        : store === "preaureum" ? bookCoverCategory : leafCat,
+        : id === "gid://shopify/TaxonomyCategory/me-1-3"
+          ? { ...leafCat, id, name: "Print Books", fullName: "Media > Books > Print Books" }
+          : store === "preaureum" ? bookCoverCategory : leafCat,
       classificationCatalog: async store => store === "preaureum" ? ({
-        collections: ["Bible Covers", "Handbags", "Christian Designs", "Notebook"].map(title => ({
+        collections: ["Bible Covers", "Handbags", "Christian Designs", "Notebook", "NIV Engraved Bibles"].map(title => ({
           id: title, title, handle: title === "Notebook" ? "notebooks" : title.toLowerCase().replaceAll(" ", "-"), description: "",
         })),
         productTypes: ["Leather Handbag"],
@@ -376,7 +390,7 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     const authoring = observed.envelope.authoringContext as {
       resolvedProductProfile: { variantCount: number; requiredCollectionHandle: string };
       classificationContext: { fixedProductType: string; eligibleCollections: {title: string}[] };
-      leafCategories: { id: string }[];
+      leafCategories: { id: string; attributeEvidence?: readonly { labels: readonly string[] }[] }[];
     };
     assert.equal(authoring.resolvedProductProfile.variantCount, 16);
     assert.equal(authoring.resolvedProductProfile.requiredCollectionHandle, "bible-covers");
@@ -388,10 +402,82 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
       code: "TEST_ADVANCE", retryable: false, requestId: randomUUID(),
     });
 
-    for (const [verdict, count] of [["visible", 4], ["absent", 2], ["uncertain", 0]] as const) {
-      const id = "job-note-" + verdict;
-      const base = makeJob(id, "amazon:B0H2YYVYJQ:color:" + verdict, ["Journals"]);
+    for (const [sourceTitle, error] of [
+      ["Personalized NIV Personal Bible | Soft Leather Bible Cover Engraved", ""],
+      ["Custom NIV Journal Bible with a deer engraving", ""],
+      ["Personalized KJV Bible", "NIV_EDITION_UNCERTAIN"],
+      ["Personalized Holy Bible", "NIV_EDITION_UNCERTAIN"],
+      ["NIV Bible with separate charge", "NIV_ENGRAVING_OPTIONS_UNSUPPORTED"],
+    ] as const) {
+      const id = "job-niv-" + sourceTitle;
+      const base = makeJob(id, "amazon:B0FMH37Z96:design:" + id, ["Bibles"]);
+      const form = { textInputs: [{ id: "name", label: "Custom Name" }] };
+      const paidOptionGroups = [{ id: "side", label: error.endsWith("UNSUPPORTED") ? "Gift wrap" : "Where do you want to custom?",
+        options: [{ id: "fb", label: "Front & Back", cost: 18 }] }];
+      const original = { sourceTitle, categories: ["Bibles"], crawlerUseProductProfiles: true, productProfileResolution: "pending_ai",
+        bulletPoints: ["Softcover Bible. Do not copy supplier text."],
+        crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: { ...form, pricing: { paidOptionGroups } },
+        crawlerClassificationMode: "automatic", variants: [] };
+      const job = { ...base, storeId, execution: { ...base.execution, storeId, originalSnapshot: original }, original,
+        input: { ...base.input, storeProfile: bagProfile } };
+      await pg.query(
+        "INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ($1,$2,$3,'PENDING',$4,$5,'codex_mcp')",
+        [id, storeId, id, JSON.stringify(job), base.createdAt],
+      );
+      await workerRepo.enableStore(storeId);
+      const agent = await workerRepo.issueToken({ storeId, workerId: "niv", createdBy: "op" });
+      const task = await engine.claimWorkspace(agent.token, randomUUID(), { storeId, targetCount: 1 });
+      assert.match(task.envelope.nextAction?.instructions ?? "", /nivBibleHints/);
+      const hints = (task.envelope.workspace as { nivBibleHints: { translation: string } }).nivBibleHints;
+      assert.equal(hints.translation, sourceTitle.includes("KJV") ? "other" : sourceTitle.includes("NIV") ? "niv" : "unknown");
+      const response = await engine.analyzeAndResearch(agent.token, task.envelope.workToken ?? "", randomUUID(), {
+        analysis: {
+          physicalProductIdentity: "Bible", visualEntities: "engraved cross", sceneContext: "table",
+          identityCandidates: ["Bible"], excludedSceneEntities: ["table"], confidence: 0.97, reviewRequired: false,
+          typography: { visibleTexts: ["Holy Bible"], customizationSampleTexts: [], styleSummary: "plain lettering" },
+          shoppingContext: { targetAudience: ["readers"], suitableOccasions: ["graduation"],
+            useCases: ["reading"], buyerIntentKeywords: ["custom Bible"] },
+          evidence: [{ imageId: "img-1", observation: "Bound Bible with embossed personal name" }],
+        },
+        keywordSeeds: ["personalized Bible"], taxonomyQueries: ["book covers"],
+        customizerAssessment: { decision: { action: "keep_current" }, confidence: 1, hasVisibleCustomizationEvidence: true,
+          imageObservation: "Name on cover", reason: "The name is editable.", sourceEvidence: ["Custom Name"] },
+        productProfileDecision: { status: "matched", profileKey: "preaureum_niv_engraved_bible_v1", confidence: 0.95,
+          imageIds: ["img-1"], visualReason: "Bound book with visible pages.", usedBreadcrumbFallback: false },
+      });
+      if (error) {
+        assert.equal(response.envelope.status, "WAITING_INPUT");
+        assert.equal(response.envelope.stopReason, error);
+        continue;
+      }
+      assert.equal(response.envelope.stage, "AUTHOR_AND_SUBMIT");
+      const bible = response.envelope.authoringContext as typeof authoring;
+      assert.equal(bible.resolvedProductProfile.variantCount, 2);
+      assert.equal(bible.resolvedProductProfile.requiredCollectionHandle, "niv-engraved-bibles");
+      assert.equal(bible.classificationContext.fixedProductType, "NIV Engraved Bible");
+      assert.deepEqual(bible.classificationContext.eligibleCollections.map(c => c.title), ["NIV Engraved Bibles", "Christian Designs"]);
+      assert.deepEqual(bible.leafCategories.map(c => c.id), ["gid://shopify/TaxonomyCategory/me-1-3"]);
+      const inspected = await engine.inspectCategory(agent.token, task.envelope.workToken ?? "", bible.leafCategories[0].id);
+      assert.deepEqual(inspected.attributeEvidence?.[0]?.labels, ["Soft"]);
+      assert.deepEqual(bible.leafCategories[0].attributeEvidence, inspected.attributeEvidence);
+      assert.doesNotMatch(JSON.stringify(bible.leafCategories), /supplier text/i);
+      await workerRepo.release(agent.token, (await workerRepo.resolveWorkToken(agent.token, task.envelope.workToken ?? "")).lease, {
+        code: "TEST_ADVANCE", retryable: false, requestId: randomUUID(),
+      });
+    }
+
+    for (const [verdict, count, extraCharge] of [["visible", 4, false], ["absent", 2, false],
+      ["uncertain", 0, false], ["visible", 0, true]] as const) {
+      const id = "job-note-" + verdict + (extraCharge ? "-foil" : "");
+      const base = makeJob(id, "amazon:B0H2YYVYJQ:color:" + id, ["Journals"]);
+      const form = { textInputs: [{ id: "name", label: "Enter Name" }] };
+      const paidOptionGroups = [
+        { id: "set", label: "Choose Book Set Options", options: [{ id: "pen", label: "With pen", cost: 8.99 }] },
+        { id: "color", label: "Choose Color", options: [{ id: "black", label: "Black", cost: 0.99 }] },
+        ...(extraCharge ? [{ id: "foil", label: "Gold Foil", options: [{ id: "gold", label: "Gold", cost: 4 }] }] : []),
+      ];
       const original = { categories: ["Journals"], crawlerUseProductProfiles: true, productProfileResolution: "pending_ai",
+        crawlerCustomizerAuditVersion: 2, customization: form, customizationAuditSource: { ...form, pricing: { paidOptionGroups } },
         crawlerClassificationMode: "automatic", variants: [] };
       const note = { ...base, storeId, execution: { ...base.execution, storeId, originalSnapshot: original }, original,
         input: { ...base.input, storeProfile: bagProfile } };
@@ -414,16 +500,19 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
           evidence: [{ imageId: "img-1", observation: verdict === "visible" ? "Notebook and pen in box" : "Notebook", notebookSet: verdict }],
         },
         keywordSeeds: ["floral notebook"], taxonomyQueries: ["notebook"],
+        customizerAssessment: { decision: { action: "keep_current" }, confidence: 1, hasVisibleCustomizationEvidence: true,
+          imageObservation: "Name on cover", reason: "The name is editable.", sourceEvidence: ["Enter Name"] },
         productProfileDecision: { status: "matched", profileKey: "preaureum_notebook_v1", confidence: 0.95, imageIds: ["img-1"],
           visualReason: "Bound journal with visible pages.", usedBreadcrumbFallback: false },
       });
       if (!count) {
         assert.equal(response.envelope.status, "WAITING_INPUT");
-        assert.equal(response.envelope.stopReason, "NOTEBOOK_SET_UNCERTAIN");
+        assert.equal(response.envelope.stopReason, extraCharge ? "PROFILE_PERSONALIZATION_CONFLICT" : "NOTEBOOK_SET_UNCERTAIN");
         continue;
       }
       assert.equal(response.envelope.stage, "AUTHOR_AND_SUBMIT");
       const notebook = response.envelope.authoringContext as typeof authoring;
+      assert.equal(response.envelope.authoringContext?.personalizationVerdict, "verified_custom");
       assert.equal(notebook.resolvedProductProfile.variantCount, count);
       assert.equal(notebook.resolvedProductProfile.requiredCollectionHandle, "notebooks");
       assert.equal(notebook.classificationContext.fixedProductType, "Notebook");

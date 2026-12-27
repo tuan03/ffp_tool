@@ -5,6 +5,7 @@ import type { StoreConfig } from "../types";
 
 import { categoryMetafieldContextHash } from "./category-metafields";
 import type { CategoryMetafieldContext, CategoryMetafieldDefinition } from "./category-metafields";
+import { GOOGLE_CATEGORY_KEY, googleProductCategory } from "./google-product-category";
 import { SeoWorkerError } from "./protocol";
 
 const pageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
@@ -361,10 +362,15 @@ export function createCategoryMetafieldService(
         ensuredStoreCategories.add(cacheKey);
       }
 
+      // An already applied ID belongs to the same plan on retry. Preserve other merchant values.
+      const existingGoogleId = current.get(`mm-google-shopping.${GOOGLE_CATEGORY_KEY}`)?.value.trim();
+      const preserveGoogleProductCategory = current.get("mm-google-shopping.google_product_type")?.value.trim()
+        || (existingGoogleId && existingGoogleId !== googleProductCategory(categoryId)?.value);
       const context = {
         version: 1 as const,
         storeId,
         categoryId,
+        ...(preserveGoogleProductCategory ? { preserveGoogleProductCategory: true } : {}),
         fields: fields.sort((a, b) => a.id.localeCompare(b.id)),
         ...(variantEvidence.length ? { variantEvidence } : {}),
       };

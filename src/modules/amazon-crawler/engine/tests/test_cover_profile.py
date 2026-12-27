@@ -51,6 +51,21 @@ class CoverProfileTests(unittest.TestCase):
         self.assertEqual(store_variant_presets("preaureum", {"productType": "Bible Cover"})["presets"], [])
         self.assertEqual(store_variant_presets("preaureum", {**product, "variants": rows[:-1]})["presets"], [])
 
+    def test_niv_review_uses_only_the_synchronized_engraving_variants(self):
+        from engine.distributed.draft_audit import store_variant_presets, find_store_variant_preset
+        key = "preaureum_niv_engraved_bible_v1"
+        axis = "Where do you want to custom?"
+        rows = [{"options": {axis: side}, "metadata": {"profileKey": key}, "price": {"amount": price, "currency": "USD"}}
+                for side, price in (("Just The Front", 82.99), ("Front & Back", 102.99))]
+        product = {"profileKey": key, "productType": "NIV Engraved Bible", "optionOrder": [axis], "variants": rows}
+        context = store_variant_presets("preaureum_real", product)
+        self.assertEqual(context["family"], "niv_engraved_bible")
+        self.assertEqual(find_store_variant_preset("preaureum_real", key, context)["variantCount"], 2)
+        self.assertIsNone(find_store_variant_preset("preaureum_real", "preaureum_handbag_v1", context))
+        for variants in (rows[:-1], rows[::-1], rows + rows):
+            self.assertEqual(store_variant_presets("preaureum", {**product, "variants": variants})["presets"], [])
+        self.assertEqual(store_variant_presets("preaureum", {}, {"type": "NIV Engraved Bible"})["presets"], [])
+
     def test_notebook_review_locks_the_synced_matrix_and_never_offers_handbags(self):
         from engine.distributed.draft_audit import store_variant_presets, find_store_variant_preset
         for key, count in (("preaureum_notebook_v1", 2), ("preaureum_notebook_set_v1", 4)):

@@ -267,3 +267,24 @@ test("existing products expose actual Shopify options only as category evidence 
   const changed = await service.load("sample", context.categoryId, "123");
   assert.notEqual(first.sourceHash, changed.sourceHash);
 });
+
+test("category retries accept their own mapped ID but preserve other manual or legacy Google categories", async () => {
+  const categoryId = "gid://shopify/TaxonomyCategory/me-1-3";
+  let fields: { namespace: string; key: string; type: string; value: string }[] = [];
+  const service = createCategoryMetafieldService({ query: async <T>(_store: StoreConfig, document: string): Promise<T> => {
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    if (document.includes("CategoryDefinitionTemplates")) return { standardMetafieldDefinitionTemplates: empty } as T;
+    if (document.includes("CategoryActiveDefinitions")) return { metafieldDefinitions: empty } as T;
+    return { product: { options: [], metafields: { ...empty, nodes: fields } } } as T;
+  } }, () => ({ storeId: "sample" } as StoreConfig));
+  const initial = await service.load("sample", categoryId, "123");
+  const mapped = { namespace: "mm-google-shopping", key: "google_product_category", type: "single_line_text_field", value: "543543" };
+  fields = [mapped];
+  assert.deepEqual(await service.load("sample", categoryId, "123"), initial);
+  for (const field of [{ ...mapped, value: "999" }, { ...mapped, key: "google_product_type" }]) {
+    fields = [field];
+    const manual = await service.load("sample", categoryId, "123");
+    assert.equal(manual.preserveGoogleProductCategory, true);
+    assert.equal(revalidateCategoryMetafields({ ...manual, fields: [] }, initial).preserveGoogleProductCategory, true);
+  }
+});

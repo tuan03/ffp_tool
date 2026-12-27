@@ -15,7 +15,7 @@ function fixture(): ShopifySyncProductInput {
     })),
     customization: {
       hasCustomization: true,
-      optionGroups: ["Color", "Skin tone"].map((label, index) => ({
+      optionGroups: ["Pattern", "Skin tone"].map((label, index) => ({
         id: `question-${index}`, label, required: true,
         options: Array.from({ length: 6 }, (_, i) => ({ id: `value-${i}`, label: `${label} ${i}`, price: { amount: 0 } })),
       })),
@@ -30,7 +30,7 @@ test("Etsy dropdowns expand eight source variants into 288 unique stable variant
   const projected = prepareShopifySyncProduct(source);
   assert.equal(projected.variants?.length, 288);
   assert.equal(new Set(projected.variants?.map(v => v.sku)).size, 288);
-  assert.deepEqual(projected.options, ["Size", "Color", "Skin tone"]);
+  assert.deepEqual(projected.options, ["Size", "Pattern", "Skin tone"]);
   assert.equal(projected.customization, null);
   assert.equal(projected.customizerAuditStatus, "verified_static");
   assert.equal(projected.variants?.filter(v => v.etsyProductId === "12345670").length, 36);
@@ -43,12 +43,34 @@ test("Etsy dropdowns expand eight source variants into 288 unique stable variant
   assert.deepEqual(projected.variants?.map(v => v.sku).sort(), reversed.variants?.map(v => v.sku).sort());
 });
 
+test("Etsy color questions stay in Customizer without a surcharge or an extra axis", () => {
+  const source = fixture();
+  const color = { id: "etsy_q_color", label: "Choose your Colour", required: false,
+    options: [{ id: "red", label: "Red (+$3)", price: { amount: 3 } }, { id: "white", label: "White" }] };
+  const product = { ...source, etsyPersonalizationQuestions: [
+    { id: "color", type: "dropdown", label: color.label, addOnPrice: { amount: 3 } }],
+    customization: { hasCustomization: true, optionGroups: [color, ...(source.customization?.optionGroups ?? []).slice(0, 1)],
+      controlOrder: [{ type: "option", id: color.id }, { type: "option", id: "question-0" }] } };
+  for (const etsyCatalogOnly of [true, false]) {
+    const projected = prepareShopifySyncProduct({ ...product, etsyCatalogOnly });
+    assert.equal(projected.variants?.length, etsyCatalogOnly ? 8 : 48);
+    assert.equal(projected.variants?.[0]?.price, "24.00");
+    assert.equal(projected.customizerAuditStatus, "verified_custom");
+    assert.equal(projected.customization?.optionGroups?.length, etsyCatalogOnly ? 2 : 1);
+    assert.equal(projected.customization?.controlOrder?.[0]?.id, color.id);
+    assert.deepEqual(projected.customization?.optionGroups?.[0]?.options,
+      [{ id: "red", label: "Red", price: { amount: 0, raw: "$0.00", currency: "USD" } }, { id: "white", label: "White" }]);
+    assert.deepEqual(prepareShopifySyncProduct(projected), projected);
+  }
+  assert.equal(color.options[0]?.price?.amount, 3);
+});
+
 test("Etsy optional choices include none while freeform fields remain in Customizer", () => {
   const source = fixture();
   const projected = prepareShopifySyncProduct({ ...source, customization: { hasCustomization: true,
     textInputs: [{ id: "name", label: "Name" }], imageInputs: [{ id: "photo" }],
-    controlOrder: [{ type: "option", id: "color" }, { type: "text", id: "name" }],
-    optionGroups: [{ id: "color", label: "Color", required: false, options: [{ id: "red", label: "Red" }] }],
+    controlOrder: [{ type: "option", id: "pattern" }, { type: "text", id: "name" }],
+    optionGroups: [{ id: "pattern", label: "Pattern", required: false, options: [{ id: "dots", label: "Dots" }] }],
   } });
   assert.equal(projected.variants?.length, 16);
   assert.equal(projected.customizerAuditStatus, "verified_custom");

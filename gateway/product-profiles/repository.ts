@@ -1,7 +1,7 @@
 import type { WorkerDatabase } from "../seo-worker/database";
 
 import { buildDefaultProfilesForStore } from "./seed";
-import { COVER_KEY, isNotebookProfile } from "./store-presets";
+import { COVER_KEY, isFixedPreaureumProfile } from "./store-presets";
 import { salesPolicySchema, storeProductProfileInputSchema } from "./types";
 import type {
   AiProductProfileCatalogEntry,
@@ -216,7 +216,7 @@ export class ProductProfileRepository {
     const existing = await this.listProfiles(normalized);
     const defaults = buildDefaultProfilesForStore(normalized);
     if (!defaults.length) return existing;
-    const additions = defaults.filter(p => p.profileKey === COVER_KEY || isNotebookProfile(p.profileKey));
+    const additions = defaults.filter(p => isFixedPreaureumProfile(p.profileKey));
     if (!additions.length) return existing.length ? existing : this.importProfiles(normalized, defaults);
     const missing = additions.filter(p => !existing.some(saved => saved.profileKey === p.profileKey));
     if (!missing.length) return existing;
