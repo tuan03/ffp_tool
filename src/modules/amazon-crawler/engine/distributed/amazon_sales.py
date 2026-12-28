@@ -1,9 +1,9 @@
 """Operator-only, read-only towards Shopify. SEO audit and publishing stay independent."""
 
+import asyncio
 from base64 import b64decode
-from collections import Counter, defaultdict
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from io import BytesIO
 from typing import Literal
 from uuid import uuid4
@@ -14,11 +14,14 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
-from .amazon_sales_models import SalesAnalysis, SalesMetric, SalesRanking
-from .coordinator_models import CrawlProductItem
+from .amazon_sales_models import SalesAnalysis, SalesCollection, SalesMetric, SalesRanking
+from .amazon_sales_sources import candidates_for, mark_sources
 from .draft_audit import Draft, gateway_call
-from .helium_report import ASIN, MAX_ROWS, merge_metric, parse_report
+from .helium_report import MAX_ROWS, merge_metric, parse_report
+from .sales_collection import CollectionRequest, configure, disconnect, machines, progress
+from .sales_ranking import present, rank_rows
 from .seo_cli_gateway import GatewayError
 
 
@@ -69,50 +72,9 @@ def _list_row(run):
                 reusable=_reusable(run))
 
 
-def _source_asins(split, representative, parent, source):
-    # Never infer a design's sales from the first variant, preset SKUs, or the family ID.
-    values = split.get("sourceAsins") if isinstance(split, dict) else None
-    if not isinstance(values, list) or not values:
-        if not source.lower().endswith(":none:none") or not representative or parent != representative:
-            return []
-        values = [representative]
-    asins = list(dict.fromkeys(str(value).strip().upper() for value in values))
-    return asins if all(ASIN.fullmatch(value) for value in asins) else []
-
-
 def _draft_sources(service, store, gids):
-    candidates = {}
-    raw = CrawlProductItem.raw_payload
     with service.sessions() as db:
-        for offset in range(0, len(gids), 400):
-            legacy = {}
-            rows = db.execute(
-                select(Draft.gid, Draft.item, Draft.title, Draft.source, CrawlProductItem.source_key,
-                       raw["splitContext"], raw["asin"].as_string(), raw["parentAsin"].as_string(),
-                       raw["product"]["splitContext"], raw["product"]["asin"].as_string(),
-                       raw["product"]["parentAsin"].as_string(), raw["variantMatrix"]["complete"].as_boolean(),
-                       raw["product"]["variantMatrix"]["complete"].as_boolean(), CrawlProductItem.job_id)
-                .outerjoin(CrawlProductItem, CrawlProductItem.id == Draft.item)
-                .where(Draft.store == store, Draft.source.like("amazon:%"), Draft.gid.in_(gids[offset:offset + 400]))
-            )
-            for gid, item, title, source, original, split, asin, parent, inner, child, family, complete, nested, job_id in rows:
-                aliases = _source_asins(split or inner, asin or child, parent or family, source) if original == source else []
-                parent_id = str(parent or family or source.split(":")[1]).upper()
-                candidates[gid] = dict(gid=gid, item=item, title=title, source=source, asins=aliases,
-                                       job_id=job_id, parent_asin=parent_id if ASIN.fullmatch(parent_id) else None,
-                                       incomplete=complete is False or nested is False)
-                if original == source and not (split or inner):
-                    legacy[item] = gid
-            # Only read potentially large variant/media payloads for legacy products without split metadata.
-            if legacy:
-                for item, direct, nested in db.execute(
-                    select(CrawlProductItem.id, raw["sourceVariants"], raw["product"]["sourceVariants"])
-                    .where(CrawlProductItem.id.in_(legacy))
-                ):
-                    variants = direct or nested
-                    if isinstance(variants, list) and variants:
-                        children = [v.get("asin") if isinstance(v, dict) else None for v in variants]
-                        candidates[legacy[item]]["asins"] = _source_asins({"sourceAsins": children}, None, None, "")
+        candidates = candidates_for(db, Draft, store, gids)
 
     # Recheck the current Shopify cards in batches. Don't make network calls while holding DB locks.
     current = []
@@ -132,64 +94,35 @@ def _draft_sources(service, store, gids):
                 current.append(snapshot)
     if not current:
         raise HTTPException(422, "Không có Draft Amazon hợp lệ trong lựa chọn.")
-    counts = Counter(asin for row in current for asin in row["asins"])
-    for row in current:
-        aliases = row["asins"]
-        incomplete = row.pop("incomplete")
-        row["reason"] = "unlinked" if not aliases else "incomplete" if incomplete else (
-            "ambiguous" if any(counts[asin] > 1 for asin in aliases) else "missing"
-        )
+    mark_sources(current)
     return current
 
 
-def _sum(values):
-    return float(sum(Decimal(str(value)) for value in values)) if values and None not in values else None
-
-
-def _present(row, metrics):
-    entries = [{"asin": asin, **metrics.get(asin, {})} for asin in row.asins]
-    available = [entry for entry in entries if entry.get("units") is not None]
-    reason = row.reason
-    if reason not in {"ambiguous", "unlinked", "incomplete"}:
-        if len(available) == len(entries):
-            reason = "complete"
-        elif available:
-            reason = "partial"
-        elif any(entry.get("parentUnits") is not None for entry in entries):
-            reason = "parent"
-        elif any(entry.get("customers") is not None for entry in entries):
-            reason = "customers"
-        else:
-            reason = "missing"
-    complete = reason == "complete"
-    return dict(gid=row.gid, title=row.title, source=row.source, rank=row.rank, reason=reason, entries=entries,
-                jobId=row.job_id, parentAsin=row.parent_asin, itemId=row.item,
-                units=_sum([e["units"] for e in available]) if complete else None,
-                revenue=_sum([e.get("revenue") for e in available]) if complete else None,
-                trend=available[0].get("trend") if complete and len(available) == 1 else None)
-
-
-def _order(rows, metrics):
-    groups = defaultdict(list)
+def _relink(db, run, rows, values):
+    missing = [row.gid for row in rows if row.reason == "unlinked"]
+    if not missing:
+        return 0
+    candidates = candidates_for(db, Draft, run.store, missing)
+    linked = 0
     for row in rows:
-        result = _present(row, metrics)
-        row.reason = result["reason"]
-        row.rank = None
-        if result["units"] is not None:
-            groups[result["units"]].append((row, result["revenue"]))
-    rank = 0
-    for units in sorted(groups, reverse=True):
-        tied = groups[units]
-        use_revenue = all(revenue is not None for _, revenue in tied)
-        tied.sort(key=lambda pair: (-pair[1] if use_revenue else 0, pair[0].gid))
-        for row, _ in tied:
-            rank += 1
-            row.rank = rank
-    return rank
+        match = candidates.get(row.gid)
+        if (not match or not match["asins"] or row.item != match["item"]
+                or row.source != match["source"]):
+            continue
+        row.asins, row.parent_asin = match["asins"], match["parent_asin"]
+        row.reason = "incomplete" if match["incomplete"] else "missing"
+        linked += 1
+    if linked:
+        counts = Counter(asin for row in rows for asin in row.asins)
+        for row in rows:
+            if row.reason != "incomplete" and any(counts[asin] > 1 for asin in row.asins):
+                row.reason = "ambiguous"
+        run.covered = rank_rows(rows, values)
+    return linked
 
 
 def _details(run, rows, metrics):
-    return {**_list_row(run), "rows": [_present(row, metrics) for row in sorted(
+    return {**_list_row(run), "rows": [present(row, metrics) for row in sorted(
         rows, key=lambda row: (row.rank or run.total + 1, row.gid)
     )]}
 
@@ -221,8 +154,34 @@ def _read_files(body):
     return incoming
 
 
-def install_amazon_sales(router, service, operator):
+def install_amazon_sales(router, service, operator, notify=None):
     path = "/{store}/drafts/amazon-sales"
+
+    @router.get(path + "/chrome/machines")
+    def chrome_machines(store: str, actor=Depends(operator)):
+        with service.sessions() as db:
+            return {"machines": machines(service, db)}
+
+    def prepare(store, run_id, body):
+        with service.sessions.begin() as db:
+            run, rows, saved = _load(db, store, run_id, lock=True)
+            values = {asin: metric.values for asin, metric in saved.items()}
+            if body.action in ("start", "retry"):
+                _relink(db, run, rows, values)
+            job, message = configure(service, db, run, rows, values, body)
+            snapshot = {**_details(run, rows, values), "collection": progress(job)}
+            return snapshot, job.state["agent"], message
+
+    @router.post(path + "/{run_id}/collect")
+    async def collect(store: str, run_id: str, body: CollectionRequest, actor=Depends(operator)):
+        try:
+            result, agent, message = await asyncio.to_thread(prepare, store, run_id, body)
+        except IntegrityError as exc:
+            raise HTTPException(409, "Máy đã nhận lô khác. Hãy chọn lại máy.") from exc
+        if message and (not notify or not await notify(agent, message)) and body.action != "pause":
+            await asyncio.to_thread(disconnect, service, agent)
+            raise HTTPException(409, "Máy vừa mất kết nối. Mở lại lô trong Lịch sử để tiếp tục.")
+        return result
 
     @router.post(path)
     def create(store: str, body: SalesRequest, actor=Depends(operator)):
@@ -246,21 +205,49 @@ def install_amazon_sales(router, service, operator):
                 run.source, run.as_of = prior.source, prior.as_of
                 run.measured, run.imported = prior.measured, prior.imported
                 db.add_all([SalesMetric(analysis_id=run.id, asin=key, values=value) for key, value in values.items()])
-                run.covered = _order(rows, values)
+                run.covered = rank_rows(rows, values)
             return {**_details(run, rows, values), "excluded": len(gids) - len(rows)}
 
     @router.get(path)
     def history(store: str, offset: int = Query(default=0, ge=0), actor=Depends(operator)):
         with service.sessions() as db:
-            runs = db.scalars(select(SalesAnalysis).where(SalesAnalysis.store == store)
+            runs = db.execute(select(SalesAnalysis, SalesCollection.state["status"].as_string())
+                              .outerjoin(SalesCollection, SalesAnalysis.id == SalesCollection.analysis_id)
+                              .where(SalesAnalysis.store == store)
                               .order_by(SalesAnalysis.created.desc()).offset(offset).limit(51)).all()
-            return {"runs": [_list_row(run) for run in runs[:50]], "more": len(runs) > 50}
+            return {"runs": [{**_list_row(run), "collectionStatus": status} for run, status in runs[:50]],
+                    "more": len(runs) > 50}
+
+    @router.get(path + "/{run_id}/progress")
+    def poll_progress(store: str, run_id: str, actor=Depends(operator)):
+        # Avoid reading and serializing thousands of rankings while Chrome is busy with the same group.
+        with service.sessions() as db:
+            state = SalesCollection.state
+            row = db.execute(select(state["status"].as_string(), state["index"].as_integer(),
+                                    state["waitingCaptcha"].as_boolean())
+                .join(SalesAnalysis, SalesAnalysis.id == SalesCollection.analysis_id)
+                .where(SalesAnalysis.store == store, SalesAnalysis.id == run_id)).first()
+            if row is None:
+                raise HTTPException(404, "Không tìm thấy phiên Xray của store này.")
+            return {"status": row[0], "completed": row[1], **({"waitingCaptcha": True} if row[2] else {})}
 
     @router.get(path + "/{run_id}")
     def details(store: str, run_id: str, actor=Depends(operator)):
         with service.sessions() as db:
             run, rows, saved = _load(db, store, run_id)
-            return _details(run, rows, {asin: metric.values for asin, metric in saved.items()})
+            return {**_details(run, rows, {asin: metric.values for asin, metric in saved.items()}),
+                    "collection": progress(db.get(SalesCollection, run.id))}
+
+    @router.post(path + "/{run_id}/relink")
+    def relink(store: str, run_id: str, actor=Depends(operator)):
+        with service.sessions.begin() as db:
+            run, rows, saved = _load(db, store, run_id, lock=True)
+            collection = db.get(SalesCollection, run.id)
+            if collection and collection.active_agent:
+                raise HTTPException(409, "Tạm dừng phân tích trước khi tìm lại ASIN.")
+            values = {asin: metric.values for asin, metric in saved.items()}
+            count = _relink(db, run, rows, values)
+            return {**_details(run, rows, values), "linked": count}
 
     @router.get(path + "/{run_id}/export")
     def export(store: str, run_id: str, missing: bool = False, actor=Depends(operator)):
@@ -329,6 +316,9 @@ def install_amazon_sales(router, service, operator):
         day = body.asOf.isoformat()
         with service.sessions.begin() as db:
             run, rows, saved = _load(db, store, run_id, lock=True)
+            job = db.get(SalesCollection, run.id)
+            if job and job.active_agent:
+                raise HTTPException(409, "Tạm dừng máy trước khi nhập báo cáo thủ công.")
             if run.imported and (run.source != body.source or run.as_of != day):
                 raise HTTPException(409, "Khác ngày hoặc nguồn báo cáo. Hãy tạo lô phân tích mới.")
             allowed = {asin for row in rows for asin in row.asins}
@@ -355,6 +345,6 @@ def install_amazon_sales(router, service, operator):
             if changed:
                 run.source, run.as_of, run.imported = body.source, day, _now()
                 run.measured = run.measured or run.imported
-                run.covered = _order(rows, values)
+                run.covered = rank_rows(rows, values)
             return {**_details(run, rows, values), "matched": len(matched), "changed": changed,
                     "ignored": len(incoming) - len(matched)}

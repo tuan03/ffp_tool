@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 
+import { AmazonAsinLink } from "../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../shared/components/AppIcon";
 
 import type { AmazonSalesClient, SalesRun } from "../../modules/amazon-crawler";
@@ -68,8 +69,10 @@ export function SalesExport({ run, client, onClose }: ReportProps): React.JSX.El
             </select>
             <button type="button" className={secondary} onClick={() => void copy()}><AppIcon name="copy" className="size-4" />Sao chép nhóm</button>
           </div>
-          <textarea aria-label="Mã ASIN" readOnly value={codes} rows={4} onFocus={(event) => event.target.select()}
-            className="w-full rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs dark:border-slate-600 dark:bg-slate-950" />
+          <div aria-label="Mã ASIN" role="group"
+            className="max-h-28 overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-6 dark:border-slate-600 dark:bg-slate-950">
+            {groups[part]?.map(asin => <span key={asin}><AmazonAsinLink asin={asin} amazon />{" "}</span>)}
+          </div>
           <p className={muted} role="status">{message || "Tối đa 500 mã mỗi nhóm. Xuất báo cáo cùng ngày cho tất cả nhóm."}</p>
         </> : <p>Không có mã phù hợp để xuất. Mẫu bị thiếu liên kết với dữ liệu cào không có ASIN để tra cứu.</p>}
       </div>
@@ -130,7 +133,7 @@ export function SalesImport({ run, client, onClose, onSaved }: ImportProps): Rea
             onChange={(event) => { setFiles(Array.from(event.target.files ?? [])); setConfirmed(false); setGeneric(false); setError(""); }} />
           <span className={muted}>Tối đa 30 file, tổng 12 MB. FFP đọc trang tính đầu tiên của mỗi file.</span>
         </label>
-        <p className={muted}>Dùng cột ASIN và ASIN Sales. Parent Level Sales và Recent Purchases chỉ để tham khảo. Nếu báo cáo thuộc ngày khác, hãy tạo lô mới.</p>
+        <p className={muted}>Dùng cột ASIN và ASIN Sales. Parent Level Sales chỉ để tham khảo. Nếu báo cáo thuộc ngày khác, hãy tạo lô mới.</p>
         <label className="flex items-start gap-2"><input type="checkbox" className="mt-1.5 shrink-0" checked={generic}
           onChange={(event) => setGeneric(event.target.checked)} />
           Cho phép dùng cột Sales hoặc Monthly Sales. Tôi đã kiểm tra đây là số bán riêng của từng ASIN.</label>

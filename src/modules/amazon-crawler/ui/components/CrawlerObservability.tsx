@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
+
 import type { AmazonCrawlerJobController, AmazonCrawlerMetrics, AmazonCrawlerTracePage } from "../../types";
 import { CRAWLER_BTN_SECONDARY } from "../crawler-ui-tokens";
 
@@ -114,7 +116,7 @@ export function CrawlerObservability({ controller, jobId, requestId, isActive = 
         {tracePage.events.length === 0 ? <p className="text-sm text-slate-600 dark:text-slate-400">Chưa có trace được lưu cho family này.</p> :
           <table className="w-full text-left text-xs"><thead className="text-slate-600 dark:text-slate-400"><tr>{["Bước / ASIN", "Agent / route / profile", "Attempt", "Thời gian", "Kết quả"].map((label) => <th key={label} className="p-2">{label}</th>)}</tr></thead>
             <tbody>{tracePage.events.map((event) => <tr key={event.eventId} className="border-t border-slate-200 dark:border-slate-700 align-top">
-              <td className="p-2">{event.stage || event.event}<p className="font-mono">{event.asin}</p><details className="mt-1 text-slate-600 dark:text-slate-400"><summary className="cursor-pointer">ID và cache key</summary><p className="break-all">{event.requestId}</p><p className="break-all">{event.cacheKey || "—"}</p><p>{event.timestamp}</p></details></td>
+              <td className="p-2">{event.stage || event.event}<p className="font-mono">{event.asin && <AmazonAsinLink asin={event.asin} />}</p><details className="mt-1 text-slate-600 dark:text-slate-400"><summary className="cursor-pointer">ID và cache key</summary><p className="break-all">{event.requestId}</p><p className="break-all">{event.cacheKey || "—"}</p><p>{event.timestamp}</p></details></td>
               <td className="p-2"><p className="max-w-40 truncate" title={event.agentId}>{event.agentId}</p>{event.route || "—"} / {event.profile || "—"}</td>
               <td className="p-2">Task {event.taskAttempt ?? 1} · request {event.attempt ?? 1}</td>
               <td className="p-2">{event.durationMs === undefined ? "—" : `${event.durationMs} ms`}</td>

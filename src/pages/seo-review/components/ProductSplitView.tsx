@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../shared/components/AppIcon";
 import type { SeoProductUiViewModel } from "../types";
 
@@ -70,17 +71,19 @@ export function ProductSplitView(props: ProductSplitViewProps): React.JSX.Elemen
             (product.id === activeProduct?.id ? "bg-blue-50/70 shadow-[inset_3px_0_0_0_#2563eb] dark:bg-blue-950/30" : "hover:bg-slate-50 dark:hover:bg-slate-800/50")}>
           <input type="checkbox" aria-label={`Chọn ${product.productTitle.value}`} checked={props.selectedIds.has(product.id)}
             onChange={() => props.onToggleSelect(product.id)} className="mt-1 h-3.5 w-3.5 shrink-0 accent-blue-600" />
-          <button type="button" aria-pressed={product.id === activeProduct?.id} onClick={() => onSelectActive(product)}
-            className="flex min-w-0 flex-1 gap-3 text-left focus-visible:outline-2 focus-visible:outline-blue-600">
+          <div className="relative flex min-w-0 flex-1 gap-3 text-left">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-slate-100 bg-white text-slate-400 dark:border-slate-700 dark:bg-slate-800">
               {product.images[0]?.previewUrl.value ? <img src={product.images[0].previewUrl.value} alt="" loading="lazy" className="h-full w-full object-contain" /> : <AppIcon name="image" />}
             </span>
             <span className="min-w-0 flex-1 space-y-2">
-              <span className="line-clamp-2 block text-xs font-semibold leading-5 text-slate-900 dark:text-slate-100">{product.productTitle.value}</span>
-              <span className="block truncate font-mono text-[11px] text-slate-400">{product.asin || product.handle.value || product.productId}</span>
+              <button type="button" aria-pressed={product.id === activeProduct?.id} onClick={() => onSelectActive(product)}
+                className="line-clamp-2 text-left text-xs font-semibold leading-5 text-slate-900 after:absolute after:inset-0 focus-visible:outline-blue-600 dark:text-slate-100">
+                {product.productTitle.value}
+              </button>
+              <span className="relative block w-fit max-w-full truncate font-mono text-[11px] text-slate-400">{product.asin ? <AmazonAsinLink asin={product.asin} /> : product.handle.value || product.productId}</span>
               <ReviewStatusBadge product={product} />
             </span>
-          </button>
+          </div>
         </article>)}
       </div>
       <p className="border-t border-slate-200 px-4 py-2.5 text-[11px] text-slate-400 dark:border-slate-700">↑ ↓ chuyển sản phẩm · Chỉ xem, không tự ghi dữ liệu</p>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { AmazonAsinLink, AmazonAsinText } from "../../../shared/components/AmazonAsinLink";
 import { resolveCrawlProfiles } from "./product-profile-selection";
 import type { CrawlProductProfile } from "./product-profile-selection";
 import { resolveCrawlStatus } from "./crawl-status";
@@ -2152,7 +2153,7 @@ export function AmazonCrawlerPage({
                         onStop={task => void handleCancelTask(job.jobId, task.taskId, task.asin)} />
                       {activeJobTasks.map((task) => (
                         <div className="mt-1 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400" key={task.taskId}>
-                          <span>{task.asin} · {task.status}</span>
+                          <span><AmazonAsinLink asin={task.asin} amazon={job.settings.sourcePlatform !== "etsy"} /> · {task.status}</span>
                           {task.status !== "cancelling" ? (
                             <button
                               className={CRAWLER_BTN_DANGER}
@@ -2239,7 +2240,7 @@ export function AmazonCrawlerPage({
           </div> : null}
           {shouldShowStandaloneJobControlMessage(jobControlTone, jobControlMessage) ? (
             <p className={`text-sm ${jobControlTone === "success" ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"}`}>
-              {jobControlMessage}
+              <AmazonAsinText text={jobControlMessage ?? ""} />
             </p>
           ) : null}
         </section>
@@ -2328,16 +2329,15 @@ export function AmazonCrawlerPage({
                   const mediaUrl = firstProductMediaUrl(product);
                   const handoffState = crawlerSeoHandoffState(product.pipeline);
                   return (
-                    <button
+                    <div
                       key={product.id}
-                      className={`grid w-full grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-lg border p-2 text-left ${isSelected ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60" : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-700"}`}
-                      type="button"
-                      onClick={() => { setRugReviewFeedback(""); handleSelectProduct(product.id); }}
+                      className={`relative grid w-full grid-cols-[3.5rem_minmax(0,1fr)] gap-3 rounded-lg border p-2 text-left ${isSelected ? "border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60" : "border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-700"}`}
                     >
                       {mediaUrl ? <img alt="" className="h-14 w-14 rounded-md bg-white object-contain" src={mediaUrl} /> : <span className="flex h-14 w-14 items-center justify-center rounded-md bg-slate-50 dark:bg-slate-800 text-xs text-slate-500 dark:text-slate-400">No image</span>}
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{product.title}</span>
-                        <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{product.splitContext.attribute && product.splitContext.value ? `${product.splitContext.attribute}: ${product.splitContext.value}` : product.parentAsin}</span>
+                        <button type="button" className="block w-full truncate text-left text-sm font-semibold text-slate-900 after:absolute after:inset-0 dark:text-slate-100"
+                          onClick={() => { setRugReviewFeedback(""); handleSelectProduct(product.id); }}>{product.title}</button>
+                        <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{product.splitContext.attribute && product.splitContext.value ? `${product.splitContext.attribute}: ${product.splitContext.value}` : <span className="relative"><AmazonAsinLink asin={product.parentAsin} /></span>}</span>
                         <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{product.sourceVariants.length} biến thể nguồn · {product.variants.length} biến thể cuối · Nhấn để xem ảnh và chi tiết</span>
                         <span className="mt-1 flex flex-wrap gap-1 text-xs">
                           {product.customization ? <span className="rounded bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 text-blue-700 dark:text-blue-300">Customize</span> : null}
@@ -2346,7 +2346,7 @@ export function AmazonCrawlerPage({
                           {product.warnings.length ? <span className="rounded bg-amber-50 dark:bg-amber-950/60 px-1.5 py-0.5 text-amber-700 dark:text-amber-300">{product.warnings.length} warning</span> : null}
                         </span>
                       </span>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -2376,7 +2376,7 @@ export function AmazonCrawlerPage({
 
                     <div className="min-w-0">
                       <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">{selectedProduct.title}</h3>
-                      <p className="mt-2 font-mono text-xs text-blue-700 dark:text-blue-300">ASIN gốc: {selectedProduct.parentAsin}</p>
+                      <p className="mt-2 font-mono text-xs text-blue-700 dark:text-blue-300">ASIN gốc: <AmazonAsinLink asin={selectedProduct.parentAsin} /></p>
                       {selectedProduct.pipeline?.needsPreSeoReview && <p className="mt-2 text-sm text-amber-700">
                         {selectedProduct.pipeline.shopify.error}
                       </p>}
@@ -2425,10 +2425,10 @@ export function AmazonCrawlerPage({
                     </div>
                   ) : null}
                   {activeTab === "source" ? (
-                    <div className="space-y-2">{selectedProduct.sourceVariants.map((variant) => <div key={variant.asin} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong>{variant.asin}</strong><span>{moneyLabel(variant.price?.raw, variant.price?.amount)}{variant.priceInference.isInferred ? " · inferred" : ""}</span></div><p className="mt-1 text-slate-700 dark:text-slate-300">{optionLabel(variant.options)}</p>{variant.diagnostics ? <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Fetch: {variant.diagnostics.fetchMode} · {variant.diagnostics.attempts} attempts{variant.diagnostics.captchaEncountered ? " · CAPTCHA" : ""}</p> : null}{variant.warnings.map((warning) => <p key={warning} className="mt-1 text-xs text-amber-700 dark:text-amber-300"><AppIcon name="warning" /> {warning}</p>)}{variant.diagnostics?.fetchTrace ? <details className="mt-2"><summary className="cursor-pointer text-xs font-semibold text-blue-700 dark:text-blue-300">Fetch debug</summary><pre className="mt-2 max-h-72 overflow-auto rounded bg-white dark:bg-slate-900 p-3 text-xs text-slate-700 dark:text-slate-300">{JSON.stringify(variant.diagnostics.fetchTrace, null, 2)}</pre></details> : null}</div>)}</div>
+                    <div className="space-y-2">{selectedProduct.sourceVariants.map((variant) => <div key={variant.asin} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong><AmazonAsinLink asin={variant.asin} /></strong><span>{moneyLabel(variant.price?.raw, variant.price?.amount)}{variant.priceInference.isInferred ? " · inferred" : ""}</span></div><p className="mt-1 text-slate-700 dark:text-slate-300">{optionLabel(variant.options)}</p>{variant.diagnostics ? <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Fetch: {variant.diagnostics.fetchMode} · {variant.diagnostics.attempts} attempts{variant.diagnostics.captchaEncountered ? " · CAPTCHA" : ""}</p> : null}{variant.warnings.map((warning) => <p key={warning} className="mt-1 text-xs text-amber-700 dark:text-amber-300"><AppIcon name="warning" /> {warning}</p>)}{variant.diagnostics?.fetchTrace ? <details className="mt-2"><summary className="cursor-pointer text-xs font-semibold text-blue-700 dark:text-blue-300">Fetch debug</summary><pre className="mt-2 max-h-72 overflow-auto rounded bg-white dark:bg-slate-900 p-3 text-xs text-slate-700 dark:text-slate-300">{JSON.stringify(variant.diagnostics.fetchTrace, null, 2)}</pre></details> : null}</div>)}</div>
                   ) : null}
                   {activeTab === "final" ? (
-                    <div className="max-h-[42rem] space-y-2 overflow-auto pr-1">{selectedProduct.variants.map((variant) => <div key={variant.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{variant.sku}</strong><span>{moneyLabel(variant.price?.raw, variant.price?.amount)}</span></div><p className="mt-1 text-slate-700 dark:text-slate-300">{optionLabel(variant.options)}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Source: {variant.sourceAsin ?? "preset"} · Base: {variant.price && variant.surcharge ? `$${(variant.price.amount - variant.surcharge.amount).toFixed(2)}` : moneyLabel(variant.price?.raw, variant.price?.amount)} · Surcharge: {moneyLabel(variant.surcharge?.raw, variant.surcharge?.amount)}</p></div>)}</div>
+                    <div className="max-h-[42rem] space-y-2 overflow-auto pr-1">{selectedProduct.variants.map((variant) => <div key={variant.id} className="rounded-lg border border-slate-200 dark:border-slate-700 p-3 text-sm"><div className="flex flex-wrap justify-between gap-2"><strong className="break-all">{variant.sku}</strong><span>{moneyLabel(variant.price?.raw, variant.price?.amount)}</span></div><p className="mt-1 text-slate-700 dark:text-slate-300">{optionLabel(variant.options)}</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Source: {variant.sourceAsin ? <AmazonAsinLink asin={variant.sourceAsin} /> : "preset"} · Base: {variant.price && variant.surcharge ? `$${(variant.price.amount - variant.surcharge.amount).toFixed(2)}` : moneyLabel(variant.price?.raw, variant.price?.amount)} · Surcharge: {moneyLabel(variant.surcharge?.raw, variant.surcharge?.amount)}</p></div>)}</div>
                   ) : null}
                   {activeTab === "customize" ? (
                     selectedProduct.customization ? <div className="space-y-4"><div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 p-3 text-sm"><p className="font-semibold text-blue-700 dark:text-blue-300">Paid groups đã chuyển thành variants: {selectedProduct.customization.pricing.paidOptionGroups.length}</p>{selectedProduct.customization.pricing.paidOptionGroups.map((group) => <p key={group.id} className="mt-1 text-slate-700 dark:text-slate-300">{group.label}: {group.options.map((option) => `${option.label} (${moneyLabel(option.price.raw, option.price.amount)})`).join(" · ")}</p>)}</div><p className="text-sm text-slate-600 dark:text-slate-400">Controls còn lại: {selectedProduct.customization.optionGroups.length + selectedProduct.customization.textInputs.length + selectedProduct.customization.imageInputs.length + selectedProduct.customization.fontGroups.length + selectedProduct.customization.colorGroups.length}</p><pre className="max-h-[36rem] overflow-auto rounded-lg bg-white dark:bg-slate-900 p-4 text-xs text-slate-700 dark:text-slate-300">{JSON.stringify(selectedProduct.customization, null, 2)}</pre></div> : <p className="text-sm text-slate-600 dark:text-slate-400">Sản phẩm này không có Amazon Customize.</p>
@@ -2440,7 +2440,7 @@ export function AmazonCrawlerPage({
             </div>
           )}
           {output?.errors.map((crawlError) => <div key={`${crawlError.source}-${crawlError.code}`} className={["PRODUCT_UNAVAILABLE", "NOT_FOUND", "CAPTCHA_SKIPPED"].includes(crawlError.code) ? "rounded-lg border border-amber-200 p-3 text-amber-700 dark:border-amber-800 dark:text-amber-300" : "rounded-lg border border-rose-200 dark:border-rose-800 p-3 text-rose-700 dark:text-rose-300"}>
-            <p>{crawlError.source}: {crawlError.code === "WORKER_INTERRUPTED" ? "Family bị gián đoạn khi worker khởi động lại; dữ liệu đã lấy vẫn được giữ." : crawlError.stage ? `Quá thời gian xử lý ở bước ${crawlError.stage}.` : crawlError.message}</p>
+            <p><AmazonAsinText text={crawlError.source} />: {crawlError.code === "WORKER_INTERRUPTED" ? "Family bị gián đoạn khi worker khởi động lại; dữ liệu đã lấy vẫn được giữ." : crawlError.stage ? `Quá thời gian xử lý ở bước ${crawlError.stage}.` : crawlError.message}</p>
             {crawlError.stage ? <details className="mt-2"><summary className="cursor-pointer text-xs">Chi tiết timeout</summary><pre className="mt-2 overflow-auto text-xs">{JSON.stringify({ stage: crawlError.stage, attempt: crawlError.attempt, route: crawlError.route, profile: crawlError.profile, elapsedMs: crawlError.elapsedMs, isRetryable: crawlError.isRetryable, retryAfter: crawlError.retryAfter }, null, 2)}</pre></details> : null}
           </div>)}
           {output?.status === "partial" ? <button className="rounded-lg border border-amber-300 dark:border-amber-800 px-3 py-2 text-sm font-semibold text-amber-700 dark:text-amber-300 disabled:opacity-50" disabled={isRetryingSync} type="button" onClick={() => void handleRetrySyncs()}>{isRetryingSync ? "Đang retry..." : "Retry Shopify lỗi"}</button> : null}
@@ -3021,7 +3021,7 @@ export function AmazonCrawlerPage({
       ) : null}
           </section>
           <CrawlerDialog title="Thay danh sách cào?" isOpen={pendingFilterAsin !== null} onClose={() => handleResolveFilterAsin(false)}>
-            <p className="text-sm leading-6 text-slate-600 dark:text-slate-400">Danh sách hiện tại có {urls.length} dòng. Dùng ASIN {pendingFilterAsin} sẽ thay toàn bộ danh sách này. Collection và giá vẫn giữ nguyên; thao tác này chưa bắt đầu cào.</p>
+            <p className="text-sm leading-6 text-slate-600 dark:text-slate-400">Danh sách hiện tại có {urls.length} dòng. Dùng ASIN {pendingFilterAsin && <AmazonAsinLink asin={pendingFilterAsin} amazon />} sẽ thay toàn bộ danh sách này. Collection và giá vẫn giữ nguyên; thao tác này chưa bắt đầu cào.</p>
             <div className="mt-5 flex justify-end gap-2">
               <button type="button" onClick={() => handleResolveFilterAsin(false)} className={CRAWLER_BTN_SECONDARY}>Giữ danh sách hiện tại</button>
               <button type="button" disabled={isRunning || isCheckingAsins} onClick={() => handleResolveFilterAsin(true)} className={CRAWLER_BTN_PRIMARY}>Thay bằng ASIN này</button>
@@ -3033,7 +3033,7 @@ export function AmazonCrawlerPage({
           <p className="font-semibold">Shopify đã có {asinPreflightMatches.length} ASIN trong family. Hệ thống vẫn kiểm tra family mới nhất và sẽ bỏ qua các sản phẩm này khi agent gửi kết quả.</p>
           <ul className="mt-2 space-y-1">
             {asinPreflightMatches.map((match) => (
-              <li key={`${match.parentAsin}-${match.productId}`}>{match.asin} · family {match.parentAsin} — <a className="underline" href={match.adminUrl} rel="noreferrer" target="_blank">{match.title}</a></li>
+              <li key={`${match.parentAsin}-${match.productId}`}><AmazonAsinLink asin={match.asin} amazon /> · family <AmazonAsinLink asin={match.parentAsin} amazon /> — <a className="underline" href={match.adminUrl} rel="noreferrer" target="_blank">{match.title}</a></li>
             ))}
           </ul>
         </div>
@@ -3046,7 +3046,7 @@ export function AmazonCrawlerPage({
             {asinPreflightFamilies.filter((family) => family.status === "available" &&
               (family.hasExistingFamilyProducts || family.recoveredStaleRegistry)).map((family) => (
               <li key={family.parentAsin}>
-                {family.inputAsins.join(", ")} · family {family.parentAsin} — {family.recoveredStaleRegistry
+                {family.inputAsins.map(asin => <span key={asin} className="mr-1"><AmazonAsinLink asin={asin} amazon /></span>)} · family <AmazonAsinLink asin={family.parentAsin} amazon /> — {family.recoveredStaleRegistry
                   ? "registry cũ không còn job/dữ liệu pipeline; đã cho phép cào lại an toàn"
                   : "family đã có sản phẩm khác; sản phẩm đã sync sẽ được bỏ qua"}
               </li>
@@ -3056,7 +3056,7 @@ export function AmazonCrawlerPage({
       ) : null}
       {asinPreflightFamilies.filter((family) => family.status === "available" && family.hasSyncedFamilyMembers).map((family) => (
         <div key={`reconcile-${family.parentAsin}`} className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 p-3 text-sm text-blue-700 dark:text-blue-300">
-          <p>Family {family.parentAsin} có liên kết Shopify trong DB. Nếu đã xóa sản phẩm trên Shopify, kiểm tra và mở lại riêng ASIN đó trước khi cào lại.</p>
+          <p>Family <AmazonAsinLink asin={family.parentAsin} amazon /> có liên kết Shopify trong DB. Nếu đã xóa sản phẩm trên Shopify, kiểm tra và mở lại riêng ASIN đó trước khi cào lại.</p>
           <button type="button" className="mt-2 rounded border border-blue-300 dark:border-blue-800 px-2 py-1 disabled:opacity-50"
             disabled={recoveringFamilyAsin !== null || !amazonCrawlerJobs?.recoverClearedFamily}
             onClick={() => void handleRecoverClearedFamily(family, "recrawl")}>Kiểm tra Shopify / mở cào lại ASIN</button>
@@ -3076,7 +3076,7 @@ export function AmazonCrawlerPage({
             {asinPreflightFamilies.filter((family) => family.status !== "existing" && family.status !== "available" &&
               family.inputAsins.some(asin => !family.activeSeoAsins?.includes(asin))).map((family) => (
               <li key={family.parentAsin}>
-                {family.inputAsins.join(", ")} · family {family.parentAsin} — {family.status === "processing"
+                {family.inputAsins.map(asin => <span key={asin} className="mr-1"><AmazonAsinLink asin={asin} amazon /></span>)} · family <AmazonAsinLink asin={family.parentAsin} amazon /> — {family.status === "processing"
                   ? "đang được xử lý"
                   : family.status === "queue_cleared"
                     ? "có sản phẩm đã dọn khỏi SEO Queue; có thể phục hồi riêng phần đủ điều kiện"
@@ -3127,7 +3127,7 @@ export function AmazonCrawlerPage({
               {statusJob && <CrawlTaskControls tasks={stickyTaskControls} isDisabled={isJobSnapshotStale || controlledJobId !== null}
                 pendingTaskId={controlledTaskId} sourceLabel={sourceIdLabel} onStop={task => void handleCancelTask(statusJob.jobId, task.taskId, task.asin)} />}
               {finishedBeforeStop && (statusJob?.jobId ?? recentStoreJob?.jobId) === finishedBeforeStop.jobId &&
-                <p role="status" className="mt-1">{finishedBeforeStop.asin} đã kết thúc trước khi nhận yêu cầu dừng.</p>}
+                <p role="status" className="mt-1"><AmazonAsinLink asin={finishedBeforeStop.asin} /> đã kết thúc trước khi nhận yêu cầu dừng.</p>}
             </div>
             <div className="flex w-full flex-wrap items-center justify-end gap-2 lg:w-auto">
               {!hasSavedStoreConfig ? <button type="button" className={CRAWLER_BTN_SECONDARY} onClick={() => document.getElementById("crawler-store-settings")?.scrollIntoView({ behavior: "smooth", block: "center" })}>Cấu hình store</button> : null}
@@ -3189,7 +3189,7 @@ export function AmazonCrawlerPage({
             <p className="mt-1 text-sm">{crawlStatus.detail}</p>
             {progress.currentAsin || progress.errors ? (
               <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                {progress.currentAsin ? `Đang xử lý: ${progress.currentAsin}` : ""}
+                {progress.currentAsin ? <>Đang xử lý: <AmazonAsinLink asin={progress.currentAsin} /></> : ""}
                 {progress.currentAsin && progress.errors ? " · " : ""}
                 {progress.errors ? `${progress.errors} lỗi` : ""}
               </p>
@@ -3232,7 +3232,7 @@ export function AmazonCrawlerPage({
                   <article className={`min-w-0 rounded-lg border p-3 ${statusStyle}`} key={progressItem.source}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <p className="truncate font-mono text-xs text-blue-700 dark:text-blue-300" title={progressItem.source}>{progressItem.asin}</p>
+                        <p className="truncate font-mono text-xs text-blue-700 dark:text-blue-300" title={progressItem.source}><AmazonAsinLink asin={progressItem.asin} /></p>
                         <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400">{progressPhaseLabel(progressItem.phase)}</p>
                       </div>
                       <strong className="shrink-0 text-sm">
@@ -3242,7 +3242,7 @@ export function AmazonCrawlerPage({
                     <p className="mt-2 text-sm text-slate-900 dark:text-slate-100">{progressItem.message}</p>
                     {progressItem.currentOptions === undefined ? null : (
                       <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-                        {optionLabel(progressItem.currentOptions)}{progressItem.currentAsin ? ` · ${progressItem.currentAsin}` : ""}
+                        {optionLabel(progressItem.currentOptions)}{progressItem.currentAsin ? <> · <AmazonAsinLink asin={progressItem.currentAsin} /></> : ""}
                       </p>
                     )}
                     {progressItem.networkRoute === undefined ? null : (
@@ -3259,7 +3259,7 @@ export function AmazonCrawlerPage({
                       <div className="mt-2 flex flex-wrap gap-1">
                         {(progressItem.activeVariants ?? []).map((variant) => (
                           <span className="rounded bg-slate-50 dark:bg-slate-800 px-2 py-1 text-xs text-slate-700 dark:text-slate-300" key={variant.asin}>
-                            {optionLabel(variant.options)} · {variant.asin}
+                            {optionLabel(variant.options)} · <AmazonAsinLink asin={variant.asin} />
                           </span>
                         ))}
                       </div>
@@ -3273,7 +3273,7 @@ export function AmazonCrawlerPage({
         </div>
       )}
       {error === null ? null : <p className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 p-4 text-rose-700 dark:text-rose-300">{error}</p>}
-          {shouldShowStandaloneJobControlMessage(jobControlTone, jobControlMessage) ? <p role="status" className={jobControlTone === "error" ? "text-sm text-rose-700 dark:text-rose-300" : "text-sm text-slate-700 dark:text-slate-300"}>{jobControlMessage}</p> : null}
+          {shouldShowStandaloneJobControlMessage(jobControlTone, jobControlMessage) ? <p role="status" className={jobControlTone === "error" ? "text-sm text-rose-700 dark:text-rose-300" : "text-sm text-slate-700 dark:text-slate-300"}><AmazonAsinText text={jobControlMessage ?? ""} /></p> : null}
           {resultsPanel}
           <div className="flex flex-wrap items-center gap-3">
         {output === null && resultProducts.length === 0 ? null : (
@@ -3322,7 +3322,7 @@ export function AmazonCrawlerPage({
         ) : null}
         <button className={CRAWLER_BTN_DANGER} disabled={isRunning || coordinatorActiveJob !== undefined || isMaintainingCache} type="button" onClick={() => void handleClearCache()}>{isClearingCache ? "Đang xóa cache..." : "Xóa toàn bộ cache"}</button>
             </div>
-            {cacheMessage ? <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{cacheMessage}</p> : null}
+            {cacheMessage ? <p role="status" className="text-sm text-amber-700 dark:text-amber-300"><AmazonAsinText text={cacheMessage} /></p> : null}
           </section>
           {output ? <section className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-4">
             <button className={CRAWLER_BTN_SECONDARY} type="button" onClick={toggleCrawlerBatchJsonOpen}>{isBatchJsonOpen ? "Ẩn" : "Hiện"} JSON kỹ thuật của phiên cào</button>

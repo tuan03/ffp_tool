@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import type { CrawlerProduct } from "../../types";
 
@@ -40,7 +41,7 @@ export function CrawlerProductDetailModal({
           <div className="pr-4">
             <div className="flex items-center gap-2">
               <span className="rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-xs font-mono font-semibold text-blue-700 dark:text-blue-300">
-                ASIN: {asin}
+                ASIN: <AmazonAsinLink asin={asin} />
               </span>
               {product.customization ? (
                 <span className="rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -159,7 +160,7 @@ export function CrawlerProductDetailModal({
                     <h4 className="font-bold text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-slate-700 pb-2">Thông tin nguồn</h4>
                     <div className="flex justify-between">
                       <span className="text-slate-600 dark:text-slate-400">ASIN Gốc:</span>
-                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">{asin}</span>
+                      <span className="font-mono font-semibold text-slate-900 dark:text-slate-100"><AmazonAsinLink asin={asin} /></span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-600 dark:text-slate-400">Biến thể:</span>
@@ -283,7 +284,7 @@ export function CrawlerProductDetailModal({
                             ? `+$${v.surcharge.amount.toFixed(2)}`
                             : "—"}
                         </td>
-                        <td className="p-3 text-slate-600 dark:text-slate-400">{v.sourceAsin}</td>
+                        <td className="p-3 text-slate-600 dark:text-slate-400">{v.sourceAsin && <AmazonAsinLink asin={v.sourceAsin} />}</td>
                       </tr>
                     ))}
                   </tbody>

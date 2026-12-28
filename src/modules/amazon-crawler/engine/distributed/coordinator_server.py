@@ -35,6 +35,7 @@ from .discovery_routes import install_discovery
 from .seo_cli_batch import SeoCli
 from .seo_cli_identity import verified_key
 from .seo_cli_routes import install_seo_cli
+from . import sales_collection
 from .shopify_family_verification import verify_shopify_family, verify_operator_cleared_seo
 from .image_profile_repository import ImageProfileRepository
 from .coordinator_migrations import migrate_coordinator
@@ -404,6 +405,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 run.status, run.lease = 'paused', ''
                 run.state = {**run.state, 'reason': 'Server đã khởi động lại. Có thể tiếp tục từ trang đã lưu.'}
         await asyncio.to_thread(seo_cli.disconnected)
+        await asyncio.to_thread(sales_collection.disconnect, seo_cli)
         await asyncio.to_thread(store.etsy_auth.bootstrap_from_env_if_empty)
         await asyncio.to_thread(store.backfill_asin_registry)
         await asyncio.to_thread(image_service.profiles.seed_shared, project_root / "config" / "image-processing-profiles")
@@ -2648,6 +2650,13 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 else:
                     message = require_message(await websocket.receive_json())
                 message_type = message["type"]
+                if message_type in ("sales_result", "sales_captcha"):
+                    accepted = await asyncio.to_thread(sales_collection.receive_results, seo_cli, client_id, message)
+                    if message_type == "sales_captcha":
+                        continue
+                    await websocket.send_json({"type": "sales_ack", "id": message.get("id"),
+                        "ticket": message.get("ticket"), "index": message.get("index"), "accepted": accepted})
+                    continue
                 if message_type == "seo_cli_result":
                     batch_id = message.get("id")
                     tracked = seo_assignments.get(batch_id)
@@ -2724,6 +2733,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     if message.get("seoCliVersion") == 1 and signing_key:
                         models, efforts = model_catalog(message.get("discoveryModels"), message.get("discoveryEfforts"))
                         seo_cli.online[client_id] = {"key": signing_key, "audit": message.get("draftAuditVersion") == 1, "name": str(hello.get("displayName") or client_id)[:200],
+                                                     "chrome": sales_collection.profiles(message.get("xrayProfiles")) if (message.get("capabilities") or {}).get("amazon") else [],
+                                                     "chromeReady": message.get("xrayReady") is True,
                                                      "models": models, "efforts": efforts}
                     else:
                         seo_cli.online.pop(client_id, None)
@@ -2881,6 +2892,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     discovery.efforts.pop(client_id, None)
                     seo_cli.online.pop(client_id, None)
                     await asyncio.to_thread(seo_cli.disconnected, client_id)
+                    await asyncio.to_thread(sales_collection.disconnect, seo_cli, client_id)
                     await asyncio.to_thread(discovery.disconnected, client_id)
                     await asyncio.to_thread(store.mark_client_disconnected, client_id)
                     await asyncio.to_thread(store.purge_stopped_jobs)

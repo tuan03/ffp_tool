@@ -76,6 +76,9 @@ def register(db, store, item, product_id, synced):
         synced=str(synced),
     )
     insert_drafts(db, [values])
+    if item.source_key.startswith("amazon:"):
+        from .amazon_sales_sources import remember_link
+        remember_link(db, store, gid, item)
 
 
 def insert_drafts(db, values):

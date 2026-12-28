@@ -1,7 +1,8 @@
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from queue import Queue
+from unittest.mock import Mock, patch
 
 from engine.distributed import AGENT_VERSION
 from engine.distributed.machine_cli import load_preferences, save_preferences, resolve_binary, probe_transport
@@ -9,6 +10,34 @@ from engine.distributed.seo_cli_runner import progress_request
 
 
 class MachineCliTests(unittest.TestCase):
+    def test_helium_result_does_not_break_model_checks_or_stop_polling(self):
+        try:
+            from engine.distributed.machine_cli_window import MachineCliWindow
+        except ModuleNotFoundError as exc:
+            if exc.name in ("tkinter", "_tkinter"):
+                self.skipTest("Windows dashboard requires Tk")
+            raise
+        window = Mock()
+        window.results = Queue()
+        window.chrome.current.return_value = 1
+        window.generations = {"codex": 2}
+        window.specs = {}
+        window.models = {"codex": (Mock(), Mock())}
+        window.messages = {"codex": Mock()}
+        window.selection.return_value = {"model": "example"}
+        for status, text in [("PINNED", "Đã thấy"), ("TIMEOUT", "quá lâu"), ("PIN_HELIUM", "ghim")]:
+            window.results.put(("xray", 1, None, status))
+            window.results.put(("codex", 2, {"model": "example"}, (None, ["example"], {})))
+            MachineCliWindow.poll(window)
+            self.assertIn(text, window.chrome_note.set.call_args.args[0])
+            window.chrome_check.configure.assert_called_with(state="normal")
+            window.messages["codex"].set.assert_called_with("Chọn model và kiểm tra kết nối.")
+            window.after.assert_called_with(100, window.poll)
+        window.chrome_note.set.reset_mock()
+        window.results.put(("xray", 2, None, "PINNED"))
+        MachineCliWindow.poll(window)
+        window.chrome_note.set.assert_not_called()
+
     def test_connection_probe_lists_only_a_safe_diagnostic_tool(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

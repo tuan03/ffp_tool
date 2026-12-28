@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../shared/components/AppIcon";
 import type { SeoProductUiViewModel } from "../types";
 
@@ -101,7 +102,7 @@ export function ShopifySyncErrorModal({
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400 font-mono pt-1">
               <span>Handle: /{product.handle.value}</span>
-              {product.asin && <span>• ASIN: {product.asin}</span>}
+              {product.asin && <span>• ASIN: <AmazonAsinLink asin={product.asin} /></span>}
               {product.productId && <span>• Product ID: {product.productId}</span>}
               {formattedTime && <span>• Thời gian: {formattedTime}</span>}
             </div>

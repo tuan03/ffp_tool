@@ -1,3 +1,4 @@
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { reviewErrorMessage } from "../review-actions";
 import { ReviewProductActions } from "./ReviewProductActions";
 import { ReviewStatusBadge } from "./ReviewStatusBadge";
@@ -36,7 +37,7 @@ export function ProductListTable(props: ProductListTableProps): React.JSX.Elemen
         <td className="p-3"><div className="flex max-w-lg gap-3">
           {product.images[0]?.previewUrl.value && <img src={product.images[0].previewUrl.value} alt={product.images[0].alt.value} loading="lazy" className="h-12 w-12 rounded-lg bg-white object-contain" />}
           <div className="min-w-0"><button type="button" onClick={() => props.onViewProduct(product)} className="line-clamp-2 text-left font-semibold text-slate-900 dark:text-slate-100 hover:text-blue-700 dark:hover:text-blue-300">{product.productTitle.value}</button>
-            <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">{product.asin || product.handle.value || product.productId}</p>
+            <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">{product.asin ? <AmazonAsinLink asin={product.asin} /> : product.handle.value || product.productId}</p>
             <p className="mt-1 text-xs text-slate-400">{product.sourceOrigin === "distributed_crawler" ? "Crawler" : product.sourceOrigin === "pinterest_pod" ? "Pinterest POD" : "Auto SEO"} · {new Date(product.updatedAt).toLocaleString("vi-VN")}</p>
           </div></div></td>
         <td className="p-3"><ReviewStatusBadge product={product} />

@@ -3,11 +3,10 @@ import test from "node:test";
 
 import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets, summarizeSalesScope, xrayPages } from "../amazon-sales";
 
-test("threshold filters exclude unknown values and never substitute missing child ratings", () => {
-  const row = { units: 0, revenue: 0, trend: null, entries: [{ asin: "B000000001", rating: 4.5 }, { asin: "B000000002" }] };
-  const defaults = { units: "0", revenue: "", rating: "", trend: "" };
+test("threshold filters exclude missing sales values but include zero sales", () => {
+  const row = { units: 0, revenue: 0, trend: null };
+  const defaults = { units: "0", revenue: "", trend: "" };
   assert.equal(matchesSalesFilters(row, defaults), true);
-  assert.equal(matchesSalesFilters(row, { ...defaults, rating: "4" }), false);
   assert.equal(matchesSalesFilters(row, { ...defaults, trend: "0" }), false);
   assert.equal(matchesSalesFilters(row, { ...defaults, units: "1" }), false);
 });

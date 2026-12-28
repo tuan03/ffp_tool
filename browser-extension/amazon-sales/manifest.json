@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "FFP Sales Pilot",
+  "version": "0.1.0",
+  "description": "Kiểm tra số bán riêng của tối đa 10 ASIN trên Amazon US cùng Windows Agent.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqsHtm8DUxXvygf6cgd3DEawlQNbMJdbeZsoMfcMS1rhH1WqVuUQUOyBtScshMKykW278PhVNhfGq+NHPp+RHO+N8ciEAEIxl+2b3QYkbGzw7GoxLdZG6mR9j06udH2mW+vsYAYf7rsZY9/4XAgMZrGCh0YhoxJzNoLIPyvcNVugaa3HB7Tv7gwgiZIEZJAzvx7dFf4RvZp1Y56l1Q9om4OCb6taAZwo74rypRDnFZwxsGNUk6YQh/UuPFBgim0/BvhNznVG/o/CujJEwtkD2gKeo1mOWrlL7iPiUiYTv6I+lAFbVNAbppn3PzaDs6I0dvAnYvZPN8X4BlH5T/TInVQIDAQAB",
+  "minimum_chrome_version": "116",
+  "permissions": ["nativeMessaging", "scripting"],
+  "host_permissions": ["https://www.amazon.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Xem lô thử FFP" },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'" }
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { hasUsableReviewContext } from "../product-context";
 import { mergeReviewPictureUrls } from "../picture-urls";
 import { isMissingReviewJobError, isReviewJobConflictError, reviewGenerationErrorMessage } from "../service";
@@ -446,9 +447,9 @@ export function AmazonReviewsPage({ client, shopify, selectedStoreId, onSelected
       {job && contextPresentation ? <div className={`space-y-2 rounded-xl border p-4 text-sm ${contextPresentation.tone === "success" ? "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-200" : contextPresentation.tone === "progress" ? "border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-800 dark:bg-blue-950/30 dark:text-blue-200" : "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"}`}>
         <div role="status" className="flex flex-wrap items-center gap-2 font-semibold">
           {contextPresentation.tone === "progress" ? <span aria-hidden="true" className="h-4 w-4 animate-spin rounded-full border-2 border-blue-300 border-t-blue-700 motion-reduce:animate-none" /> : <span aria-hidden="true">{hasAiContext ? "✓" : "!"}</span>}
-          {contextPresentation.title}<span className="rounded border border-current/20 px-2 py-0.5 font-mono text-xs">{job.asin}</span>
+          {contextPresentation.title}<span className="rounded border border-current/20 px-2 py-0.5 font-mono text-xs"><AmazonAsinLink asin={job.asin} amazon /></span>
         </div>
-        {hasAiContext ? <p className="font-medium">{job.reviewData.context?.title || job.asin}</p> : null}
+        {hasAiContext ? <p className="font-medium">{job.reviewData.context?.title || <AmazonAsinLink asin={job.asin} amazon />}</p> : null}
         <p>{contextPresentation.description}</p>
         {hasAiContext ? <details className="pt-1"><summary className="cursor-pointer text-xs font-medium underline underline-offset-4">Xem dữ kiện đã lấy</summary>
           {job.reviewData.context?.description ? <p className="mt-2">Mô tả: {job.reviewData.context.description}</p> : null}

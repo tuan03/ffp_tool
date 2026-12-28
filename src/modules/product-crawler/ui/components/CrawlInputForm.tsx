@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import { parseInputLines } from "../../service";
 import {
@@ -130,7 +131,7 @@ export function CrawlInputForm({ isLoading, onSubmit }: CrawlInputFormProps): Re
                 </div>
                 {validRows.length > 0 && (
                   <div className="text-emerald-700 dark:text-emerald-300">
-                    ✓ Đã nhận diện {validRows.length} mục hợp lệ: {validRows.map((r) => r.extractedAsin || r.value).join(", ")}
+                    ✓ Đã nhận diện {validRows.length} mục hợp lệ: <AmazonAsinText text={validRows.map((r) => r.extractedAsin || r.value).join(", ")} />
                   </div>
                 )}
                 {invalidRows.length > 0 && (

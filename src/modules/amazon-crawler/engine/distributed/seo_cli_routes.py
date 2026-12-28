@@ -88,7 +88,7 @@ def install_seo_cli(app, service, notify, require_actor):
         return JSONResponse({"detail": str(error)}, status_code=409)
 
     install_audit(router, service, operator)
-    install_amazon_sales(router, service, operator)
+    install_amazon_sales(router, service, operator, notify)
 
     @router.get("/{store}")
     def snapshot(store: str, mode: Literal["waiting", "attention"] | None = None,

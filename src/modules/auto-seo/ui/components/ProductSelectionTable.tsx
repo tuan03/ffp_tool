@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import { filterAutoSeoProducts } from "./product-filter";
 
@@ -802,7 +803,7 @@ export function ProductSelectionTable(props: ProductSelectionTableProps): React.
 
             {asinQuery && (
               <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-blue-700 dark:text-blue-300 font-mono">
-                ASIN: {asinQuery}
+                ASIN: <AmazonAsinLink asin={asinQuery} amazon />
                 <button
                   type="button"
                   onClick={() => handleAsinQueryChange("")}

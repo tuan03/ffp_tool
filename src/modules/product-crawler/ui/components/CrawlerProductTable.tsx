@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import { crawlerProductToListItem } from "../../service";
 import type { CrawlerError, CrawlerProduct, ProductCrawlerFilter } from "../../types";
@@ -359,7 +360,7 @@ export function CrawlerProductTable({
                     </td>
 
                     <td className="p-3 font-mono text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                      {projected.asin}
+                      {projected.asin && <AmazonAsinLink asin={projected.asin} />}
                     </td>
 
                     <td className="p-3 text-center">

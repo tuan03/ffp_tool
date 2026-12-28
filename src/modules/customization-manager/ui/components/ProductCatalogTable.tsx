@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import type { ShopifyProduct, ShopifyCollection } from "../../../module-api";
 
@@ -483,7 +484,7 @@ export function ProductCatalogTable({
                                   title={`Amazon ASIN: ${asin}`}
                                 >
                                   <span>🏷️</span>
-                                  <span>{asin}</span>
+                                  <AmazonAsinLink asin={asin} amazon />
                                 </span>
                               )}
                             </div>

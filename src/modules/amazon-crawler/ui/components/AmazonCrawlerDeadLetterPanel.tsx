@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
+
 import type {
   AmazonCrawlerDeadLetterTask,
   AmazonCrawlerJobController,
@@ -125,7 +127,7 @@ export function AmazonCrawlerDeadLetterPanel({ controller, isActive = true }: Am
             <thead className="text-slate-600 dark:text-slate-400"><tr><th className="p-2">Chọn</th><th className="p-2">ASIN / lỗi</th><th className="p-2">Retry</th><th className="p-2">Job / task</th><th className="p-2">Lịch sử</th></tr></thead>
             <tbody>{items.map((item) => <tr key={item.taskId} className="border-t border-slate-200 dark:border-slate-700 align-top">
               <td className="p-2"><input aria-label={`Chọn task ${item.asin}`} type="checkbox" checked={selectedIds.includes(item.taskId)} onChange={(event) => setSelectedIds((current) => event.target.checked ? [...current, item.taskId] : current.filter((id) => id !== item.taskId))} /></td>
-              <td className="p-2"><strong>{item.asin}</strong><p className="mt-1 text-amber-700 dark:text-amber-300">{item.errorCode}</p><p className="max-w-xl whitespace-normal text-slate-600 dark:text-slate-400">{item.errorMessage}</p></td>
+              <td className="p-2"><strong>{item.asin && <AmazonAsinLink asin={item.asin} />}</strong><p className="mt-1 text-amber-700 dark:text-amber-300">{item.errorCode}</p><p className="max-w-xl whitespace-normal text-slate-600 dark:text-slate-400">{item.errorMessage}</p></td>
               <td className="p-2">{item.failureCount}/{item.maxRetry}<p className="text-slate-500 dark:text-slate-400">Requeue: {item.requeueCount}</p></td>
               <td className="p-2 font-mono">{item.jobId}<p>{item.taskId}</p></td>
               <td className="p-2"><button type="button" onClick={() => void handleShowAttempts(item.taskId)} className={CRAWLER_BTN_GHOST}>Xem {item.attemptCount} attempt</button></td>

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { ReactNode } from "react";
 
+import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
 import { changeCliQueue, describeCliReason, getCliAssignments, readCliQueue, startCliQueue } from "../../cli-queue";
 import type { CliAssignment, CliQueueSnapshot } from "../../cli-queue";
 import {
@@ -194,7 +195,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             )}
             {batch.current && !["stopped", "done"].includes(batch.status) && (
               <span className="max-w-52 truncate font-mono text-xs text-slate-500 dark:text-slate-400" title={`Job ${batch.current}${batch.productLabel ? ` (${batch.productLabel})` : ""}`}>
-                {batch.productLabel || batch.current}
+                <AmazonAsinText text={batch.productLabel || batch.current} />
               </span>
             )}
           </div>

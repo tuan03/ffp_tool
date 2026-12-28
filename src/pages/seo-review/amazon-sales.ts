@@ -17,15 +17,14 @@ export interface SalesScope {
 }
 
 export function matchesSalesFilters(
-  row: Pick<RankedDraft, "units" | "revenue" | "trend" | "entries">,
-  filters: Record<"units" | "revenue" | "trend" | "rating", string>,
+  row: Pick<RankedDraft, "units" | "revenue" | "trend">,
+  filters: Record<"units" | "revenue" | "trend", string>,
 ): boolean {
   for (const key of ["units", "revenue", "trend"] as const) {
     const amount = row[key];
     if (filters[key] && (amount == null || amount < Number(filters[key]))) return false;
   }
-  return !filters.rating || (row.entries.length > 0 &&
-    row.entries.every(({ rating }) => rating != null && rating >= Number(filters.rating)));
+  return true;
 }
 
 export function summarizeSalesScope(

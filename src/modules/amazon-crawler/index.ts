@@ -1,6 +1,6 @@
 export { amazonCrawlerRoutes } from "./routes";
 export { createAmazonSalesClient } from "./sales-client";
-export type { AmazonSalesClient, RankedDraft, SalesHistory, SalesRun, SalesSummary } from "./sales-client";
+export type { AmazonSalesClient, RankedDraft, SalesHistory, SalesMachine, SalesRun, SalesSummary } from "./sales-client";
 export { getShopifyAsinFilter } from "./runtime";
 export { getEtsyCrawlerClient } from "./runtime";
 export type { EtsyCrawlerClient, EtsyPreflightResult } from "./etsy-types";

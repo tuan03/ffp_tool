@@ -1,0 +1,238 @@
+"""A single operator-assigned Chrome session per machine. No CLI/API credentials in these frames."""
+
+from datetime import datetime, timedelta, timezone
+from math import isfinite
+import re
+from typing import Literal
+from uuid import uuid4
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+
+from .amazon_sales_models import SalesAnalysis, SalesCollection, SalesMetric, SalesRanking
+from .helium_report import merge_metric
+from .sales_ranking import rank_rows
+from .seo_cli_models import SeoCliGrant
+
+
+class CollectionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["start", "pause", "resume", "retry"]
+    agent: str = Field(default="", max_length=64)
+    profile: str = Field(default="", max_length=40)
+    mode: Literal["auto", "guided"] = "auto"
+    cache: bool = True
+
+
+def profiles(values):
+    if not isinstance(values, list):
+        return []
+    return [{"id": v["id"], "name": str(v.get("name") or v["id"])[:60]} for v in values[:32]
+            if isinstance(v, dict) and isinstance(v.get("id"), str)
+            and re.fullmatch(r"Default|Profile [0-9]{1,6}", v["id"])]
+
+
+def machines(service, db):
+    grants = dict(db.execute(select(SeoCliGrant.agent, SeoCliGrant.public_key)).all())
+    busy = set(db.scalars(select(SalesCollection.active_agent).where(SalesCollection.active_agent.is_not(None))))
+    return [{"agent": key, "name": m["name"], "profiles": profiles(m.get("chrome")), "busy": key in busy,
+             "ready": bool(m.get("chromeReady", True))}
+            for key, m in list(service.online.items())
+            if key in grants and grants[key] == m["key"] and profiles(m.get("chrome"))]
+
+
+def progress(job):
+    if not job:
+        return None
+    state = job.state
+    groups = state["groups"]
+    index = state["index"]
+    return {**{k: state[k] for k in ("agent", "profile", "name", "status", "mode", "reason", "cached", "errors")},
+            "completed": index, "total": len(groups), "waitingCaptcha": state.get("waitingCaptcha", False),
+            "current": groups[index][0] if index < len(groups) else None}
+
+
+def _eligible(rows):
+    return {asin: row.parent_asin or asin for row in rows
+            if row.reason not in ("incomplete", "ambiguous", "unlinked") for asin in row.asins}
+
+
+def _recent(db, run, ids, now):
+    # Reuse only original measurements in the same US reporting window.
+    if not ids:
+        return {}
+    records = db.execute(select(SalesMetric.asin, SalesMetric.values, SalesAnalysis.measured)
+        .join(SalesAnalysis, SalesAnalysis.id == SalesMetric.analysis_id)
+        .where(SalesAnalysis.store == run.store, SalesAnalysis.marketplace == "US",
+               SalesAnalysis.id != run.id, SalesAnalysis.source == "xray",
+               SalesAnalysis.as_of == now.date().isoformat(), SalesAnalysis.measured <= now.isoformat(),
+               SalesAnalysis.measured >= (now - timedelta(hours=24)).isoformat(),
+               SalesMetric.asin.in_(ids)).order_by(SalesAnalysis.measured.desc()))
+    recent = {}
+    for asin, values, at in records:
+        if values.get("units") is not None:
+            recent.setdefault(asin, (values, at))
+    return recent
+
+
+def _pause(job, reason=""):
+    job.active_agent = None
+    job.state = {**job.state, "status": "paused", "reason": reason, "ticket": "", "waitingCaptcha": False}
+
+
+def configure(service, db, run, rows, values, body):
+    job = db.get(SalesCollection, run.id, with_for_update=True)
+    if body.action == "pause":
+        if not job or not job.active_agent:
+            raise HTTPException(409, "Lô này đã dừng.")
+        stop = {"type": "sales_stop", "id": run.id, "ticket": job.state["ticket"]}
+        _pause(job)
+        return job, stop
+    if job and job.active_agent:
+        raise HTTPException(409, "Lô này đã được giao cho máy xử lý.")
+    machine = next((m for m in machines(service, db) if m["agent"] == body.agent), None)
+    if not machine or not any(p["id"] == body.profile for p in machine["profiles"]):
+        raise HTTPException(409, "Kiểm tra quyền SEO của máy và profile Chrome đã chọn.")
+    if machine["busy"] or not machine["ready"]:
+        raise HTTPException(409, "Máy đang bận hoặc đã tạm dừng nhận việc.")
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    if run.imported and (run.source != "xray" or run.as_of != day):
+        raise HTTPException(409, "Khác nguồn hoặc ngày chốt dữ liệu. Hãy tạo lô mới.")
+    if body.action == "resume" and (not job or job.state["status"] != "paused"):
+        raise HTTPException(409, "Không có phiên đang tạm dừng.")
+    eligible = _eligible(rows)
+    if len(eligible) > 20000:
+        raise HTTPException(422, "Mỗi phiên Chrome hỗ trợ tối đa 20.000 ASIN. Hãy chia nhỏ lô.")
+    recent = _recent(db, run, eligible.keys() - values.keys(), now) if body.cache and body.action != "resume" else {}
+    if recent:
+        for asin, (metric, at) in recent.items():
+            db.add(SalesMetric(analysis_id=run.id, asin=asin, values=metric))
+            values[asin] = metric
+        run.source, run.as_of, run.imported = "xray", day, now.isoformat()
+        run.measured = min([run.measured or run.imported, *(at for _, at in recent.values())])
+        run.covered = rank_rows(rows, values)
+    previous = job.state if job and body.action == "resume" else {}
+    if previous:
+        groups, index = previous["groups"], previous["index"]
+    else:
+        families = {}
+        for asin, parent in sorted(eligible.items()):
+            if values.get(asin, {}).get("units") is None:
+                families.setdefault(parent, []).append(asin)
+        groups, index = list(families.values()), 0
+    ticket = str(uuid4())
+    state = {"agent": body.agent, "name": machine["name"], "profile": body.profile,
+             "mode": body.mode, "ticket": ticket, "status": "running" if groups else "done",
+             "index": index, "groups": groups, "reason": "", "errors": previous.get("errors", {}),
+             "cached": previous.get("cached", 0) + len(recent)}
+    if not job:
+        job = SalesCollection(analysis_id=run.id)
+        db.add(job)
+    job.active_agent = body.agent if groups else None
+    job.state = state
+    db.flush()
+    if not groups:
+        return job, None
+    return job, {"type": "sales_assignment", "id": run.id, "ticket": ticket,
+                 "profile": body.profile, "mode": body.mode, "groups": groups[index:], "index": index}
+
+
+def disconnect(service, agent=None):
+    with service.sessions.begin() as db:
+        query = select(SalesCollection).where(SalesCollection.active_agent.is_not(None))
+        if agent is not None:
+            query = query.where(SalesCollection.active_agent == agent)
+        for job in db.scalars(query.with_for_update()):
+            _pause(job, "DISCONNECTED")
+
+
+PAUSE_REASONS = {"CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
+                 "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
+                 "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING", "POWERSHELL_7_REQUIRED",
+                 "DISCONNECTED", "AGENT_PAUSED", "CHROME_CLOSED", "WORKER_ERROR", "DAY_CHANGED"}
+GROUP_REASONS = {"NO_DATA", "OTHER_ASIN", "NO_COLUMNS", "TIMEOUT", "NO_EXTENSION", "NO_CHILD_SALES", "CONFLICT"}
+
+
+def _valid_metrics(metrics, group):
+    if not isinstance(metrics, dict) or metrics.keys() - set(group):
+        return False
+    for entry in metrics.values():
+        if not isinstance(entry, dict) or not entry:
+            return False
+        for key, val in entry.items():
+            if key == "customers" and isinstance(val, str) and re.fullmatch(r"[\d,.]{1,16}[kKmM]?\+?", val):
+                continue
+            if (key not in ("units", "revenue", "summaryUnits", "summaryRevenue", "parentUnits", "rating", "trend")
+                    or type(val) not in (int, float) or abs(val) > 1e13 or not isfinite(val)
+                    or (val < 0 and key != "trend") or (key == "rating" and val > 5)):
+                return False
+    return True
+
+
+def receive_results(service, agent, payload):
+    run_id = payload.get("id")
+    if not isinstance(run_id, str) or len(run_id) > 36:
+        return False
+    with service.sessions.begin() as db:
+        run = db.get(SalesAnalysis, run_id, with_for_update=True)
+        job = db.get(SalesCollection, run_id, with_for_update=True)
+        if not run or not job or job.active_agent != agent or job.state["ticket"] != payload.get("ticket"):
+            return False
+        state = job.state
+        index = state["index"]
+        # A lost acknowledgement can leave the server exactly one group ahead.
+        if payload.get("reason") == "ACK_TIMEOUT" and payload.get("index") in (index, index - 1):
+            _pause(job, "DISCONNECTED")
+            return True
+        if index != payload.get("index"):
+            return False
+        grant = db.get(SeoCliGrant, agent)
+        if not grant or grant.public_key != service.online.get(agent, {}).get("key"):
+            _pause(job, "AUTH_REQUIRED")
+            return False
+        if payload.get("type") == "sales_captcha":
+            if not isinstance(payload.get("waiting"), bool):
+                return False
+            job.state = {**state, "waitingCaptcha": payload["waiting"]}
+            return True
+        reason = payload.get("reason") or ""
+        if not isinstance(reason, str):
+            return False
+        if reason in PAUSE_REASONS:
+            _pause(job, reason)
+            return True
+        group = state["groups"][index]
+        incoming = payload.get("metrics")
+        if not _valid_metrics(incoming, group) or (reason and reason not in GROUP_REASONS):
+            return False
+        now = datetime.now(timezone.utc)
+        if run.imported and (run.as_of != now.date().isoformat() or run.source != "xray"):
+            _pause(job, "DAY_CHANGED")
+            return False
+        saved = {m.asin: m for m in db.scalars(select(SalesMetric).where(SalesMetric.analysis_id == run.id))}
+        for asin, entry in incoming.items():
+            if asin in saved:
+                try:
+                    saved[asin].values = merge_metric(saved[asin].values, entry)
+                except ValueError:
+                    reason = "CONFLICT"
+            else:
+                saved[asin] = SalesMetric(analysis_id=run.id, asin=asin, values=entry)
+                db.add(saved[asin])
+        if incoming:
+            run.source, run.as_of, run.imported = "xray", now.date().isoformat(), now.isoformat()
+            run.measured = run.measured or run.imported
+            rows = db.scalars(select(SalesRanking).where(SalesRanking.analysis_id == run.id)).all()
+            run.covered = rank_rows(rows, {key: metric.values for key, metric in saved.items()})
+        errors = dict(state["errors"])
+        for asin in group:
+            if asin not in saved or saved[asin].values.get("units") is None:
+                errors[asin] = reason or ("NO_CHILD_SALES" if asin in saved else "NO_DATA")
+        done = index + 1 == len(state["groups"])
+        job.state = {**state, "index": index + 1, "errors": errors, "waitingCaptcha": False,
+                     "status": "done" if done else "running"}
+        if done:
+            job.active_agent = None
+        return True

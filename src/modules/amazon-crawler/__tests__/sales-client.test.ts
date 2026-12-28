@@ -30,6 +30,23 @@ test("ranking uses the store's existing authenticated Review transport and restr
   assert.match(client.rankingLink(run.id, 25), /first\/ranking.xlsx\?percent=25$/);
 });
 
+test("Xray keeps live progress and assignment scoped to the selected machine and run", async () => {
+  const client = createAmazonSalesClient("sample", async (path, body) => {
+    if (path === "/drafts/amazon-sales/first/progress") return { status: "running", completed: 2, waitingCaptcha: true };
+    if (path.endsWith("/chrome/machines")) return { machines: [
+      { agent: "pc", name: "Local", profiles: [{ id: "Default", name: "Work" }], ready: true, busy: false },
+    ] };
+    assert.equal(path, "/drafts/amazon-sales/first/collect");
+    assert.deepEqual(body, { action: "start", agent: "pc", profile: "Default" });
+    return { ...run, collection: { agent: "pc", name: "Local", profile: "Default", status: "running",
+      completed: 0, total: 1, cached: 0, reason: "", errors: {}, current: "B000000001" } };
+  });
+  assert.equal((await client.machines())[0].profiles[0].name, "Work");
+  const active = await client.collect("first", { action: "start", agent: "pc", profile: "Default" });
+  assert.equal(active.collection?.current, "B000000001");
+  assert.deepEqual(await client.progress("first"), { status: "running", completed: 2, waitingCaptcha: true });
+});
+
 test("a malformed response is reported without exposing the transport payload", async () => {
   const client = createAmazonSalesClient("demo", async () => ({ ...run, marketplace: "other" }));
   await assert.rejects(client.details("first"), /Không đọc được/);

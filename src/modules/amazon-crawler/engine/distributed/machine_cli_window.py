@@ -6,6 +6,17 @@ from tkinter import filedialog, ttk
 
 from .discovery_ai import executable, local_catalog
 from .machine_cli import REASONS, RUNNERS, inspect_cli, load_preferences, preferences_path, resolve_binary, save_preferences
+from .xray_agent import check_profile, chrome_profiles, save_profile, selected_profile
+
+CHROME_CHECK_MESSAGES = {
+    "PINNED": "Đã thấy Helium 10. Agent sẽ kiểm tra đăng nhập và hạn mức khi chạy Xray.",
+    "INACTIVE_TAB": "Đã thấy Helium 10. Tiện ích đang tắt trên tab này. Agent sẽ kiểm tra lại khi mở sản phẩm Amazon.",
+    "TIMEOUT": "Chrome phản hồi quá lâu (15 giây). Mở cửa sổ Chrome rồi thử lại.",
+    "CHROME_PROFILE": "Mở đúng một cửa sổ Chrome cho profile đã chọn rồi thử lại.",
+    "PIN_HELIUM": "Hãy ghim Helium 10 lên thanh công cụ Chrome rồi thử lại.",
+    "AGENT_BUSY": "Máy đang chạy Xray. Hãy đợi nhóm hiện tại hoàn tất rồi thử lại.",
+    "POWERSHELL_7_REQUIRED": "Kiểm tra PowerShell 7 và bộ cài Windows Agent.",
+}
 
 
 class MachineCliWindow(tk.Toplevel):
@@ -56,14 +67,44 @@ class MachineCliWindow(tk.Toplevel):
             entry.bind("<FocusOut>", lambda _, r=runner: self.check(r, False))
             if values["path"].get():
                 self.check(runner, False)
+        chrome = ttk.LabelFrame(self, text="Helium 10 · Phân tích bán chạy", padding=10)
+        chrome.grid(row=2, column=0, sticky="ew", padx=12, pady=5)
+        self.profiles = chrome_profiles()
+        selected = selected_profile(server)
+        self.chrome = ttk.Combobox(chrome, state="readonly", width=32, values=[
+            "Tắt Xray trên máy này", *(f'{p["name"]} · {p["id"]}' for p in self.profiles)])
+        self.chrome.current(next((i for i, p in enumerate(self.profiles, 1) if p == selected), 0))
+        self.chrome.grid(row=0, column=0, sticky="w")
+        self.chrome.bind("<<ComboboxSelected>>", lambda _: self.chrome_note.set("Lưu cấu hình để áp dụng cho server này."))
+        self.chrome_note = tk.StringVar(self, value="Mở Chrome, ghim Helium 10. Agent dùng chuột khi mở Xray.")
+        self.chrome_check = ttk.Button(chrome, text="Kiểm tra Helium 10", command=self.check_chrome)
+        self.chrome_check.grid(row=0, column=1, padx=8)
+        ttk.Label(chrome, textvariable=self.chrome_note, wraplength=570).grid(row=1, column=0, columnspan=2, sticky="w")
         footer = ttk.Frame(self, padding=10)
-        footer.grid(row=2, column=0, sticky="ew")
+        footer.grid(row=3, column=0, sticky="ew")
         ttk.Label(footer, text="CLI mặc định cho SEO Queue").pack(side="left")
         ttk.Combobox(footer, state="readonly", values=RUNNERS, width=9, textvariable=self.default).pack(side="left", padx=8)
         ttk.Button(footer, text="Lưu cấu hình", command=self.save).pack(side="right")
         self.notice = ttk.Label(self, text="", padding=(12, 4))
-        self.notice.grid(row=3, column=0, sticky="w")
+        self.notice.grid(row=4, column=0, sticky="w")
         self.after(100, self.poll)
+
+    def check_chrome(self):
+        index = self.chrome.current()
+        if index <= 0:
+            self.chrome_note.set("Chọn profile Chrome đã đăng nhập Helium 10.")
+            return
+        self.chrome_check.configure(state="disabled")
+        self.chrome_note.set("Đang kiểm tra thanh tiện ích Chrome… (tối đa 15 giây)")
+        name = self.profiles[index - 1]["name"]
+
+        def check():
+            status = "CHROME_ACCESS"
+            try:
+                status = check_profile(name)
+            finally:
+                self.results.put(("xray", index, None, status))
+        Thread(target=check, daemon=True).start()
 
     def selection(self, runner):
         return {k: v.get().strip() for k, v in self.fields[runner].items()}
@@ -109,11 +150,17 @@ class MachineCliWindow(tk.Toplevel):
     def poll(self):
         while True:
             try:
-                runner, generation, selection, (check, models, specs) = self.results.get_nowait()
+                runner, generation, selection, result = self.results.get_nowait()
             except Empty:
                 break
+            if runner == "xray":
+                self.chrome_check.configure(state="normal")
+                if generation == self.chrome.current():
+                    self.chrome_note.set(CHROME_CHECK_MESSAGES.get(result, "Không đọc được thanh tiện ích Chrome. Hãy thử lại."))
+                continue
             if generation != self.generations[runner] or selection != self.selection(runner):
                 continue
+            check, models, specs = result
             self.specs[runner] = specs
             self.models[runner][0].configure(values=models)
             changed = bool(models and selection["model"] not in models)
@@ -134,6 +181,9 @@ class MachineCliWindow(tk.Toplevel):
         if len(enabled) == 1:
             self.default.set(enabled[0])
         try:
+            index = self.chrome.current()
+            if self.server:
+                save_profile(self.server, self.profiles[index - 1]["id"] if index > 0 else "")
             save_preferences(preferences_path(), {**values, "seoDefault": self.default.get()})
             self.notice.configure(text="Đã lưu. Agent sẽ kiểm tra và báo cấu hình cho server.")
         except OSError:

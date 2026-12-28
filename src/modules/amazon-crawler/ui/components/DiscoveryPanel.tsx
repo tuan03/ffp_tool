@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { normalizeEtsyListingId } from "../../etsy-input";
 import { notifyUser } from "../../../../shared/utils";
 import type {
@@ -584,11 +585,11 @@ export function DiscoveryPanel({store, client, storeControl, source = "amazon", 
               </span>
               {run.status !== "checking" && run.pending?.length ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {run.lastSourceKind === "similar" && run.lastSeedAsin ? `Tương tự ${run.lastSeedAsin}` : run.lastKeyword} · nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)}
+                  {run.lastSourceKind === "similar" && run.lastSeedAsin ? <>Tương tự <AmazonAsinLink asin={run.lastSeedAsin} amazon={!isEtsy} /></> : run.lastKeyword} · nhóm {Math.min(run.pending.length, run.assessmentLimit ?? 12)}
                 </span>
               ) : run.status !== "done" && run.currentSeedAsin ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  SP tương tự · {run.currentSeedAsin}
+                  SP tương tự · <AmazonAsinLink asin={run.currentSeedAsin} amazon={!isEtsy} />
                 </span>
               ) : run.status !== "done" && run.queries[run.index] ? (
                 <span className="inline-flex h-7 items-center rounded-md border border-slate-200 bg-slate-50 px-2 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
@@ -651,7 +652,7 @@ export function DiscoveryPanel({store, client, storeControl, source = "amazon", 
         </div>
         {visible.length === 0 && <p className="text-sm text-slate-500 dark:text-slate-400">Chưa có sản phẩm trong nhóm này.</p>}
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-7">{visible.slice(0, limit).map(row => {
-          const originNote = row.foundVia === "similar" && row.seedAsin ? `SP tương tự từ ${row.seedAsin}` : "";
+          const originNote = row.foundVia === "similar" && row.seedAsin ? `SP tương tự từ $<AmazonAsinLink asin={row.seedAsin} amazon={!isEtsy} />` : "";
           const tooltip = isEtsy
             ? [
                 row.title,
@@ -733,7 +734,7 @@ export function DiscoveryPanel({store, client, storeControl, source = "amazon", 
                   </a>
                   {row.foundVia === "similar" && row.seedAsin && (
                     <p className="truncate font-mono text-[11px] leading-tight text-slate-500 dark:text-slate-400">
-                      ≈ {row.seedAsin}
+                      ≈ <AmazonAsinLink asin={row.seedAsin} amazon={!isEtsy} />
                     </p>
                   )}
                 </div>

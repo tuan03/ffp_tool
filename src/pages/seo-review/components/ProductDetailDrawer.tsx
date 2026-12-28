@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../shared/components/AppIcon";
 import { useDialogFocus } from "../../../shared/hooks/useDialogFocus";
 import { WorkerReviewHistoryPanel } from "../../../modules/custom-gpt-seo";
@@ -168,7 +169,7 @@ export function ProductDetailDrawer({
                 </h2>
                 <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 font-mono">
                   <span className="max-w-xl truncate">{product.productTitle.value}</span>
-                  {product.asin && <span>• ASIN: {product.asin}</span>}
+                  {product.asin && <span>• ASIN: <AmazonAsinLink asin={product.asin} /></span>}
                 </div>
               </div>
             </div>

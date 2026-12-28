@@ -31,6 +31,7 @@ from .machine_cli import RUNNERS, CliError, REASONS, inspect_cli, load_preferenc
 from .discovery_worker import perform as perform_discovery
 from .seo_cli_runner import perform as perform_seo_cli
 from .seo_cli_identity import prove as prove_seo_identity
+from .xray_agent import XrayWorker, selected_profile
 from ..proxy_profiles import resolve_proxy_assignments
 from ..cache import RawFamilyCache
 from ..process_crawler import ProcessCrawler
@@ -188,6 +189,9 @@ class DistributedCrawlerAgent:
         self._discovery_task = None
         self._discovery_runner = None
         self._seo_tasks: dict[str, asyncio.Task] = {}
+        self._xray = XrayWorker(config.server_url, self.outbound_queue,
+            lambda: self._paused or not self._is_connected or not self._recovery_complete or self._zip_update_draining,
+            on_status=self._publish_status)
         self._discovery_lease = None
         self._seo_cli_proof = {}
         self._cli_settings = {}
@@ -302,7 +306,7 @@ class DistributedCrawlerAgent:
             "activeTasks": len(self.active) + self._cli_task_count(),
             "availableSlots": self._available_slots(),
             "workerHealth": self._worker_health_snapshot(),
-            "waitingCaptcha": self._captcha_waiting,
+            "waitingCaptcha": self._captcha_waiting or self._xray.waiting_captcha,
             "pendingUploads": uploads["results"] + uploads["products"],
             "pendingProducts": uploads["products"],
             "pendingResults": uploads["results"],
@@ -1203,6 +1207,7 @@ class DistributedCrawlerAgent:
                     self._recovery_complete = False
                     self._is_connected = False
                     self._dashboard_update("interrupt_cli_tasks")
+                    await self._xray.shutdown()
                     cli_tasks = [*self._seo_tasks.values(), *([self._discovery_task] if self._discovery_task else [])]
                     for task in cli_tasks:
                         task.cancel()
@@ -1259,6 +1264,12 @@ class DistributedCrawlerAgent:
                     await self.outbound_queue.put({"type": "ready", "availableSlots": self._available_slots(),
                         "lastProcessedCommandSequence": self.store.last_processed_command_sequence(),
                         "appliedExecutionState": self._remote_execution_state})
+            elif message_type == "sales_assignment":
+                await self._xray.start(payload)
+            elif message_type == "sales_ack":
+                self._xray.ack(payload)
+            elif message_type == "sales_stop":
+                await self._xray.stop(payload)
             elif message_type == "seo_cli_assignment":
                 runner = payload.get("runner")
                 if self._can_run_cli(runner, kind="seo") and (self._agent_runtime_config.maxConcurrentInputs >= 2
@@ -1659,8 +1670,11 @@ class DistributedCrawlerAgent:
             self._publish_status()
             executing_task_ids = set(self.executing_task_ids)
             running = self._current_tasks_snapshot()
+            chrome = await asyncio.to_thread(selected_profile, self.config.server_url)
             await self.outbound_queue.put({
                 "type": "heartbeat",
+                "xrayProfiles": [chrome] if chrome else [],
+                "xrayReady": bool(chrome and not self._paused and not self._xray.busy and self._recovery_complete),
                 "discoveryRelevance": True,
                 "seoCliVersion": 1, "draftAuditVersion": 1,
                 "machineCli": {**self._cli_report, "maxSeoRunners": 2, "parallelDiscovery": True, "similarDiscovery": True, "etsyDiscovery": True},
@@ -1669,7 +1683,7 @@ class DistributedCrawlerAgent:
                 "discoveryModels": self._discovery_models,
                 "discoveryEfforts": self._discovery_efforts,
                 "status": "paused" if self._paused else (
-                    "waiting_captcha" if self._captcha_waiting else (
+                    "waiting_captcha" if self._captcha_waiting or self._xray.waiting_captcha else (
                         "degraded" if self._worker_health_snapshot()["state"] == "degraded"
                         else ("busy" if running or self._cli_task_count() else "online")
                     )
@@ -1751,7 +1765,7 @@ class DistributedCrawlerAgent:
         return max(0, effective_concurrency - len(self.active) - self._cli_task_count())
 
     def _cli_task_count(self):
-        return len(self._seo_tasks) + int(self._discovery_task is not None)
+        return len(self._seo_tasks) + int(self._discovery_task is not None) + int(self._xray.busy)
 
     def _can_run_cli(self, runner, kind="seo"):
         if runner not in RUNNERS or self._available_slots() <= 0 or self._global_admission_stopped:

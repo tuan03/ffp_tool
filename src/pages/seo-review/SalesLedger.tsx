@@ -1,12 +1,14 @@
 import { useState } from "react";
 
+import { AmazonAsinLink } from "../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../shared/components/AppIcon";
 
 import type { RankedDraft } from "../../modules/amazon-crawler";
 
 import type { SalesCard } from "./amazon-sales";
+import { CopyProductId } from "./CopyProductId";
 
-const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
+const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
 const amount = (value: number | null | undefined) => value == null ? "—" : number.format(value);
 const revenue = (value: number | null | undefined) => value == null ? "—" : usd.format(value);
@@ -15,7 +17,8 @@ const missingLabels = {
   missing: "Thiếu số bán",
   partial: "Thiếu một số size hoặc biến thể",
   parent: "Chỉ có số liệu chung",
-  customers: "Chỉ có số khách mua",
+  summary: "Chỉ có số liệu Product Summary",
+  customers: "Chưa có số bán riêng",
   unlinked: "Thiếu liên kết ASIN gốc",
   incomplete: "Dữ liệu cào thiếu biến thể",
   ambiguous: "ASIN trùng với mẫu khác",
@@ -44,22 +47,21 @@ function Evidence({ row, top }: { row: RankedDraft; top: number }): React.JSX.El
           : missingLabels[row.reason] + ". Mẫu này vẫn có thể chọn thủ công."}
       </p>
       {row.entries.length > 0 && <div className="max-h-60 overflow-auto">
-        <table className="w-full text-right tabular-nums">
+        <table className="w-full min-w-[32rem] text-right tabular-nums">
           <thead className="text-slate-600 dark:text-slate-300"><tr>
-            <th className="pb-2 text-left">ASIN nguồn</th><th>Số bán riêng</th><th>Doanh thu</th><th>Thay đổi</th><th>Số sao</th><th>Số bán nhóm</th><th>Khách mua</th>
+            <th className="pb-2 text-left">ASIN nguồn</th><th>Số bán riêng</th><th>Doanh thu</th><th>Thay đổi</th><th>Số bán nhóm</th>
           </tr></thead>
           <tbody>{row.entries.map((entry) => (
             <tr key={entry.asin} className="border-t border-slate-200 dark:border-slate-700">
-              <td className="py-2 pr-3 text-left"><a href={"https://www.amazon.com/dp/" + entry.asin} target="_blank" rel="noreferrer"
-                className="font-medium text-blue-700 underline-offset-2 hover:underline dark:text-blue-300">{entry.asin}</a></td>
+              <td className="py-2 pr-3 text-left"><AmazonAsinLink asin={entry.asin} amazon /><CopyProductId asin={entry.asin} /></td>
               <td>{amount(entry.units)}</td><td>{revenue(entry.revenue)}</td>
-              <td>{entry.trend == null ? "—" : amount(entry.trend) + "%"}</td><td>{amount(entry.rating)}</td>
-              <td>{amount(entry.parentUnits)}</td><td>{entry.customers ?? "—"}</td>
+              <td>{entry.trend == null ? "—" : amount(entry.trend) + "%"}</td>
+              <td>{amount(entry.parentUnits)}</td>
             </tr>
           ))}</tbody>
         </table>
       </div>}
-      <p className={muted}>Số bán chung và số khách mua chỉ để tham khảo. Nếu số bán bằng nhau, FFP so doanh thu khi cả nhóm đủ dữ liệu, sau đó dùng mã Shopify.</p>
+      <p className={muted}>Số bán nhóm chỉ để tham khảo. Nếu số bán bằng nhau, FFP so doanh thu khi cả nhóm đủ dữ liệu, sau đó dùng mã Shopify.</p>
     </div>
   );
 }
@@ -107,10 +109,18 @@ export function SalesLedger({ rows, cards, selection, top, imported, page, onPag
                   <button type="button" className="line-clamp-2 text-left text-sm font-semibold leading-5 text-slate-900 hover:text-blue-700 dark:text-white"
                     aria-expanded={details} onClick={() => setExpanded(details ? "" : row.gid)}>{title}</button>
                   <div className="flex flex-wrap items-center gap-x-2 text-xs leading-5">
-                    <button className="text-blue-700 hover:underline dark:text-blue-300" type="button"
-                      onClick={() => setExpanded(details ? "" : row.gid)} aria-expanded={details}>
-                      {row.entries.length === 1 ? row.entries[0].asin : row.entries.length + " ASIN"}
-                    </button>
+                    {row.entries.length === 1 ? (
+                      <span className="inline-flex items-center">
+                        <AmazonAsinLink asin={row.entries[0].asin} amazon />
+                        <CopyProductId asin={row.entries[0].asin} />
+                      </span>
+                    ) : (
+                      <button className="text-blue-700 hover:underline dark:text-blue-300" type="button"
+                        onClick={() => setExpanded(details ? "" : row.gid)} aria-expanded={details}>
+                        {row.entries.length} ASIN
+                      </button>
+                    )}
+                    <CopyProductId gid={row.gid} />
                     {isTop && <span className="font-medium text-emerald-700 dark:text-emerald-400">Đề xuất</span>}
                     {row.reason !== "complete" && (imported || row.reason !== "missing") && <span className="text-amber-700 dark:text-amber-400">{missingLabels[row.reason]}</span>}
                     {card && <button type="button" className="text-slate-500 underline-offset-2 hover:underline dark:text-slate-300" onClick={() => onInspect(row.gid)}>Xem Draft</button>}

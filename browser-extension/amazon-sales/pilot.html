@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>FFP · Kiểm tra số bán Amazon US</title>
+  <link rel="stylesheet" href="pilot.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Kiểm tra số bán Amazon US</h1>
+      <button id="stop" disabled>Dừng lô</button>
+      <button id="check" hidden>Nhận lô mới</button>
+    </header>
+    <p id="state" role="status">Đang kết nối với máy này…</p>
+    <progress aria-label="Tiến độ" value="0" max="10"></progress>
+    <div>
+    <table>
+      <thead><tr><th>ASIN</th><th>Số bán riêng</th><th>Doanh thu riêng</th><th>Tham khảo</th><th>Kết quả</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    </div>
+    <p>Chỉ xếp hạng khi có số bán riêng cho ASIN trong 30 ngày. Số liệu tóm tắt có thể dùng chung cho nhiều biến thể.</p>
+    <p id="note"></p>
+  </main>
+  <script src="observe.js"></script>
+  <script src="pilot.js"></script>
+</body>
+</html>

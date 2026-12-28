@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { z } from "zod";
 
+import { AmazonAsinLink } from "../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../shared/components/AppIcon";
 
 import { AmazonSalesPanel } from "./AmazonSalesPanel";
@@ -8,6 +9,7 @@ import type { SalesView } from "./AmazonSalesPanel";
 import { summarizeSalesScope } from "./amazon-sales";
 import type { SalesCard } from "./amazon-sales";
 import { selectDraftScope } from "./draft-visibility";
+import { CopyProductId } from "./CopyProductId";
 import { DraftDialog } from "./DraftDialog";
 import type { DialogAction } from "./DraftDialog";
 import { SyncDatePicker } from "./SyncDatePicker";
@@ -1504,6 +1506,8 @@ export function DraftAudit({
       !loadingLive &&
       !["busy", "uncertain"].includes(s) &&
       !savingPhase;
+    const sourceId = row.source.split(":")[1] ?? row.source;
+    const isAmazon = row.source.toLowerCase().startsWith("amazon:");
     const adminUrl = shopDomain ? `https://${shopDomain}/admin/products/${shortId(row)}` : "";
 
     let applyCount = 0;
@@ -1557,9 +1561,12 @@ export function DraftAudit({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                <span>{row.source.split(":")[1] ?? row.source}</span>
+                <span className="inline-flex items-center">
+                  <AmazonAsinLink asin={sourceId} amazon={isAmazon} />
+                  {isAmazon && <CopyProductId asin={sourceId} />}
+                </span>
                 <span aria-hidden="true">·</span>
-                <span>#{shortId(row)}</span>
+                <CopyProductId gid={row.gid} />
                 <span aria-hidden="true">·</span>
                 <span>{date(row)}</span>
               </div>
@@ -2091,6 +2098,7 @@ export function DraftAudit({
               <span className="font-semibold text-slate-900 dark:text-slate-100">
                 Đã chọn {selected.length} sản phẩm
               </span>
+              <CopyProductId gids={selected.map((row) => row.gid)} />
               {salesCount < selected.length && <span className={sub}>{salesCount} Amazon</span>}
               <button
                 type="button"

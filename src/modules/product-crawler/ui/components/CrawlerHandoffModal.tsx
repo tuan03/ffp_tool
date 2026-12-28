@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import { crawlerProductToSeoSource } from "../../service";
 import type { CrawlerProduct, CrawlerSeoHandoffSource } from "../../types";
@@ -107,7 +108,7 @@ export function CrawlerHandoffModal({
                 <div key={p.id} className="flex items-center justify-between p-3 text-xs">
                   <div className="flex items-center gap-3 pr-2">
                     <span className="font-mono text-xs text-blue-700 dark:text-blue-300">
-                      {p.productDetails?.ASIN || p.parentAsin || p.id}
+                      <AmazonAsinLink asin={p.productDetails?.ASIN || p.parentAsin || p.id} />
                     </span>
                     <span className="font-medium text-slate-900 dark:text-slate-100 line-clamp-1">{p.title}</span>
                   </div>

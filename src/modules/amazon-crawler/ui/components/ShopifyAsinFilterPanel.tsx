@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import { AmazonAsinLink, AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
 import { AmazonCrawlerServiceError } from "../../service";
 import { SHOPIFY_ASIN_FILTER_LIMIT } from "../../types";
 import type { ShopifyAsinFilter, ShopifyAsinFilterProgress } from "../../types";
@@ -247,7 +248,7 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
                     className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 ${isLatest ? "border-blue-300 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/60" : hasAction ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/60 dark:bg-emerald-950/60" : "border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900"}`}>
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-mono text-sm font-medium text-slate-900 dark:text-slate-100">{asin}</span>
+                      <span className="font-mono text-sm font-medium text-slate-900 dark:text-slate-100"><AmazonAsinLink asin={asin} amazon onOpen={() => handleMarkRow(asin, "viewed")} /></span>
                       {isLatest ? <span className="rounded bg-blue-100/80 dark:bg-blue-900/60 px-1.5 py-0.5 text-xs font-semibold leading-none text-blue-700 dark:text-blue-300">Gần nhất</span> : null}
                     </div>
                     {hasAction ? <div className="mt-0.5 flex flex-wrap gap-x-2 gap-y-0.5 text-xs leading-tight">
@@ -271,14 +272,14 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
                 <button type="button" disabled={!canUseResults} onClick={() => void handleCopy(availableAsins.join("\n"))} className={CRAWLER_BTN_SECONDARY}>Sao chép ASIN cần cào</button>
                 <button type="button" disabled={!canUseResults} onClick={handleDownloadMissing} className={CRAWLER_BTN_SECONDARY}>Tải TXT</button>
               </div>}
-              {copyMessage ? <p role="status" className="text-xs text-slate-700 dark:text-slate-300">{copyMessage}</p> : null}
+              {copyMessage ? <p role="status" className="text-xs text-slate-700 dark:text-slate-300"><AmazonAsinText text={copyMessage} /></p> : null}
             </section>
             {busyEntries.length > 0 ? <details className="rounded-lg border border-blue-200 dark:border-blue-800 px-3 py-2">
               <summary className="cursor-pointer text-xs font-medium text-blue-700 dark:text-blue-300">Đang cào / Đã nhận ({busyEntries.length})</summary>
               <ul aria-label="ASIN đang được xử lý" className="mt-2 max-h-60 space-y-2 overflow-y-auto text-xs">
                 {busyEntries.map((entry) => <li key={entry.asin} className="flex items-center justify-between gap-2">
-                  <div><span className="font-mono">{entry.asin}</span><p className={entry.status === "attention" ? "text-amber-700 dark:text-amber-300" : "text-blue-700 dark:text-blue-300"}>
-                    {entry.status === "crawling" ? `Đang cào${entry.relatedAsin && entry.relatedAsin !== entry.asin ? ` cùng ${entry.relatedAsin}` : ""}` : entry.status === "attention" ? "Cần xử lý lỗi ở phiên cào/Review" : "Đã nhận · đang xử lý SEO/Review"}
+                  <div><span className="font-mono"><AmazonAsinLink asin={entry.asin} amazon /></span><p className={entry.status === "attention" ? "text-amber-700 dark:text-amber-300" : "text-blue-700 dark:text-blue-300"}>
+                    {entry.status === "crawling" ? <>Đang cào{entry.relatedAsin && entry.relatedAsin !== entry.asin ? <> cùng <AmazonAsinLink asin={entry.relatedAsin} amazon /></> : ""}</> : entry.status === "attention" ? "Cần xử lý lỗi ở phiên cào/Review" : "Đã nhận · đang xử lý SEO/Review"}
                   </p></div>
                   <a href={`https://www.amazon.com/dp/${entry.asin}`} target="_blank" rel="noopener noreferrer" className="text-blue-700 dark:text-blue-300">View ↗</a>
                 </li>)}
@@ -289,7 +290,7 @@ export function ShopifyAsinFilterPanel({ storeId, filterShopifyAsins, onSelectAs
               <section aria-label="ASIN đã có trên Shopify" className="mt-2 min-w-0 space-y-2">
               {verifiedResult.matches.length === 0 ? <p className="text-sm text-slate-700 dark:text-slate-300">Không có ASIN nào trùng chính xác.</p> : <ul className="max-h-80 space-y-3 overflow-auto">
                 {verifiedResult.matches.map((match) => <li key={match.asin} className="min-w-0 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-3 text-sm">
-                  <p className="font-mono text-blue-700 dark:text-blue-300">{match.asin} <span className="text-xs text-slate-500 dark:text-slate-400">· {match.status}</span></p>
+                  <p className="font-mono text-blue-700 dark:text-blue-300"><AmazonAsinLink asin={match.asin} amazon /> <span className="text-xs text-slate-500 dark:text-slate-400">· {match.status}</span></p>
                   <p className="mt-1 break-words text-slate-700 dark:text-slate-300 [overflow-wrap:anywhere]">{match.title}</p>
                   <a href={match.adminUrl} target="_blank" rel="noreferrer" className="mt-1 inline-block text-xs text-blue-700 dark:text-blue-300">Mở Shopify Admin →</a>
                 </li>)}

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 
+import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 
 import type { GptSeoJob, SeoProvider } from "../../types";
@@ -27,7 +28,7 @@ export function QueueJobDetail({ job, storeId, isBusy, canTransfer, onRetry, onT
   return <div className="space-y-6 p-6">
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2"><QueueStatusBadge status={job.status} /><span className="text-xs text-slate-500 dark:text-slate-400">{getProviderPresentation(job.settings.provider).label}</span></div>
-      <p className="break-words text-sm font-medium text-slate-700 dark:text-slate-300">{getJobIdentityLabel(job)}</p>
+      <p className="break-words text-sm font-medium text-slate-700 dark:text-slate-300"><AmazonAsinText text={getJobIdentityLabel(job)} /></p>
       <CopyJobIdButton key={job.id} jobId={job.id} />
     </div>
 

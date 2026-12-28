@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 
+import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
+
 import type { CrawlStatus } from "../crawl-status";
 
 const COLORS = {
@@ -45,13 +47,13 @@ export function CrawlStatusNotice({ status, errors, id }: {
       )}
       <div className="min-w-0">
         <p className="text-sm font-bold leading-tight">{status.title}</p>
-        <p className="mt-0.5 break-words text-xs leading-5 opacity-90">{status.detail}</p>
+        <p className="mt-0.5 break-words text-xs leading-5 opacity-90"><AmazonAsinText text={status.detail} /></p>
       </div>
     </div>
     {unchangedMinutes >= 2 ? <p className="mt-1 text-xs">Tiến trình chưa thay đổi trong {unchangedMinutes} phút. Mở Phiên &amp; kết quả để kiểm tra; chưa thể kết luận phiên bị lỗi.</p> : null}
     {errors.length > 0 ? <details className="mt-1 text-xs">
       <summary className="cursor-pointer font-semibold underline underline-offset-2">Xem lỗi ({errors.length})</summary>
-      <ul className="mt-2 max-h-32 space-y-2 overflow-y-auto break-words">{errors.map(message => <li key={message}>{message}</li>)}</ul>
+      <ul className="mt-2 max-h-32 space-y-2 overflow-y-auto break-words">{errors.map(message => <li key={message}><AmazonAsinText text={message} /></li>)}</ul>
     </details> : null}
   </div>;
 }

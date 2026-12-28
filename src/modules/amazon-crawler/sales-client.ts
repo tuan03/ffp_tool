@@ -7,7 +7,9 @@ const scopeSchema = z.object({
   status: z.string(),
   search: z.string(),
 });
+const status = z.enum(["running", "paused", "done"]);
 const summary = z.object({
+  collectionStatus: status.nullish(),
   id: z.string(),
   created: z.string(),
   total: z.number(),
@@ -24,6 +26,8 @@ const entry = z.object({
   units: z.number().nullish(),
   revenue: z.number().nullish(),
   parentUnits: z.number().nullish(),
+  summaryUnits: z.number().nullish(),
+  summaryRevenue: z.number().nullish(),
   rating: z.number().min(0).max(5).optional(),
   customers: z.string().nullish(),
   trend: z.number().nullish(),
@@ -40,9 +44,20 @@ const rankedDraft = z.object({
   revenue: z.number().nullable(),
   trend: z.number().nullable(),
   entries: z.array(entry),
-  reason: z.enum(["complete", "missing", "parent", "customers", "partial", "ambiguous", "unlinked", "incomplete"]),
+  reason: z.enum(["complete", "missing", "parent", "summary", "customers", "partial", "ambiguous", "unlinked", "incomplete"]),
+});
+const machine = z.object({
+  agent: z.string(), name: z.string(), ready: z.boolean(), busy: z.boolean(),
+  profiles: z.array(z.object({ id: z.string(), name: z.string() })),
+});
+const progress = z.object({ status, completed: z.number(), waitingCaptcha: z.boolean().optional() });
+const collection = progress.extend({
+  agent: z.string(), name: z.string(), profile: z.string(),
+  total: z.number(),
+  cached: z.number(), current: z.string().nullable(), reason: z.string(), errors: z.record(z.string(), z.string()),
 });
 const salesRunSchema = summary.extend({
+  collection: collection.nullish(),
   rows: z.array(rankedDraft),
   matched: z.number().optional(),
   ignored: z.number().optional(),
@@ -51,6 +66,7 @@ const salesRunSchema = summary.extend({
 });
 const salesHistorySchema = z.object({ runs: z.array(summary), more: z.boolean() });
 export type SalesRun = z.infer<typeof salesRunSchema>;
+export type SalesMachine = z.infer<typeof machine>;
 export type SalesSummary = z.infer<typeof summary>;
 export type RankedDraft = z.infer<typeof rankedDraft>;
 
@@ -73,6 +89,10 @@ interface SalesImport {
 }
 
 export interface AmazonSalesClient {
+  machines: () => Promise<SalesMachine[]>;
+  progress: (runId: string) => Promise<z.infer<typeof progress>>;
+  collect: (runId: string, options: { action: "pause" } |
+    { action: "start" | "resume" | "retry"; agent: string; profile: string }) => Promise<SalesRun>;
   create: (batch: SalesBatch) => Promise<SalesRun>;
   history: (offset: number) => Promise<SalesHistory>;
   details: (runId: string) => Promise<SalesRun>;
@@ -101,6 +121,12 @@ export function createAmazonSalesClient(
     throw new Error("Không đọc được kết quả phân tích. Kiểm tra phiên bản server.");
   }
   return {
+    async machines() {
+      const response = await read(z.object({ machines: z.array(machine) }), path + "/chrome/machines");
+      return response.machines;
+    },
+    collect: (runId, options) => read(salesRunSchema, analysis(runId) + "/collect", options),
+    progress: (runId) => read(progress, analysis(runId) + "/progress"),
     create: (batch) => read(salesRunSchema, path, batch),
     history: (offset) => read(salesHistorySchema, path + "?offset=" + offset),
     details: (runId) => read(salesRunSchema, analysis(runId)),

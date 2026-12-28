@@ -1,3 +1,4 @@
+import { AmazonAsinLink } from "../../../shared/components/AmazonAsinLink";
 import { reviewErrorMessage } from "../review-actions";
 import { ReviewProductActions } from "./ReviewProductActions";
 import { ReviewStatusBadge } from "./ReviewStatusBadge";
@@ -29,7 +30,7 @@ export function ProductCardList(props: ProductCardListProps): React.JSX.Element 
           <img src={product.images[0].previewUrl.value} alt={product.images[0].alt.value} loading="lazy" className="h-20 w-20 rounded-lg bg-white object-contain" />
         </button>}
         <div className="min-w-0 flex-1"><h2 className="line-clamp-3 h-15 text-sm font-semibold text-slate-900 dark:text-slate-100">{product.productTitle.value}</h2>
-          <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">{product.asin || product.productId || product.id}</p>
+          <p className="mt-1 truncate text-xs text-slate-500 dark:text-slate-400">{product.asin ? <AmazonAsinLink asin={product.asin} /> : product.productId || product.id}</p>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{product.sourceOrigin === "distributed_crawler" ? "Crawler" : product.sourceOrigin === "pinterest_pod" ? "Pinterest POD" : "Auto SEO"}</p>
         </div>
       </div>

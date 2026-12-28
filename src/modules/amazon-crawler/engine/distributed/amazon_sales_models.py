@@ -1,9 +1,29 @@
 """Snapshots of the Shopify drafts compared in a single Amazon US report."""
 
-from sqlalchemy import ForeignKey, Index, Integer, String
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .coordinator_models import Base, JSON_VALUE
+
+
+class SalesLink(Base):
+    """Product identity survives media and crawler retention."""
+
+    __tablename__ = "amazon_sales_links"
+    store: Mapped[str] = mapped_column(String(100), primary_key=True)
+    gid: Mapped[str] = mapped_column(String(100), primary_key=True)
+    item: Mapped[str] = mapped_column(String(100))
+    source: Mapped[str] = mapped_column(String(500))
+    parent: Mapped[str | None] = mapped_column(String(10))
+    asins: Mapped[list] = mapped_column(JSON_VALUE)
+    incomplete: Mapped[bool] = mapped_column(Boolean)
+
+
+class SalesCollection(Base):
+    __tablename__ = "amazon_sales_collections"
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("amazon_sales_analysis_jobs.id", ondelete="CASCADE"), primary_key=True)
+    active_agent: Mapped[str | None] = mapped_column(String(64), unique=True)
+    state: Mapped[dict] = mapped_column(JSON_VALUE)
 
 
 class SalesAnalysis(Base):
