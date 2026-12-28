@@ -601,6 +601,12 @@ def merge_feedback(old, new, field):
     return [x for x in old if x["field"] not in allowed] + new
 
 
+def legacy_etsy_id(variants):
+    ids = {match[1] for variant in (variants or []) if isinstance(variant, dict)
+           if (match := re.match(r"^ETSY-([0-9]{6,20})(?:-|$)", str(variant.get("sku")), re.I))}
+    return ids.pop() if len(ids) == 1 else None
+
+
 def public_row(row):
     return dict(
         gid=row.gid,
@@ -1297,7 +1303,16 @@ def install_audit(router, service, operator):
             if since == version:
                 return {"version": version, "rules": rules(db, store), "presets": presets}
             rows = db.scalars(select(Draft).where(Draft.store == store).order_by(Draft.synced.desc(), Draft.gid))
-            return {"version": version, "rows": [public_row(row) for row in rows], "rules": rules(db, store), "presets": presets}
+            public = [public_row(row) for row in rows]
+            legacy = {row["gid"]: row for row in public
+                      if not row["source"].lower().startswith(("amazon:", "etsy:"))}
+            if legacy:
+                query = select(Draft.gid, Draft.snapshot["variants"]).where(
+                    Draft.store == store, Draft.gid.in_(legacy.keys()))
+                for gid, variants in db.execute(query):
+                    if listing := legacy_etsy_id(variants):
+                        legacy[gid]["source"] = f"etsy:{listing}"
+            return {"version": version, "rows": public, "rules": rules(db, store), "presets": presets}
 
     @router.get("/{store}/drafts/shopify")
     def shopify_cards(store: str, after: str = ""):

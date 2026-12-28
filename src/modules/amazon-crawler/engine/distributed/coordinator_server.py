@@ -2735,6 +2735,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                         seo_cli.online[client_id] = {"key": signing_key, "audit": message.get("draftAuditVersion") == 1, "name": str(hello.get("displayName") or client_id)[:200],
                                                      "chrome": sales_collection.profiles(message.get("xrayProfiles")) if (message.get("capabilities") or {}).get("amazon") else [],
                                                      "chromeReady": message.get("xrayReady") is True,
+                                                     "etsyChrome": sales_collection.profiles(message.get("heyEtsyProfiles")),
+                                                     "etsyReady": message.get("heyEtsyReady") is True,
                                                      "models": models, "efforts": efforts}
                     else:
                         seo_cli.online.pop(client_id, None)

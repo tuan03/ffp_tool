@@ -4,15 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from uuid import uuid4
 
 from .client_setup import read_setup_payload, save_setup_payload, server_setup_config_path
+from .heyetsy_agent import installed_profiles, read_listing
 from .sales_export_audit import audit_export
+from .xray_shell import driver_commands, run_driver
 
-PAUSES = {"CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
+PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT","CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
           "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
           "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING", "POWERSHELL_7_REQUIRED",
           "AGENT_PAUSED", "WORKER_ERROR"}
@@ -56,28 +57,44 @@ def selected_profile(server):
     return None
 
 
-def _command(name, folder):
+def etsy_profile(server):
+    if os.name != "nt" or not server:
+        return None
+    try:
+        selected = read_setup_payload(server_setup_config_path(server).with_suffix(".heyetsy.json")).get("profile")
+    except (ValueError, OSError):
+        return None
+    if not selected:
+        return None
+    profiles = chrome_profiles()
+    chosen = next((p for p in installed_profiles(profiles) if p["id"] == selected), None)
+    if chosen and sum(p["name"].casefold() == chosen["name"].casefold() for p in profiles) == 1:
+        return chosen
+    return None
+
+
+def _driver() -> Path:
     root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[5]
-    script = root / "scripts/export-xray.ps1"
-    shell = shutil.which("pwsh.exe")
-    if not shell or not script.is_file():
-        raise ValueError("POWERSHELL_7_REQUIRED")
-    return [shell, "-NoProfile", "-NonInteractive", "-File", str(script), "-ProfileName", name,
-            "-Downloads", str(folder), "-AgentMode"]
+    return root / "scripts/export-xray.ps1"
+
+
+def _arguments(name: str, folder: Path) -> list[str]:
+    return ["-ProfileName", name, "-Downloads", str(folder), "-AgentMode"]
 
 
 def check_profile(name: str) -> str:
     try:
-        run = subprocess.run([*_command(name, Path.home() / "Downloads"), "-CheckOnly"],
-                             timeout=15, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        run = run_driver(_driver(), [*_arguments(name, Path.home() / "Downloads"), "-CheckOnly"], timeout=15)
         code = run.stdout.decode("ascii", errors="ignore").strip()
         if run.returncode == 0:
             return "INACTIVE_TAB" if code == "INACTIVE_TAB" else "PINNED"
+        if b"PSSecurityException" in (run.stderr or b""):
+            return "XRAY_SCRIPT_BLOCKED"
         return code if code in {"AGENT_BUSY", "CHROME_PROFILE", "PIN_HELIUM"} else "CHROME_ACCESS"
     except subprocess.TimeoutExpired:
         return "TIMEOUT"
     except (OSError, ValueError) as exc:
-        return "POWERSHELL_7_REQUIRED" if str(exc) == "POWERSHELL_7_REQUIRED" else "CHROME_ACCESS"
+        return str(exc) if str(exc) in {"POWERSHELL_UNAVAILABLE", "XRAY_SCRIPT_MISSING"} else "CHROME_ACCESS"
 
 
 async def read_export_status(stream, on_captcha):
@@ -113,14 +130,21 @@ async def run_export(name, asin, multiple, on_captcha):
         raise ValueError("CHECK_SAVE_DIALOG")
     token = uuid4().hex
     owned = folder / f"Helium_10_Xray_{asin}_{token}.csv"
-    command = [*_command(name, folder), "-Asin", asin, "-ExportToken", token]
+    arguments = [*_arguments(name, folder), "-Asin", asin, "-ExportToken", token]
     if multiple:
-        command.append("-RequireVariations")
+        arguments.append("-RequireVariations")
     before = set(folder.glob("Helium_10_Xray_*.csv"))
     if owned in before:
         raise ValueError("CHECK_SAVE_DIALOG")
-    process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    for command in driver_commands(_driver(), arguments):
+        try:
+            process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+            break
+        except (FileNotFoundError, PermissionError):
+            continue
+    else:
+        raise ValueError("POWERSHELL_UNAVAILABLE")
     try:
         code = await read_export_status(process.stdout, on_captcha)
         await asyncio.wait_for(process.wait(), 5)
@@ -170,19 +194,22 @@ class XrayWorker:
     async def start(self, work):
         header = {k: work.get(k) for k in ("id", "ticket", "index")}
         groups = work.get("groups")
-        profile = await asyncio.to_thread(selected_profile, self.server)
+        etsy = work.get("provider") == "heyetsy"
+        profile = await asyncio.to_thread(etsy_profile if etsy else selected_profile, self.server)
         if self.busy or self.paused():
             reason = "AGENT_BUSY" if self.busy else "AGENT_PAUSED"
         elif not profile or profile["id"] != work.get("profile"):
             reason = "CHROME_PROFILE"
         elif (not isinstance(groups, list) or not groups or not isinstance(header["index"], int)
               or not all(isinstance(g, list) and g for g in groups) or sum(map(len, groups)) > 20000
-              or not all(isinstance(a, str) and re.fullmatch("[A-Z0-9]{10}", a) for g in groups for a in g)):
+              or work.get("provider", "xray") not in ("heyetsy", "xray")
+              or (etsy and any(len(g) != 1 for g in groups))
+              or not all(isinstance(a, str) and re.fullmatch("[0-9]{6,20}" if etsy else "[A-Z0-9]{10}", a) for g in groups for a in g)):
             reason = "WORKER_ERROR"
         else:
             self.lease = header["id"], header["ticket"]
             self.index = header["index"]
-            self.task = asyncio.create_task(self.run(groups, profile))
+            self.task = asyncio.create_task(self.run(groups, profile, etsy))
             return
         await self.queue.put({"type": "sales_result", **header, "reason": reason})
 
@@ -209,19 +236,25 @@ class XrayWorker:
             self.queue.put_nowait({"type": "sales_captcha", "id": run_id, "ticket": ticket,
                                    "index": self.index, "waiting": waiting})
 
-    async def run(self, groups, profile):
+    async def run(self, groups, profile, etsy=False):
         run_id, ticket = self.lease
         for group in groups:
             frame = {"type": "sales_result", "id": run_id, "ticket": ticket, "index": self.index}
             try:
                 if self.paused():
                     raise ValueError("AGENT_PAUSED")
-                if await asyncio.to_thread(selected_profile, self.server) != profile:
+                if await asyncio.to_thread(etsy_profile if etsy else selected_profile, self.server) != profile:
                     raise ValueError("CHROME_PROFILE")
-                raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha)
-                metrics, reason = await asyncio.to_thread(group_metrics, raw, group)
+                if etsy:
+                    metrics, reason = await read_listing(profile["name"], group[0], self._captcha, read_export_status)
+                else:
+                    raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha)
+                    metrics, reason = await asyncio.to_thread(group_metrics, raw, group)
             except ValueError as error:
-                reason = str(error) if str(error) in PAUSES | {"OTHER_ASIN", "NO_DATA"} else "WORKER_ERROR"
+                reason = str(error) if str(error) in PAUSES | {"OTHER_ASIN", "NO_DATA", "TIMEOUT"} else "WORKER_ERROR"
+                # Older coordinators only accept this wire code for a missing driver or shell.
+                if str(error) in {"POWERSHELL_UNAVAILABLE", "XRAY_SCRIPT_MISSING"}:
+                    reason = "POWERSHELL_7_REQUIRED"
                 metrics = {}
             except Exception:
                 reason, metrics = "WORKER_ERROR", {}

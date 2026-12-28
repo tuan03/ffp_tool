@@ -43,6 +43,17 @@ class SalesAnalysis(Base):
     measured: Mapped[str | None] = mapped_column(String(40))
 
 
+class EtsySalesRow(Base):
+    __tablename__ = "etsy_sales_rows"
+    __table_args__ = (Index("ix_etsy_listing_measured", "listing_id", "measured"),)
+    analysis_id: Mapped[str] = mapped_column(ForeignKey("amazon_sales_analysis_jobs.id", ondelete="CASCADE"), primary_key=True)
+    gid: Mapped[str] = mapped_column(String(100), primary_key=True)
+    listing_id: Mapped[str | None] = mapped_column(String(20))
+    title: Mapped[str] = mapped_column(String(500))
+    measured: Mapped[str | None] = mapped_column(String(40))
+    metrics: Mapped[dict] = mapped_column(JSON_VALUE, default=dict)
+
+
 class SalesMetric(Base):
     __tablename__ = "amazon_sales_metrics"
     analysis_id: Mapped[str] = mapped_column(ForeignKey("amazon_sales_analysis_jobs.id", ondelete="CASCADE"), primary_key=True)

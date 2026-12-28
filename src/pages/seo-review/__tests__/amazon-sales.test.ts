@@ -3,6 +3,15 @@ import test from "node:test";
 
 import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets, summarizeSalesScope, xrayPages } from "../amazon-sales";
 
+test("Etsy and Amazon use independent Draft cohorts and explicit selections", () => {
+  const rows = [{ gid: "a", source: "amazon:B000000001" }, { gid: "e", source: "etsy:123456" }];
+  const etsy = summarizeSalesScope(rows, ["a", "e"], () => true, "etsy");
+  assert.deepEqual(etsy.selection, ["e"]);
+  assert.deepEqual(etsy.filtered, ["e"]);
+  assert.deepEqual(summarizeSalesScope(rows, [], () => false, "etsy").filtered, []);
+  assert.deepEqual(summarizeSalesScope(rows, ["a"], () => true, "etsy").selection, []);
+});
+
 test("threshold filters exclude missing sales values but include zero sales", () => {
   const row = { units: 0, revenue: 0, trend: null };
   const defaults = { units: "0", revenue: "", trend: "" };

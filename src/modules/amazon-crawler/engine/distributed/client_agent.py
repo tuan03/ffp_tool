@@ -31,7 +31,7 @@ from .machine_cli import RUNNERS, CliError, REASONS, inspect_cli, load_preferenc
 from .discovery_worker import perform as perform_discovery
 from .seo_cli_runner import perform as perform_seo_cli
 from .seo_cli_identity import prove as prove_seo_identity
-from .xray_agent import XrayWorker, selected_profile
+from .xray_agent import XrayWorker, etsy_profile, selected_profile
 from ..proxy_profiles import resolve_proxy_assignments
 from ..cache import RawFamilyCache
 from ..process_crawler import ProcessCrawler
@@ -1671,8 +1671,11 @@ class DistributedCrawlerAgent:
             executing_task_ids = set(self.executing_task_ids)
             running = self._current_tasks_snapshot()
             chrome = await asyncio.to_thread(selected_profile, self.config.server_url)
+            etsy = await asyncio.to_thread(etsy_profile, self.config.server_url)
             await self.outbound_queue.put({
                 "type": "heartbeat",
+                "heyEtsyProfiles": [etsy] if etsy else [],
+                "heyEtsyReady": bool(etsy and not self._paused and not self._xray.busy and self._recovery_complete),
                 "xrayProfiles": [chrome] if chrome else [],
                 "xrayReady": bool(chrome and not self._paused and not self._xray.busy and self._recovery_complete),
                 "discoveryRelevance": True,

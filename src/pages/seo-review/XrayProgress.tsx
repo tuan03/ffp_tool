@@ -15,7 +15,7 @@ const reasons: Record<string, string> = {
   XRAY_ENTRY_MISSING: "Kiểm tra đăng nhập Helium 10 và quyền mở Xray.",
   PIN_HELIUM: "Ghim Helium 10 trên thanh công cụ Chrome.",
   XRAY_NOT_READY: "Xray chưa tải xong. Kiểm tra tiện ích trong Chrome.",
-  POWERSHELL_7_REQUIRED: "Kiểm tra PowerShell 7 và phiên bản Windows Agent.",
+  POWERSHELL_7_REQUIRED: "Mở cấu hình Windows Agent và bấm Kiểm tra Helium 10 để xem lỗi PowerShell hoặc bộ cài.",
   DAY_CHANGED: "Đã sang ngày báo cáo mới theo UTC. Hãy tạo lô mới.",
   CHECK_SAVE_DIALOG: "Kiểm tra hộp thoại lưu CSV và thư mục Downloads.",
   NO_NEW_EXPORT: "Chưa nhận được CSV mới trong Downloads.",

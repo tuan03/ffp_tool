@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 # One interactive export. Never change Chrome settings or retry an export.
 param(
     [ValidatePattern('^[A-Z0-9]{10}$')][string]$Asin,

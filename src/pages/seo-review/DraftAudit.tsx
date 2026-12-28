@@ -4,6 +4,7 @@ import { z } from "zod";
 import { AmazonAsinLink } from "../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../shared/components/AppIcon";
 
+import { EtsySalesPanel } from "./EtsySalesPanel";
 import { AmazonSalesPanel } from "./AmazonSalesPanel";
 import type { SalesView } from "./AmazonSalesPanel";
 import { summarizeSalesScope } from "./amazon-sales";
@@ -337,7 +338,20 @@ export function DraftAudit({
   const [lane, setLane] = useState("");
   const [count, setCount] = useState(30);
   const [search, setSearch] = useState("");
-  const [origin, setOrigin] = useState("");
+  const sourceKey = "ffp:draft-source:" + store;
+  const [origin, setOrigin] = useState(() => {
+    try {
+      const saved = localStorage.getItem(sourceKey);
+      return saved === "amazon" || saved === "etsy" ? saved : "";
+    } catch { return ""; }
+  });
+  const [salesSource, setSalesSource] = useState<"amazon" | "etsy">("amazon");
+  const [chooseSource, setChooseSource] = useState<"history" | "analyze">();
+  const sourceDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (chooseSource && !sourceDialog.current?.open) sourceDialog.current?.showModal();
+  }, [chooseSource]);
+  const SalesPanel = salesSource === "etsy" ? EtsySalesPanel : AmazonSalesPanel;
   const [status, setStatus] = useState("draft");
   const [syncFilter, setSyncFilter] = useState<SyncDateFilter>({ preset: "all" });
   const syncDates = getSyncDates(syncFilter, new Date());
@@ -496,14 +510,16 @@ export function DraftAudit({
     catalog: all, shopify: live, filter: status, hasShopifyError: liveError,
   });
   const searchTerm = search.trim().toLowerCase();
-  const matchesFilters = (row: Row) =>
+  const matchesSearch = (row: Row) =>
     matchesSyncDates(row.synced, syncDates) &&
-    row.source.toLowerCase().includes(origin) &&
     (!searchTerm || [row.title, row.gid, row.source, ...(row.report.collections ?? [])]
       .join(" ")
       .toLowerCase()
       .includes(searchTerm));
-  const filteredDrafts = inDraft.filter(matchesFilters);
+  const matchesOrigin = (row: Row) => !origin || row.source.toLowerCase().startsWith(origin + ":");
+  const matchesFilters = (row: Row) => matchesOrigin(row) && matchesSearch(row);
+  const matchingDrafts = inDraft.filter(matchesSearch);
+  const filteredDrafts = matchingDrafts.filter(matchesOrigin);
   const buckets = [
     ["draft", "Draft", filteredDrafts.length],
     ["waiting", "Chờ duyệt", filteredDrafts.filter((r) => ["waiting", "stale", "busy"].includes(state(r))).length],
@@ -523,8 +539,15 @@ export function DraftAudit({
   const eligible = visible.filter((r) => !["busy", "excluded", "uncertain"].includes(state(r)) && !savingGids[r.gid]);
   const selectedIds = new Set(selection);
   const selected = eligible.filter((r) => selectedIds.has(r.gid));
-  const salesScope = summarizeSalesScope(visible, selection, (gid) => live?.get(gid)?.status === "DRAFT");
-  const salesCount = salesScope[salesScope.defaultMode].length;
+  const isLiveDraft = (gid: string) => live?.get(gid)?.status === "DRAFT";
+  const scopes = {
+    amazon: summarizeSalesScope(visible, selection, isLiveDraft, "amazon"),
+    etsy: summarizeSalesScope(visible, selection, isLiveDraft, "etsy"),
+  };
+  const salesScope = scopes[salesSource];
+  const amazonCount = scopes.amazon[scopes.amazon.defaultMode].length;
+  const etsyCount = scopes.etsy[scopes.etsy.defaultMode].length;
+  const salesCount = amazonCount + etsyCount;
   const salesBlocked = !live || liveError || loadingLive || busy || Object.keys(savingGids).length > 0;
   const pending = eligible.filter((r) => ["waiting", "stale"].includes(state(r)));
   const hasAutoApplicableProposal = (row: Row) =>
@@ -554,7 +577,7 @@ export function DraftAudit({
   const byGid = new Map<string, Row>();
   if (isSalesOpen) {
     for (const row of all) {
-      if (!row.source.toLowerCase().startsWith("amazon:")) continue;
+      if (!row.source.toLowerCase().startsWith(salesSource + ":")) continue;
       const key = state(row);
       byGid.set(row.gid, row);
       salesCards.set(row.gid, {
@@ -596,8 +619,23 @@ export function DraftAudit({
     setPage(1);
   }
 
-  function handleOpenSales() {
-    setSalesView(salesScope.defaultMode);
+  function changeOrigin(next: string) {
+    setOrigin(next);
+    setSelection([]);
+    setPage(1);
+    setFocus("");
+    try { localStorage.setItem(sourceKey, next); } catch { /* Storage may be disabled. */ }
+  }
+
+  function handleOpenSales(action: "analyze" | "history", source?: "amazon" | "etsy") {
+    if (!source && !origin && (action === "history" || (amazonCount && etsyCount))) {
+      setChooseSource(action);
+      return;
+    }
+    const next = source ?? (origin === "etsy" || (!origin && etsyCount) ? "etsy" : "amazon");
+    setChooseSource(undefined);
+    setSalesSource(next);
+    setSalesView(action === "history" ? "history" : scopes[next].defaultMode);
     setNotice("");
     reload();
   }
@@ -1562,8 +1600,14 @@ export function DraftAudit({
               </div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center">
-                  <AmazonAsinLink asin={sourceId} amazon={isAmazon} />
-                  {isAmazon && <CopyProductId asin={sourceId} />}
+                  {row.source.toLowerCase().startsWith("etsy:") && /^[0-9]{6,20}$/.test(sourceId) ? <>
+                    <a href={"https://www.etsy.com/listing/" + sourceId} target="_blank" rel="noreferrer"
+                      className="text-blue-600 hover:underline">{sourceId}</a>
+                    <CopyProductId listingId={sourceId} />
+                  </> : <>
+                    <AmazonAsinLink asin={sourceId} amazon={isAmazon} />
+                    {isAmazon && <CopyProductId asin={sourceId} />}
+                  </>}
                 </span>
                 <span aria-hidden="true">·</span>
                 <CopyProductId gid={row.gid} />
@@ -1803,8 +1847,8 @@ export function DraftAudit({
       type="button"
       className="inline-flex min-h-8 max-w-full items-center justify-center gap-1.5 rounded-lg bg-[#6043a3] px-3 text-xs font-semibold text-white tabular-nums shadow-2xs transition enabled:hover:bg-[#50358f] focus-visible:outline-offset-2 focus-visible:outline-[#6043a3] disabled:cursor-not-allowed disabled:opacity-45 max-sm:w-full dark:bg-[#7455ba]"
       disabled={salesBlocked || !salesCount}
-      title={selection.length ? "Chỉ phân tích Draft Amazon đã chọn trong bộ lọc" : "Phân tích Draft Amazon trên tất cả các trang khớp bộ lọc"}
-      onClick={handleOpenSales}
+      title={selection.length ? "Chỉ phân tích Draft đã chọn trong bộ lọc" : "Phân tích Draft trên tất cả các trang khớp bộ lọc"}
+      onClick={() => handleOpenSales("analyze")}
     >
       <AppIcon name="chart" className="size-4" />
       Phân tích bán chạy ({live ? salesCount : "–"})
@@ -1831,7 +1875,7 @@ export function DraftAudit({
         </p>
       )}
         <fieldset className="min-w-0" hidden={!isSalesOpen} disabled={busy || Object.keys(savingGids).length > 0}>
-          <AmazonSalesPanel
+          <SalesPanel
             store={store}
             request={request}
             view={salesView}
@@ -1857,6 +1901,35 @@ export function DraftAudit({
           />
         </fieldset>
       {!isSalesOpen && <>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Nguồn Draft">
+        {([["", "Tất cả"], ["amazon", "Amazon"], ["etsy", "Etsy"]] as const).map(([key, label]) => (
+          <button key={label} type="button" aria-pressed={origin === key} disabled={busy}
+            onClick={() => { if (origin !== key) changeOrigin(key); }}
+            className={"rounded-lg border px-3 py-1.5 text-sm font-medium " + (origin === key
+              ? "border-blue-500 bg-blue-50 text-blue-700 dark:bg-blue-950 dark:text-blue-200"
+              : "border-slate-200 hover:border-blue-400 dark:border-slate-700")}>
+            {label} <span className="ml-1 tabular-nums">{live ? matchingDrafts.filter((row) =>
+              !key || row.source.toLowerCase().startsWith(key + ":")).length : "–"}</span>
+          </button>
+        ))}
+        <button type="button" className={quiet + " ml-auto"} disabled={busy} onClick={() => handleOpenSales("history")}>
+          Lịch sử phân tích
+        </button>
+      </div>
+      {chooseSource && <dialog ref={sourceDialog} aria-label="Chọn nguồn phân tích" onCancel={() => setChooseSource(undefined)}
+        className="backdrop:bg-slate-950/30 fixed inset-0 z-50 m-auto w-full max-w-md rounded-xl border border-slate-200 bg-white p-5 text-inherit shadow-xl shadow-slate-950/20 dark:border-slate-700 dark:bg-slate-900">
+        <h3 className="mb-1 font-semibold">{chooseSource === "history" ? "Lịch sử phân tích" : "Chọn nguồn phân tích"}</h3>
+        <p className={sub}>Mỗi nguồn có bảng xếp hạng và Top riêng.</p>
+        {(["amazon", "etsy"] as const).map((source) => {
+          const total = source === "amazon" ? amazonCount : etsyCount;
+          return <button key={source} type="button" disabled={chooseSource === "analyze" && !total}
+            className={button + " mt-3 w-full justify-between"} onClick={() => handleOpenSales(chooseSource, source)}>
+            {source === "amazon" ? "Amazon · Helium 10" : "Etsy · HeyEtsy"}
+            {chooseSource === "analyze" && <span>{total} mẫu</span>}
+          </button>;
+        })}
+        <button type="button" className={quiet + " mt-3"} onClick={() => setChooseSource(undefined)}>Hủy</button>
+      </dialog>}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
@@ -1963,25 +2036,7 @@ export function DraftAudit({
                 <option value="all">Tất cả bản ghi FFP</option>
               </select>
             </label>
-            <label className="space-y-1">
-              <span className={sub + " block"}>Nguồn</span>
-              <select
-                className={input}
-                value={origin}
-                onChange={(e) => {
-                  setOrigin(e.target.value);
-                  setPage(1);
-                }}
-              >
-                <option value="">Tất cả</option>
-                <option value="amazon">Amazon</option>
-                <option value="etsy">Etsy</option>
-              </select>
-            </label>
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              <button type="button" className={button} disabled={busy} onClick={() => setSalesView("history")}>
-                Lịch sử phân tích
-              </button>
               <button type="button" className={button} onClick={showHistory}>
                 Lịch sử SEO
               </button>
@@ -2099,7 +2154,7 @@ export function DraftAudit({
                 Đã chọn {selected.length} sản phẩm
               </span>
               <CopyProductId gids={selected.map((row) => row.gid)} />
-              {salesCount < selected.length && <span className={sub}>{salesCount} Amazon</span>}
+              {salesCount < selected.length && <span className={sub}>{salesCount} có thể phân tích</span>}
               <button
                 type="button"
                 className="min-h-8 px-1 font-medium text-slate-500 hover:text-slate-900 hover:underline dark:text-slate-400 dark:hover:text-slate-100"

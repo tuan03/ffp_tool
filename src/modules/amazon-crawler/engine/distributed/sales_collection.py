@@ -10,10 +10,24 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from .amazon_sales_models import SalesAnalysis, SalesCollection, SalesMetric, SalesRanking
+from .amazon_sales_models import EtsySalesRow, SalesAnalysis, SalesCollection, SalesMetric, SalesRanking
 from .helium_report import merge_metric
 from .sales_ranking import rank_rows
 from .seo_cli_models import SeoCliGrant
+
+
+class SalesScope(BaseModel):
+    mode: Literal["filtered", "selection"] = "selection"
+    since: str = Field(default="", max_length=10)
+    until: str = Field(default="", max_length=10)
+    status: str = Field(default="draft", max_length=30)
+    search: str = Field(default="", max_length=250)
+
+
+class SalesRequest(BaseModel):
+    gids: list[str] = Field(min_length=1, max_length=5000)
+    scope: SalesScope = Field(default_factory=SalesScope)
+    reuse: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class CollectionRequest(BaseModel):
@@ -33,13 +47,15 @@ def profiles(values):
             and re.fullmatch(r"Default|Profile [0-9]{1,6}", v["id"])]
 
 
-def machines(service, db):
+def machines(service, db, etsy=False):
+    key_profiles = "etsyChrome" if etsy else "chrome"
+    key_ready = "etsyReady" if etsy else "chromeReady"
     grants = dict(db.execute(select(SeoCliGrant.agent, SeoCliGrant.public_key)).all())
     busy = set(db.scalars(select(SalesCollection.active_agent).where(SalesCollection.active_agent.is_not(None))))
-    return [{"agent": key, "name": m["name"], "profiles": profiles(m.get("chrome")), "busy": key in busy,
-             "ready": bool(m.get("chromeReady", True))}
+    return [{"agent": key, "name": m["name"], "profiles": profiles(m.get(key_profiles)), "busy": key in busy,
+             "ready": bool(m.get(key_ready, not etsy))}
             for key, m in list(service.online.items())
-            if key in grants and grants[key] == m["key"] and profiles(m.get("chrome"))]
+            if key in grants and grants[key] == m["key"] and profiles(m.get(key_profiles))]
 
 
 def progress(job):
@@ -76,6 +92,20 @@ def _recent(db, run, ids, now):
     return recent
 
 
+def _recent_etsy(db, run, ids, now):
+    # A cached row keeps the original measurement timestamp across subsequent runs.
+    recent = {}
+    if ids:
+        query = select(EtsySalesRow.listing_id, EtsySalesRow.metrics, EtsySalesRow.measured).join(SalesAnalysis).where(
+            SalesAnalysis.store == run.store, SalesAnalysis.id != run.id, EtsySalesRow.listing_id.in_(ids),
+            EtsySalesRow.measured.between((now - timedelta(hours=1)).isoformat(), now.isoformat())
+        ).order_by(EtsySalesRow.measured.desc())
+        for key, metrics, measured in db.execute(query):
+            if "orders24h" in metrics:
+                recent.setdefault(key, (metrics, measured))
+    return recent
+
+
 def _pause(job, reason=""):
     job.active_agent = None
     job.state = {**job.state, "status": "paused", "reason": reason, "ticket": "", "waitingCaptcha": False}
@@ -91,22 +121,35 @@ def configure(service, db, run, rows, values, body):
         return job, stop
     if job and job.active_agent:
         raise HTTPException(409, "Lô này đã được giao cho máy xử lý.")
-    machine = next((m for m in machines(service, db) if m["agent"] == body.agent), None)
+    etsy = run.marketplace == "ETSY"
+    machine = next((m for m in machines(service, db, etsy) if m["agent"] == body.agent), None)
     if not machine or not any(p["id"] == body.profile for p in machine["profiles"]):
         raise HTTPException(409, "Kiểm tra quyền SEO của máy và profile Chrome đã chọn.")
     if machine["busy"] or not machine["ready"]:
         raise HTTPException(409, "Máy đang bận hoặc đã tạm dừng nhận việc.")
     now = datetime.now(timezone.utc)
     day = now.date().isoformat()
-    if run.imported and (run.source != "xray" or run.as_of != day):
+    if not etsy and run.imported and (run.source != "xray" or run.as_of != day):
         raise HTTPException(409, "Khác nguồn hoặc ngày chốt dữ liệu. Hãy tạo lô mới.")
     if body.action == "resume" and (not job or job.state["status"] != "paused"):
         raise HTTPException(409, "Không có phiên đang tạm dừng.")
-    eligible = _eligible(rows)
-    if len(eligible) > 20000:
-        raise HTTPException(422, "Mỗi phiên Chrome hỗ trợ tối đa 20.000 ASIN. Hãy chia nhỏ lô.")
-    recent = _recent(db, run, eligible.keys() - values.keys(), now) if body.cache and body.action != "resume" else {}
-    if recent:
+    if etsy:
+        eligible = {row.listing_id: row.listing_id for row in rows if row.listing_id}
+        values = {r.listing_id: r.metrics for r in rows if "orders24h" in r.metrics}
+        recent = {}
+        if body.cache and body.action == "start":
+            recent = _recent_etsy(db, run, eligible.keys() - values.keys(), now)
+            for row in rows:
+                if row.listing_id in recent:
+                    row.metrics, row.measured = recent[row.listing_id]
+                    values[row.listing_id] = row.metrics
+            run.covered = sum("orders24h" in row.metrics for row in rows)
+    else:
+        eligible = _eligible(rows)
+        if len(eligible) > 20000:
+            raise HTTPException(422, "Mỗi phiên Chrome hỗ trợ tối đa 20.000 ASIN. Hãy chia nhỏ lô.")
+        recent = _recent(db, run, eligible.keys() - values.keys(), now) if body.cache and body.action != "resume" else {}
+    if not etsy and recent:
         for asin, (metric, at) in recent.items():
             db.add(SalesMetric(analysis_id=run.id, asin=asin, values=metric))
             values[asin] = metric
@@ -118,9 +161,9 @@ def configure(service, db, run, rows, values, body):
         groups, index = previous["groups"], previous["index"]
     else:
         families = {}
-        for asin, parent in sorted(eligible.items()):
-            if values.get(asin, {}).get("units") is None:
-                families.setdefault(parent, []).append(asin)
+        for product_id, parent in sorted(eligible.items()):
+            if values.get(product_id, {}).get("orders24h" if etsy else "units") is None:
+                families.setdefault(parent, []).append(product_id)
         groups, index = list(families.values()), 0
     ticket = str(uuid4())
     state = {"agent": body.agent, "name": machine["name"], "profile": body.profile,
@@ -135,7 +178,7 @@ def configure(service, db, run, rows, values, body):
     db.flush()
     if not groups:
         return job, None
-    return job, {"type": "sales_assignment", "id": run.id, "ticket": ticket,
+    return job, {"type": "sales_assignment", **({"provider": "heyetsy"} if etsy else {}), "id": run.id, "ticket": ticket,
                  "profile": body.profile, "mode": body.mode, "groups": groups[index:], "index": index}
 
 
@@ -148,7 +191,7 @@ def disconnect(service, agent=None):
             _pause(job, "DISCONNECTED")
 
 
-PAUSE_REASONS = {"CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
+PAUSE_REASONS = {"HEYETSY_LIMIT", "HEYETSY_MISSING","CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
                  "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
                  "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING", "POWERSHELL_7_REQUIRED",
                  "DISCONNECTED", "AGENT_PAUSED", "CHROME_CLOSED", "WORKER_ERROR", "DAY_CHANGED"}
@@ -168,6 +211,35 @@ def _valid_metrics(metrics, group):
                     or type(val) not in (int, float) or abs(val) > 1e13 or not isfinite(val)
                     or (val < 0 and key != "trend") or (key == "rating" and val > 5)):
                 return False
+    return True
+
+
+def _receive_etsy(db, run, job, incoming, listing, reason):
+    if not isinstance(incoming, dict) or incoming.keys() - {listing} or (reason and reason not in GROUP_REASONS):
+        return False
+    metrics = incoming.get(listing, {})
+    if not isinstance(metrics, dict) or metrics.keys() - {"orders24h", "daily", "totalOrders"}:
+        return False
+    for key, value in metrics.items():
+        if type(value) not in (int, float) or not 0 <= value <= 1e13 or (key != "daily" and type(value) != int):
+            return False
+    state = job.state
+    errors = dict(state["errors"])
+    now = datetime.now(timezone.utc).isoformat()
+    for row in db.scalars(select(EtsySalesRow).where(
+            EtsySalesRow.analysis_id == run.id, EtsySalesRow.listing_id == listing)):
+        if "orders24h" in metrics and "orders24h" not in row.metrics:
+            run.covered += 1
+        row.metrics, row.measured = metrics, now
+    if "orders24h" not in metrics:
+        errors[listing] = reason or "NO_DATA"
+    run.measured = now
+    index = state["index"] + 1
+    done = index == len(state["groups"])
+    job.state = {**state, "index": index, "errors": errors, "waitingCaptcha": False,
+                 "status": "done" if done else "running"}
+    if done:
+        job.active_agent = None
     return True
 
 
@@ -205,6 +277,8 @@ def receive_results(service, agent, payload):
             return True
         group = state["groups"][index]
         incoming = payload.get("metrics")
+        if run.marketplace == "ETSY":
+            return _receive_etsy(db, run, job, incoming, group[0], reason)
         if not _valid_metrics(incoming, group) or (reason and reason not in GROUP_REASONS):
             return False
         now = datetime.now(timezone.utc)

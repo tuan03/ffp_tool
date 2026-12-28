@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { AppIcon } from "../../shared/components/AppIcon";
 
-type Props = { gid: string } | { gids: readonly string[] } | { asin: string };
+type Props = { gid: string } | { gids: readonly string[] } | { asin: string } | { listingId: string };
 
 export function shopifyProductIds(gids: readonly string[]): string {
   const ids = new Set<string>();
@@ -17,8 +17,8 @@ export function shopifyProductIds(gids: readonly string[]): string {
 export function CopyProductId(props: Props): React.JSX.Element | null {
   const bulk = "gids" in props;
   const source = "asin" in props;
-  const value = source ? props.asin : shopifyProductIds(bulk ? props.gids : [props.gid]);
-  const label = source ? "ASIN" : "ID Shopify";
+  const value = "listingId" in props ? props.listingId : source ? props.asin : shopifyProductIds(bulk ? props.gids : [props.gid]);
+  const label = "listingId" in props ? "Listing ID" : source ? "ASIN" : "ID Shopify";
   const action = "Sao chép " + label + (bulk ? " đã chọn" : " " + value);
   const [feedback, setFeedback] = useState<{ value: string; copied: boolean }>();
   const current = feedback?.value === value ? feedback : undefined;

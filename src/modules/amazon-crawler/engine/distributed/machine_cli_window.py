@@ -6,7 +6,8 @@ from tkinter import filedialog, ttk
 
 from .discovery_ai import executable, local_catalog
 from .machine_cli import REASONS, RUNNERS, inspect_cli, load_preferences, preferences_path, resolve_binary, save_preferences
-from .xray_agent import check_profile, chrome_profiles, save_profile, selected_profile
+from .heyetsy_agent import check_etsy, installed_profiles, save_etsy_profile
+from .xray_agent import check_profile, chrome_profiles, etsy_profile, save_profile, selected_profile
 
 CHROME_CHECK_MESSAGES = {
     "PINNED": "Đã thấy Helium 10. Agent sẽ kiểm tra đăng nhập và hạn mức khi chạy Xray.",
@@ -15,7 +16,9 @@ CHROME_CHECK_MESSAGES = {
     "CHROME_PROFILE": "Mở đúng một cửa sổ Chrome cho profile đã chọn rồi thử lại.",
     "PIN_HELIUM": "Hãy ghim Helium 10 lên thanh công cụ Chrome rồi thử lại.",
     "AGENT_BUSY": "Máy đang chạy Xray. Hãy đợi nhóm hiện tại hoàn tất rồi thử lại.",
-    "POWERSHELL_7_REQUIRED": "Kiểm tra PowerShell 7 và bộ cài Windows Agent.",
+    "POWERSHELL_UNAVAILABLE": "Không mở được PowerShell 7 hoặc Windows PowerShell 5.1 trên máy này.",
+    "XRAY_SCRIPT_MISSING": "Thiếu export-xray.ps1. Hãy giải nén lại toàn bộ gói Windows Agent.",
+    "XRAY_SCRIPT_BLOCKED": "Windows chặn script Xray. Hãy nhờ quản trị viên kiểm tra quyền chạy script.",
 }
 
 
@@ -80,14 +83,41 @@ class MachineCliWindow(tk.Toplevel):
         self.chrome_check = ttk.Button(chrome, text="Kiểm tra Helium 10", command=self.check_chrome)
         self.chrome_check.grid(row=0, column=1, padx=8)
         ttk.Label(chrome, textvariable=self.chrome_note, wraplength=570).grid(row=1, column=0, columnspan=2, sticky="w")
+        etsy = ttk.LabelFrame(self, text="HeyEtsy · Phân tích bán chạy", padding=10)
+        etsy.grid(row=3, column=0, sticky="ew", padx=12, pady=5)
+        self.etsy_profiles = installed_profiles(self.profiles)
+        saved = etsy_profile(server)
+        self.etsy = ttk.Combobox(etsy, state="readonly", width=32, values=[
+            "Tắt HeyEtsy trên máy này", *(f'{p["name"]} · {p["id"]}' for p in self.etsy_profiles)])
+        self.etsy.current(next((i for i, p in enumerate(self.etsy_profiles, 1) if p == saved), 0))
+        self.etsy.grid(row=0, column=0, sticky="w")
+        self.etsy_note = tk.StringVar(self, value="Chọn profile, mở một listing Etsy để kiểm tra rồi lưu cấu hình."
+                                     if self.etsy_profiles else "Chưa tìm thấy HeyEtsy trong Chrome.")
+        self.etsy.bind("<<ComboboxSelected>>", lambda _: self.etsy_note.set("Lưu cấu hình để áp dụng cho server này."))
+        self.etsy_check = ttk.Button(etsy, text="Kiểm tra HeyEtsy", command=self.check_heyetsy)
+        self.etsy_check.grid(row=0, column=1, padx=8)
+        ttk.Label(etsy, textvariable=self.etsy_note, wraplength=570).grid(row=1, column=0, columnspan=2, sticky="w")
         footer = ttk.Frame(self, padding=10)
-        footer.grid(row=3, column=0, sticky="ew")
+        footer.grid(row=4, column=0, sticky="ew")
         ttk.Label(footer, text="CLI mặc định cho SEO Queue").pack(side="left")
         ttk.Combobox(footer, state="readonly", values=RUNNERS, width=9, textvariable=self.default).pack(side="left", padx=8)
         ttk.Button(footer, text="Lưu cấu hình", command=self.save).pack(side="right")
         self.notice = ttk.Label(self, text="", padding=(12, 4))
-        self.notice.grid(row=4, column=0, sticky="w")
+        self.notice.grid(row=5, column=0, sticky="w")
         self.after(100, self.poll)
+
+    def check_heyetsy(self):
+        index = self.etsy.current()
+        if index <= 0:
+            self.etsy_note.set("Chọn profile Chrome có HeyEtsy.")
+            return
+        name = self.etsy_profiles[index - 1]["name"]
+        self.etsy_check.configure(state="disabled")
+        self.etsy_note.set("Đang kiểm tra số liệu HeyEtsy trên tab Etsy (tối đa 15 giây)…")
+
+        def check():
+            self.results.put(("heyetsy", index, None, check_etsy(name)))
+        Thread(target=check, daemon=True).start()
 
     def check_chrome(self):
         index = self.chrome.current()
@@ -153,6 +183,19 @@ class MachineCliWindow(tk.Toplevel):
                 runner, generation, selection, result = self.results.get_nowait()
             except Empty:
                 break
+            if runner == "heyetsy":
+                self.etsy_check.configure(state="normal")
+                if generation == self.etsy.current():
+                    self.etsy_note.set({
+                        "READY": "Đã đọc được bảng số liệu HeyEtsy. Lưu cấu hình để nhận lô Etsy.",
+                        "OPEN_LISTING": "Mở một listing Etsy và đợi số liệu HeyEtsy hiển thị rồi kiểm tra lại.",
+                        "AUTH_REQUIRED": "Đăng nhập HeyEtsy trong Chrome rồi thử lại.",
+                        "USER_CHECK": "Hoàn tất xác minh Etsy trong Chrome.",
+                        "AGENT_BUSY": "Máy đang phân tích bán chạy.",
+                        "CHROME_PROFILE": "Mở đúng profile Chrome đã chọn.",
+                        "HEYETSY_LIMIT": "Đã hết lượt HeyEtsy."
+                    }.get(result, "Không đọc được HeyEtsy. Kiểm tra Chrome và gói Windows Agent."))
+                continue
             if runner == "xray":
                 self.chrome_check.configure(state="normal")
                 if generation == self.chrome.current():
@@ -184,6 +227,8 @@ class MachineCliWindow(tk.Toplevel):
             index = self.chrome.current()
             if self.server:
                 save_profile(self.server, self.profiles[index - 1]["id"] if index > 0 else "")
+                choice = self.etsy.current()
+                save_etsy_profile(self.server, self.etsy_profiles[choice - 1]["id"] if choice > 0 else "")
             save_preferences(preferences_path(), {**values, "seoDefault": self.default.get()})
             self.notice.configure(text="Đã lưu. Agent sẽ kiểm tra và báo cấu hình cho server.")
         except OSError:

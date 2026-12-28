@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "src/modules/amazon-crawler"))
 
 from engine.distributed.sales_chrome import batch_ids, evaluate_sample
 from engine.distributed.sales_export_audit import audit_export
+from engine.distributed.xray_shell import run_driver
 
 HOST = "com.ffp.amazon_sales_pilot"
 ORIGIN = "chrome-extension://gloaimcgedpdhcpddobcklpjeoapgjdi/"
@@ -138,15 +139,11 @@ def export_with_windows(asin, profile, folder):
         raise ValueError("WINDOWS_REQUIRED")
     driver = Path(__file__).with_name("export-xray.ps1")
     try:
-        run = subprocess.run(
-            ["pwsh.exe", "-NoProfile", "-NonInteractive", "-File", str(driver),
-             "-Asin", asin, "-ProfileName", profile, "-Downloads", str(folder)],
-            capture_output=True, timeout=110, creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        run = run_driver(driver, ["-Asin", asin, "-ProfileName", profile, "-Downloads", str(folder)], timeout=110)
     except subprocess.TimeoutExpired as exc:
         raise ValueError("XRAY_TIMEOUT") from exc
     except OSError as exc:
-        raise ValueError("POWERSHELL_7_REQUIRED") from exc
+        raise ValueError("POWERSHELL_UNAVAILABLE") from exc
     if run.returncode:
         reason = run.stdout.decode("ascii", errors="ignore").strip()
         raise ValueError(reason if re.fullmatch("[A-Z_]{3,60}", reason) else "WINDOWS_UI_FAILED")

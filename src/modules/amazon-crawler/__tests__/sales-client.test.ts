@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createAmazonSalesClient } from "../sales-client";
+import { createAmazonSalesClient, createEtsySalesClient } from "../sales-client";
 
 const scope = { mode: "filtered", status: "draft", search: "", since: "", until: "" } as const;
 const run = {
@@ -11,6 +11,21 @@ const run = {
       reason: "missing", revenue: null, trend: null, entries: [{ asin: "B000000001" }] },
   ],
 };
+
+test("Etsy keeps full listing IDs and zero orders, rejecting Amazon responses", async () => {
+  const listingId = "12345678901234567890";
+  const client = createEtsySalesClient(async (path) => {
+    if (path.endsWith("/wrong")) return run;
+    assert.equal(path, "/drafts/etsy-sales");
+    return { ...run, marketplace: "ETSY", rows: [
+      { gid: "1", title: "Bag", listingId, measured: null, rank: 1, orders24h: 0 },
+    ] };
+  });
+  const etsy = await client.create({ gids: ["1"], scope });
+  assert.equal(etsy.rows[0].listingId, listingId);
+  assert.equal(etsy.rows[0].orders24h, 0);
+  await assert.rejects(client.details("wrong"));
+});
 
 test("ranking uses the store's existing authenticated Review transport and restricts reports to US 30 days", async () => {
   const requests: { path: string; body: unknown }[] = [];

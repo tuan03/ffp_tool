@@ -101,13 +101,8 @@ export interface AmazonSalesClient {
   exportLink: (runId: string, missing: boolean) => string;
 }
 
-export function createAmazonSalesClient(
-  store: string,
-  request: (path: string, body?: unknown) => Promise<unknown>,
-): AmazonSalesClient {
-  const path = "/drafts/amazon-sales";
-  const analysis = (id: string) => path + "/" + encodeURIComponent(id);
-  const download = (id: string) => "/api/v1/operator/seo-cli/" + encodeURIComponent(store) + analysis(id);
+function salesReader(request: (path: string, body?: unknown) => Promise<unknown>) {
+  return read;
   async function read<T>(schema: z.ZodType<T>, endpoint: string, body?: unknown): Promise<T> {
     try {
       const parsed = schema.safeParse(await request(endpoint, body));
@@ -120,6 +115,55 @@ export function createAmazonSalesClient(
     }
     throw new Error("Không đọc được kết quả phân tích. Kiểm tra phiên bản server.");
   }
+}
+
+const etsySummary = summary.pick({ id: true, created: true, total: true, covered: true, scope: true })
+  .extend({ marketplace: z.literal("ETSY") });
+const etsyRun = etsySummary.extend({
+  collection: collection.nullish(),
+  excluded: z.number().optional(),
+  rows: z.array(z.object({
+    gid: z.string(), title: z.string(), listingId: z.string().regex(/^[0-9]{6,20}$/).nullable(),
+    measured: z.string().nullable(), rank: z.number().int().positive().nullable(),
+    orders24h: z.number().int().nonnegative().optional(), daily: z.number().nonnegative().optional(),
+    totalOrders: z.number().int().nonnegative().optional(),
+  })),
+});
+const etsyHistory = z.object({ runs: z.array(etsySummary), more: z.boolean() });
+export type EtsySalesRun = z.infer<typeof etsyRun>;
+export type EtsySalesHistory = z.infer<typeof etsyHistory>;
+
+interface EtsySalesClient {
+  machines: AmazonSalesClient["machines"];
+  create: (batch: Omit<SalesBatch, "reuse">) => Promise<EtsySalesRun>;
+  collect: (id: string, options: Parameters<AmazonSalesClient["collect"]>[1] & { cache?: boolean }) => Promise<EtsySalesRun>;
+  history: (offset: number) => Promise<EtsySalesHistory>;
+  details: (id: string) => Promise<EtsySalesRun>;
+  progress: (id: string) => Promise<z.infer<typeof collection>>;
+}
+
+export function createEtsySalesClient(request: (path: string, body?: unknown) => Promise<unknown>): EtsySalesClient {
+  const path = "/drafts/etsy-sales";
+  const analysis = (id: string) => path + "/" + encodeURIComponent(id);
+  const read = salesReader(request);
+  return {
+    machines: async () => (await read(z.object({ machines: z.array(machine) }), path + "/chrome/machines")).machines,
+    create: (batch) => read(etsyRun, path, batch),
+    collect: (id, options) => read(etsyRun, analysis(id) + "/collect", options),
+    history: (offset) => read(etsyHistory, path + "?offset=" + offset),
+    details: (id) => read(etsyRun, analysis(id)),
+    progress: (id) => read(collection, analysis(id) + "/progress"),
+  };
+}
+
+export function createAmazonSalesClient(
+  store: string,
+  request: (path: string, body?: unknown) => Promise<unknown>,
+): AmazonSalesClient {
+  const path = "/drafts/amazon-sales";
+  const analysis = (id: string) => path + "/" + encodeURIComponent(id);
+  const download = (id: string) => "/api/v1/operator/seo-cli/" + encodeURIComponent(store) + analysis(id);
+  const read = salesReader(request);
   return {
     async machines() {
       const response = await read(z.object({ machines: z.array(machine) }), path + "/chrome/machines");

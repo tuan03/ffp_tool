@@ -33,7 +33,7 @@ const formatDate = (iso: string) => new Date(iso).toLocaleString("vi-VN", { date
 
 export type SalesView = "background" | "results" | "history" | SalesMode;
 
-interface Props {
+export interface SalesPanelProps {
   store: string;
   request: (path: string, body?: unknown) => Promise<unknown>;
   view: SalesView;
@@ -55,7 +55,7 @@ interface Props {
 export function AmazonSalesPanel({
   store, request, view, onViewChange, cards, scope, filters, syncFilter, onSyncFilter,
   blocked, agentPicker, canAssign, onAssign, onPublish, onInspect, onBack,
-}: Props): React.JSX.Element | null {
+}: SalesPanelProps): React.JSX.Element | null {
   const [run, setRun] = useState<SalesRun>();
   const client = createAmazonSalesClient(store, request);
   const [history, setHistory] = useState<SalesHistory>();

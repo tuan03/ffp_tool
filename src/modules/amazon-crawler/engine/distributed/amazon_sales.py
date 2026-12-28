@@ -19,24 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from .amazon_sales_models import SalesAnalysis, SalesCollection, SalesMetric, SalesRanking
 from .amazon_sales_sources import candidates_for, mark_sources
 from .draft_audit import Draft, gateway_call
+from .etsy_sales import etsy_candidates, etsy_details, install_etsy_sales, render_etsy
 from .helium_report import MAX_ROWS, merge_metric, parse_report
-from .sales_collection import CollectionRequest, configure, disconnect, machines, progress
+from .sales_collection import CollectionRequest, SalesRequest, configure, disconnect, machines, progress
 from .sales_ranking import present, rank_rows
 from .seo_cli_gateway import GatewayError
-
-
-class SalesScope(BaseModel):
-    mode: Literal["filtered", "selection"] = "selection"
-    since: str = Field(default="", max_length=10)
-    until: str = Field(default="", max_length=10)
-    status: str = Field(default="draft", max_length=30)
-    search: str = Field(default="", max_length=250)
-
-
-class SalesRequest(BaseModel):
-    gids: list[str] = Field(min_length=1, max_length=5000)
-    scope: SalesScope = Field(default_factory=SalesScope)
-    reuse: str | None = Field(default=None, min_length=1, max_length=36)
 
 
 class ReportFile(BaseModel):
@@ -72,9 +59,9 @@ def _list_row(run):
                 reusable=_reusable(run))
 
 
-def _draft_sources(service, store, gids):
+def _draft_sources(service, store, gids, marketplace="US"):
     with service.sessions() as db:
-        candidates = candidates_for(db, Draft, store, gids)
+        candidates = etsy_candidates(db, store, gids) if marketplace == "ETSY" else candidates_for(db, Draft, store, gids)
 
     # Recheck the current Shopify cards in batches. Don't make network calls while holding DB locks.
     current = []
@@ -93,8 +80,10 @@ def _draft_sources(service, store, gids):
                 snapshot["title"] = (card.get("title") or snapshot["title"])[:500]
                 current.append(snapshot)
     if not current:
-        raise HTTPException(422, "Không có Draft Amazon hợp lệ trong lựa chọn.")
-    mark_sources(current)
+        label = "Etsy" if marketplace == "ETSY" else "Amazon"
+        raise HTTPException(422, f"Không có Draft {label} hợp lệ trong lựa chọn.")
+    if marketplace == "US":
+        mark_sources(current)
     return current
 
 
@@ -128,7 +117,7 @@ def _details(run, rows, metrics):
 
 
 def _load(db, store, run_id, *, lock=False):
-    query = select(SalesAnalysis).where(SalesAnalysis.store == store, SalesAnalysis.id == run_id)
+    query = select(SalesAnalysis).where(SalesAnalysis.store == store, SalesAnalysis.marketplace == "US", SalesAnalysis.id == run_id)
     run = db.scalar(query.with_for_update(read=not lock))
     if run is None:
         raise HTTPException(404, "Không tìm thấy lô phân tích của store này.")
@@ -162,8 +151,12 @@ def install_amazon_sales(router, service, operator, notify=None):
         with service.sessions() as db:
             return {"machines": machines(service, db)}
 
-    def prepare(store, run_id, body):
+    def prepare(store, run_id, body, etsy=False):
         with service.sessions.begin() as db:
+            if etsy:
+                run, rows = etsy_details(db, store, run_id, lock=True)
+                job, message = configure(service, db, run, rows, {}, body)
+                return render_etsy(run, rows, job), job.state["agent"], message
             run, rows, saved = _load(db, store, run_id, lock=True)
             values = {asin: metric.values for asin, metric in saved.items()}
             if body.action in ("start", "retry"):
@@ -174,14 +167,19 @@ def install_amazon_sales(router, service, operator, notify=None):
 
     @router.post(path + "/{run_id}/collect")
     async def collect(store: str, run_id: str, body: CollectionRequest, actor=Depends(operator)):
+        return await dispatch(store, run_id, body, False)
+
+    async def dispatch(store, run_id, body, etsy):
         try:
-            result, agent, message = await asyncio.to_thread(prepare, store, run_id, body)
+            result, agent, message = await asyncio.to_thread(prepare, store, run_id, body, etsy)
         except IntegrityError as exc:
             raise HTTPException(409, "Máy đã nhận lô khác. Hãy chọn lại máy.") from exc
         if message and (not notify or not await notify(agent, message)) and body.action != "pause":
             await asyncio.to_thread(disconnect, service, agent)
             raise HTTPException(409, "Máy vừa mất kết nối. Mở lại lô trong Lịch sử để tiếp tục.")
         return result
+
+    install_etsy_sales(router, service, operator, dispatch, _draft_sources)
 
     @router.post(path)
     def create(store: str, body: SalesRequest, actor=Depends(operator)):
@@ -213,7 +211,7 @@ def install_amazon_sales(router, service, operator, notify=None):
         with service.sessions() as db:
             runs = db.execute(select(SalesAnalysis, SalesCollection.state["status"].as_string())
                               .outerjoin(SalesCollection, SalesAnalysis.id == SalesCollection.analysis_id)
-                              .where(SalesAnalysis.store == store)
+                              .where(SalesAnalysis.store == store, SalesAnalysis.marketplace == "US")
                               .order_by(SalesAnalysis.created.desc()).offset(offset).limit(51)).all()
             return {"runs": [{**_list_row(run), "collectionStatus": status} for run, status in runs[:50]],
                     "more": len(runs) > 50}
@@ -226,7 +224,7 @@ def install_amazon_sales(router, service, operator, notify=None):
             row = db.execute(select(state["status"].as_string(), state["index"].as_integer(),
                                     state["waitingCaptcha"].as_boolean())
                 .join(SalesAnalysis, SalesAnalysis.id == SalesCollection.analysis_id)
-                .where(SalesAnalysis.store == store, SalesAnalysis.id == run_id)).first()
+                .where(SalesAnalysis.store == store, SalesAnalysis.marketplace == "US", SalesAnalysis.id == run_id)).first()
             if row is None:
                 raise HTTPException(404, "Không tìm thấy phiên Xray của store này.")
             return {"status": row[0], "completed": row[1], **({"waitingCaptcha": True} if row[2] else {})}

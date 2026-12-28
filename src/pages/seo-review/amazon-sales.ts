@@ -31,8 +31,9 @@ export function summarizeSalesScope(
   rows: readonly Pick<RankedDraft, "gid" | "source">[],
   selected: readonly string[],
   isDraft: (gid: string) => boolean,
+  source: "amazon" | "etsy" = "amazon",
 ): SalesScope {
-  const filtered = rows.filter((row) => row.source.toLowerCase().startsWith("amazon:") && isDraft(row.gid)).map((row) => row.gid);
+  const filtered = rows.filter((row) => row.source.toLowerCase().startsWith(source + ":") && isDraft(row.gid)).map((row) => row.gid);
   const selection = new Set(selected);
   return {
     filtered,

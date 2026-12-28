@@ -29,6 +29,7 @@ const sourceEntries = [
   "dang-nhap-pinterest.bat",
   "scripts/amazon-crawler-agent.py",
   "scripts/export-xray.ps1",
+  "scripts/read-heyetsy.ps1",
   "scripts/install-agent.ps1",
   "scripts/agent-release-policy.ps1",
   "scripts/install-agent-source.ps1",

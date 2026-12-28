@@ -16,6 +16,7 @@ analysis = Analysis(
     binaries=[],
     datas=[
         (certifi.where(), "certifi"),
+        (str(repository_root / "scripts" / "read-heyetsy.ps1"), "scripts"),
         (str(repository_root / "scripts" / "export-xray.ps1"), "scripts"),
         (str(browser_root), "ms-playwright"),
         (str(brand_assets / "ffp-logo.png"), "public"),
