@@ -5,6 +5,7 @@ from queue import Queue
 from unittest.mock import Mock, patch
 
 from engine.distributed import AGENT_VERSION
+from engine.distributed.chrome_sales import DriverResult
 from engine.distributed.machine_cli import load_preferences, save_preferences, resolve_binary, probe_transport
 from engine.distributed.seo_cli_runner import progress_request
 
@@ -18,25 +19,32 @@ class MachineCliTests(unittest.TestCase):
                 self.skipTest("Windows dashboard requires Tk")
             raise
         window = Mock()
+        window.sales_controls.side_effect = lambda provider: MachineCliWindow.sales_controls(window, provider)
         window.results = Queue()
         window.chrome.current.return_value = 1
+        window.etsy.current.return_value = 1
         window.generations = {"codex": 2}
         window.specs = {}
         window.models = {"codex": (Mock(), Mock())}
         window.messages = {"codex": Mock()}
         window.selection.return_value = {"model": "example"}
         for status, text in [("PINNED", "Đã thấy"), ("TIMEOUT", "quá lâu"), ("PIN_HELIUM", "ghim")]:
-            window.results.put(("xray", 1, None, status))
+            window.results.put(("xray", 1, None, DriverResult(status, steps=["UIA", "CHROME"])))
             window.results.put(("codex", 2, {"model": "example"}, (None, ["example"], {})))
             MachineCliWindow.poll(window)
             self.assertIn(text, window.chrome_note.set.call_args.args[0])
+            self.assertIn("Windows UI Automation · Chrome", window.chrome_note.set.call_args.args[0])
             window.chrome_check.configure.assert_called_with(state="normal")
             window.messages["codex"].set.assert_called_with("Chọn model và kiểm tra kết nối.")
             window.after.assert_called_with(100, window.poll)
         window.chrome_note.set.reset_mock()
-        window.results.put(("xray", 2, None, "PINNED"))
+        window.results.put(("xray", 2, None, DriverResult("PINNED")))
+        window.results.put(("heyetsy", 1, None, DriverResult("STATS_PENDING", steps=["LISTING"])))
         MachineCliWindow.poll(window)
         window.chrome_note.set.assert_not_called()
+        self.assertIn("Listing Etsy", window.etsy_note.set.call_args.args[0])
+        self.assertIn("Đợi bảng số liệu", window.etsy_note.set.call_args.args[0])
+        window.etsy_check.configure.assert_called_with(state="normal")
 
     def test_connection_probe_lists_only_a_safe_diagnostic_tool(self):
         from fastapi import FastAPI

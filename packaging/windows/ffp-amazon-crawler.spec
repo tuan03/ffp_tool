@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 
 import certifi
+from comtypes.client import GetModule
+
+# Generate the UI Automation interfaces at build time, including for read-only installations.
+GetModule("UIAutomationCore.dll")
 
 repository_root = Path(SPECPATH).parents[1]
 amazon_root = repository_root / "src" / "modules" / "amazon-crawler"
@@ -16,13 +20,12 @@ analysis = Analysis(
     binaries=[],
     datas=[
         (certifi.where(), "certifi"),
-        (str(repository_root / "scripts" / "read-heyetsy.ps1"), "scripts"),
-        (str(repository_root / "scripts" / "export-xray.ps1"), "scripts"),
         (str(browser_root), "ms-playwright"),
         (str(brand_assets / "ffp-logo.png"), "public"),
         (str(brand_assets / "favicon.ico"), "public"),
     ],
-    hiddenimports=["engine.distributed.client_main", "engine.distributed.client_dashboard_window", "tkinter", "pystray._win32"],
+    hiddenimports=["engine.distributed.client_main", "engine.distributed.client_dashboard_window",
+                   "comtypes.gen.UIAutomationClient", "tkinter", "pystray._win32"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

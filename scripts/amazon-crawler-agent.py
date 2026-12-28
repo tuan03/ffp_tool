@@ -20,8 +20,10 @@ config_file = REPOSITORY_ROOT / "config" / "amazon-crawler-agent.json"
 if not getattr(sys, "frozen", False) and not config_file.is_file() and not os.environ.get("AMAZON_COORDINATOR_URL"):
     os.environ["AMAZON_COORDINATOR_URL"] = "http://127.0.0.1:8766"
 
-from engine.distributed.client_main import main
-
-
 if __name__ == "__main__":
+    import multiprocessing
+
+    multiprocessing.freeze_support()
+    from engine.distributed.client_main import main
+
     raise SystemExit(main())

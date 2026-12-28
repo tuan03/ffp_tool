@@ -4,18 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import sys
 from uuid import uuid4
 
 from .client_setup import read_setup_payload, save_setup_payload, server_setup_config_path
 from .heyetsy_agent import installed_profiles, read_listing
 from .sales_export_audit import audit_export
-from .xray_shell import driver_commands, run_driver
+from .chrome_sales import run_sales
 
-PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT","CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
+PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT", "CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
           "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
-          "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING", "POWERSHELL_7_REQUIRED",
+          "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING",
           "AGENT_PAUSED", "WORKER_ERROR"}
 
 
@@ -73,94 +71,27 @@ def etsy_profile(server):
     return None
 
 
-def _driver() -> Path:
-    root = Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[5]
-    return root / "scripts/export-xray.ps1"
-
-
-def _arguments(name: str, folder: Path) -> list[str]:
-    return ["-ProfileName", name, "-Downloads", str(folder), "-AgentMode"]
-
-
-def check_profile(name: str) -> str:
-    try:
-        run = run_driver(_driver(), [*_arguments(name, Path.home() / "Downloads"), "-CheckOnly"], timeout=15)
-        code = run.stdout.decode("ascii", errors="ignore").strip()
-        if run.returncode == 0:
-            return "INACTIVE_TAB" if code == "INACTIVE_TAB" else "PINNED"
-        if b"PSSecurityException" in (run.stderr or b""):
-            return "XRAY_SCRIPT_BLOCKED"
-        return code if code in {"AGENT_BUSY", "CHROME_PROFILE", "PIN_HELIUM"} else "CHROME_ACCESS"
-    except subprocess.TimeoutExpired:
-        return "TIMEOUT"
-    except (OSError, ValueError) as exc:
-        return str(exc) if str(exc) in {"POWERSHELL_UNAVAILABLE", "XRAY_SCRIPT_MISSING"} else "CHROME_ACCESS"
-
-
-async def read_export_status(stream, on_captcha):
-    clock = asyncio.get_running_loop().time
-    deadline = clock() + 125
-    waiting_since = None
-    code = ""
-    while True:
-        limit = deadline if waiting_since is None else waiting_since + 190
-        try:
-            line = await asyncio.wait_for(stream.readline(), limit - clock())
-        except asyncio.TimeoutError as exc:
-            raise ValueError("CHROME_ACCESS" if waiting_since is None else "USER_CHECK") from exc
-        if not line:
-            return code
-        marker = line.decode("ascii", errors="ignore").strip()
-        if marker == "WAITING_CAPTCHA":
-            if waiting_since is None:
-                waiting_since = clock()
-                on_captcha(True)
-        elif marker == "CAPTCHA_CLEARED":
-            if waiting_since is not None:
-                deadline += clock() - waiting_since
-                waiting_since = None
-                on_captcha(False)
-        else:
-            code = marker
-
-
 async def run_export(name, asin, multiple, on_captcha):
     folder = Path.home() / "Downloads"
     if not folder.is_dir():
         raise ValueError("CHECK_SAVE_DIALOG")
     token = uuid4().hex
     owned = folder / f"Helium_10_Xray_{asin}_{token}.csv"
-    arguments = [*_arguments(name, folder), "-Asin", asin, "-ExportToken", token]
-    if multiple:
-        arguments.append("-RequireVariations")
     before = set(folder.glob("Helium_10_Xray_*.csv"))
     if owned in before:
         raise ValueError("CHECK_SAVE_DIALOG")
-    for command in driver_commands(_driver(), arguments):
-        try:
-            process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
-            break
-        except (FileNotFoundError, PermissionError):
-            continue
-    else:
-        raise ValueError("POWERSHELL_UNAVAILABLE")
+    result = await run_sales("xray", name, asin, multiple=multiple, destination=owned, on_captcha=on_captcha)
+    if result.code != "EXPORTED":
+        raise ValueError(result.code if result.code in PAUSES | {"NO_DATA", "OTHER_ASIN"} else "CHROME_ACCESS")
     try:
-        code = await read_export_status(process.stdout, on_captcha)
-        await asyncio.wait_for(process.wait(), 5)
-        if process.returncode:
-            raise ValueError(code if code in PAUSES or code in {"OTHER_ASIN", "NO_DATA"} else "CHROME_ACCESS")
         candidates = set(folder.glob("Helium_10_Xray_*.csv")) - before
-        if len(candidates) != 1:
+        if len(candidates) != 1 or next(iter(candidates)).name != result.report:
             raise ValueError("CHECK_SAVE_DIALOG")
         report = candidates.pop()
         if report.is_symlink() or not report.is_file() or not 0 < report.stat().st_size <= 12 * 1024 * 1024:
             raise ValueError("CHECK_SAVE_DIALOG")
         return await asyncio.to_thread(report.read_bytes)
     finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
         # Browser-named downloads may belong to the user. Only remove our random filename.
         if owned.is_file() and not owned.is_symlink():
             owned.unlink(missing_ok=True)
@@ -246,15 +177,12 @@ class XrayWorker:
                 if await asyncio.to_thread(etsy_profile if etsy else selected_profile, self.server) != profile:
                     raise ValueError("CHROME_PROFILE")
                 if etsy:
-                    metrics, reason = await read_listing(profile["name"], group[0], self._captcha, read_export_status)
+                    metrics, reason = await read_listing(profile["name"], group[0], self._captcha)
                 else:
                     raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha)
                     metrics, reason = await asyncio.to_thread(group_metrics, raw, group)
             except ValueError as error:
                 reason = str(error) if str(error) in PAUSES | {"OTHER_ASIN", "NO_DATA", "TIMEOUT"} else "WORKER_ERROR"
-                # Older coordinators only accept this wire code for a missing driver or shell.
-                if str(error) in {"POWERSHELL_UNAVAILABLE", "XRAY_SCRIPT_MISSING"}:
-                    reason = "POWERSHELL_7_REQUIRED"
                 metrics = {}
             except Exception:
                 reason, metrics = "WORKER_ERROR", {}
