@@ -46,6 +46,7 @@ from .customization_converter import (
 )
 from .design_choices import needs_design_source
 from .playwright_pool import CaptchaTimeout, PlaywrightPool, PlaywrightUnavailable, html_is_captcha
+from .profile_customization import needs_photo_projection, resolve_profile_photo_form
 from .proxy_profiles import ProxyAssignment, resolve_proxy_assignments
 from .retry_policy import AmazonAccessCooldown, AmazonAccessGate, AmazonAccessUnresolved, FetchFailure, OperatorVerificationRequired, RETRY_FIELDS, captcha_skip_failure, is_amazon_checkpoint, response_failure, retry_delay
 from .size_option_labels import clean_customization_size_options, clean_source_size_options, is_size_name
@@ -2054,6 +2055,7 @@ class AmazonCrawler:
             for product in self._products_from_family(
                 group_family,
                 split_attribute_override=split_attribute,
+                requested_asin=normalized.asin,
             ):
                 if self._product_publish_blockers(product):
                     continue
@@ -2365,6 +2367,7 @@ class AmazonCrawler:
         family: dict[str, Any],
         *,
         split_attribute_override: str | None = None,
+        requested_asin: str | None = None,
     ) -> list[dict[str, Any]]:
         # Keep split identities stable even when one design is unavailable.
         family_dimensions = self._source_variant_dimensions(family["sourceVariants"])
@@ -2423,20 +2426,29 @@ class AmazonCrawler:
                 )
             else:
                 representative = next((variant for variant in source_variants if variant.get("customization") is not None), source_variants[0])
-            customization = deepcopy(representative.get("customization"))
+            remaining_axes = {name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute}
+            size_axes = {name for name in remaining_axes if is_size_name(name)}
+            has_design_selection = any((variant.get("customization") or {}).get("pricing", {}).get("designSelection")
+                                       for variant in source_variants)
+            uses_jeminise_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset and not has_design_selection
+            profile_photo = (uses_jeminise_preset and (len(source_variants) == 1 or remaining_axes == size_axes)
+                             and needs_photo_projection(source_variants))
+            resolved_photo = None
+            if profile_photo and (len(source_variants) == 1 or self._has_verified_size_forms(source_variants, size_axes)):
+                resolved_photo = resolve_profile_photo_form(source_variants, requested_asin)
+            if resolved_photo:
+                representative, customization = resolved_photo
+            else:
+                customization = deepcopy(representative.get("customization"))
             customization_audit_source = deepcopy(customization)
             description = next((variant.get("description") for variant in source_variants if variant.get("description")), family.get("description"))
             bullet_points = next((variant.get("bulletPoints") for variant in source_variants if variant.get("bulletPoints")), family.get("bulletPoints", []))
             categories = next((variant.get("categories") for variant in source_variants if variant.get("categories")), family.get("categories", []))
             product_details = next((variant.get("productDetails") for variant in source_variants if variant.get("productDetails")), family.get("productDetails", {}))
             warnings = [*size_warnings, *(warning for variant in source_variants for warning in variant.get("warnings", []))]
-            remaining_axes = {name for variant in source_variants for name in variant.get("options", {}) if name != mapped_split_attribute}
             if not uses_preaureum_preset and not uses_chillgen_profile:
                 customization, profile_warnings = self._profile_customization(customization, remaining_axes)
                 warnings.extend(profile_warnings)
-            has_design_selection = any((variant.get("customization") or {}).get("pricing", {}).get("designSelection")
-                                       for variant in source_variants)
-            uses_jeminise_preset = self.settings.profile_slug == "jeminise" and self.settings.apply_jeminise_preset and not has_design_selection
             uses_chillgen_preset = uses_chillgen_profile and not has_design_selection
             uses_preset = uses_jeminise_preset or uses_preaureum_preset or uses_chillgen_preset
             sync_blockers = (
@@ -2458,11 +2470,12 @@ class AmazonCrawler:
                         )
                         break
             size_forms = None
-            if len(fingerprints) > 1:
+            if profile_photo and not resolved_photo:
+                warnings.append(f"{CUSTOMIZATION_CONFLICT_WARNING}; review this group before handoff.")
+            elif not resolved_photo and len(fingerprints) > 1:
                 forms = {customization_form_signature(variant.get("customizationRaw")) or variant.get("customizationFingerprint")
                          for variant in source_variants}
                 if len(forms) > 1:
-                    size_axes = {name for name in remaining_axes if is_size_name(name)}
                     if uses_preaureum_preset or uses_chillgen_preset:
                         stripped_signatures = set()
                         for variant in source_variants:
@@ -2580,7 +2593,8 @@ class AmazonCrawler:
                         description=source_description,
                     )
                     if preset:
-                        customization = remove_option_choosers(customization)
+                        if not resolved_photo:
+                            customization = remove_option_choosers(customization)
                     elif excluded_blanket_signal:
                         sync_blockers.append(
                             f"Phát hiện dấu hiệu thảm picnic / lót ngồi ngoài trời hoặc chăn chuyên dụng ({excluded_blanket_signal}), "
@@ -2741,7 +2755,7 @@ class AmazonCrawler:
                 if isinstance(checks, list) and checks:
                     options[option] = frozenset(asin for asin in checks if isinstance(asin, str))
             family = self._crawl_family(normalized, **options)
-            family_products = self._products_from_family(family)
+            family_products = self._products_from_family(family, requested_asin=normalized.asin)
             if on_product_complete is not None:
                 for product in family_products:
                     product_id = str(product.get("id") or "")

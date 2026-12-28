@@ -841,6 +841,7 @@ def _remove_selected_option_choosers(
     customization: dict[str, Any] | None,
     *,
     remove_free_group: Callable[[dict[str, Any]], bool],
+    allowed_colors: dict[str, set[str]] | None = None,
 ) -> dict[str, Any] | None:
     if customization is None:
         return None
@@ -877,6 +878,17 @@ def _remove_selected_option_choosers(
 
     removed_choice_ids: set[str] = set()
     removed_asset_urls: set[str] = set()
+    removed_options = []
+    for group in kept_free_groups:
+        allowed = (allowed_colors or {}).get(group.get("id"))
+        if allowed is None:
+            continue
+        removed_options.extend(option for option in group["options"] if option["id"] not in allowed)
+        group["options"] = [option for option in group["options"] if option["id"] in allowed]
+        if group.get("defaultOptionId") and group["defaultOptionId"] not in allowed:
+            group["defaultOptionId"] = group["options"][0]["id"]
+    if removed_options:
+        removed_groups.append({"options": removed_options})
     for group in removed_groups:
         for option in group.get("options") or []:
             if not isinstance(option, dict):
@@ -970,7 +982,7 @@ def _remove_selected_option_choosers(
             or _contains_string_value(filtered, {str(asset.get("url"))})
         ]
 
-    if removed_ids and "fingerprint" in filtered:
+    if (removed_ids or removed_options) and "fingerprint" in filtered:
         fingerprint_payload = {key: value for key, value in filtered.items() if key != "fingerprint"}
         filtered["fingerprint"] = hashlib.sha256(
             json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
@@ -999,6 +1011,20 @@ def _is_chillgen_variant_option_group(group: dict[str, Any]) -> bool:
 
 def remove_option_choosers(customization: dict[str, Any] | None) -> dict[str, Any] | None:
     return _remove_selected_option_choosers(customization, remove_free_group=lambda _group: True)
+
+
+def is_profile_photo_axis(group: dict[str, Any]) -> bool:
+    # Match complete selector names only. A photo's print size or an add-on is not a blanket variant.
+    label = " ".join(str(group.get("label") or "").split())
+    return bool(re.fullmatch(
+        r"(?:(?:please )?(?:select|choose) (?:your )?)?(?:blanket )?(?:size|material)\s*[:?]?", label, re.I,
+    ))
+
+
+def project_photo_form(form: dict[str, Any], allowed_colors: dict[str, set[str]]) -> dict[str, Any] | None:
+    return _remove_selected_option_choosers(
+        form, allowed_colors=allowed_colors, remove_free_group=is_profile_photo_axis,
+    )
 
 
 def _cover_variant_group(group: dict[str, Any]) -> bool:
