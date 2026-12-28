@@ -1,7 +1,35 @@
-"""Read a single independent size selector from an already loaded public Etsy listing."""
+"""Read public buyer controls from an already loaded Etsy listing."""
 import re
 
 from bs4 import BeautifulSoup
+
+
+def listing_personalization(html: str) -> dict | None:
+    """Recover a simple, explicitly identified personalization input only."""
+    page = BeautifulSoup(html, "html.parser")
+    if not page.select_one("h1"):
+        return None
+    fields = page.select(
+        'textarea[id*="personalization" i],textarea[name*="personalization" i],'
+        'input[type="text"][name*="personalization" i],'
+        '[data-selector*="personalization" i] :is(textarea,input,select)'
+    )
+    fields = [field for field in fields if not field.has_attr("hidden") and field.get("type") != "hidden"
+              and not field.find_parent(attrs={"hidden": True})]
+    if len(fields) != 1 or fields[0].has_attr("disabled"):
+        return None
+    node = fields[0]
+    if node.name != "textarea" and not (node.name == "input" and node.get("type") == "text"):
+        return None
+    label = page.find("label", attrs={"for": node["id"]}) if node.get("id") else None
+    title = label.get_text(" ", strip=True) if label else node.get("aria-label", "Personalization")
+    hints = [page.find(id=key) for key in node.get("aria-describedby", "").split()]
+    instructions = " ".join(hint.get_text(" ", strip=True) for hint in hints if hint) or node.get("placeholder")
+    return {"source": "etsy_public_form", "hasPersonalization": True, "questions": [{
+        "id": "personalization", "type": "text_input", "label": title, "instructions": instructions,
+        "required": node.has_attr("required") or node.get("aria-required") == "true",
+        "maxCharacters": node.get("maxlength"),
+    }]}
 
 
 def single_etsy_axis(html: str) -> dict | None:

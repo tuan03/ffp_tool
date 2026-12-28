@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 
 from .amazon_buying_options import OfferUnconfirmed, SellerOffer, read_buying_options
 from .amazon_customization_entry import ACTION_LABEL, BUY_BOX_IDS, RenderedCustomizationEntry, has_standard_purchase, offer_customization_entry, open_customization_form
-from .etsy_browser import ETSY_VARIANT_SCRIPT, single_etsy_axis
+from .etsy_browser import ETSY_VARIANT_SCRIPT, listing_personalization, single_etsy_axis
 from .amazon_locale import USER_AGENT, force_us_profile_url, html_is_location_blocked, playwright_us_cookies
 from .proxy_profiles import ProxyAssignment
 from .retry_policy import AmazonAccessCooldown, AmazonAccessGate, FetchFailure, captcha_skip_failure, has_checkpoint_form, html_is_captcha, is_amazon_checkpoint, parser_failure, response_failure, retry_delay
@@ -1583,6 +1583,7 @@ class PlaywrightPool:
         *,
         wait_ms: int = 650,
         fixed_catalog: bool = False,
+        personalization_only: bool = False,
         expect_variants: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
@@ -1652,6 +1653,12 @@ class PlaywrightPool:
                         if (actual.hostname not in ("www.etsy.com", "etsy.com")
                                 or actual.path.split("/listing/")[-1].split("/")[0] != expected):
                             raise RuntimeError("Etsy chưa trở về đúng trang sản phẩm.")
+                        if personalization_only:
+                            form = listing_personalization(source)
+                            if form or attempt == 3:
+                                return {"etsyPersonalization": form, "url": page.url, "videoResources": video_resources}
+                            await page.wait_for_timeout(400 * (attempt + 1))
+                            continue
                         if fixed_catalog and expect_variants:
                             fast = single_etsy_axis(source)
                             if fast and await page.locator(
@@ -1659,7 +1666,9 @@ class PlaywrightPool:
                                 '[data-selector*="variation"] select,select[data-variation-number]'
                             ).first.is_visible():
                                 return {**fast, "url": page.url, "videoResources": video_resources}
-                        records = await page.evaluate(ETSY_VARIANT_SCRIPT, {"waitMs": max(300, min(wait_ms, 2_500))})
+                        records = await page.evaluate(ETSY_VARIANT_SCRIPT, {
+                            "waitMs": max(300, min(wait_ms, 2_500)),
+                        })
                         if not expect_variants or (records and records.get("variationCount") and records.get("records")):
                             break
                         if attempt == 3:
@@ -1721,13 +1730,15 @@ class PlaywrightPool:
         *,
         wait_ms: int = 650,
         fixed_catalog: bool = False,
+        personalization_only: bool = False,
         expect_variants: bool = False,
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         if self._is_closed:
             raise RuntimeError("Playwright pool is closed.")
         return self._submit(self._extract_etsy_listing_async(url, wait_ms=wait_ms, cancel_event=cancel_event,
-                                                             fixed_catalog=fixed_catalog, expect_variants=expect_variants))
+                                                             fixed_catalog=fixed_catalog, personalization_only=personalization_only,
+                                                             expect_variants=expect_variants))
 
     async def _close_async(self) -> None:
         contexts = [context for context in self._contexts if context is not None]

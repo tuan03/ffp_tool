@@ -1,5 +1,6 @@
 import { isActionableCategoryMetafield, serializeCategoryValues } from "./category-metafields";
 import type { CategoryAttributeEvidence, CategoryMetafieldContext, CategoryMetafieldDefinition } from "./category-metafields";
+import { readProfileAttributes } from "./profile-attribute-tables";
 
 interface ProfileFacts {
   readonly specs?: string;
@@ -13,8 +14,11 @@ interface FactLine {
 
 const BOOK_COVER = "shopify.book-cover-type";
 const AUDIENCE = "shopify.target-audience";
+const PROFILE_SPEC_FIELDS = new Set(["shopify.season", "shopify.warmth-rating", "shopify.filler-material"]);
 export const CATEGORY_EVIDENCE_INSTRUCTIONS = "For category attributes only, combine viewed images with attributeEvidence for this specific leaf. "
   + "Use exact English store choices and explain in English. Prefer confirmed product profile facts. "
+  + "For list fields, combine distinct confirmed values across offered variants, even when they differ. Use the full profile attributeEvidence list. "
+  + "Never combine alternatives for single-value fields. Do not infer filler material from a fabric, outer layer or lining. "
   + "An exact fieldId and values match can stand alone with empty imageIds and variantIds. Never invent citations. "
   + "Use explicit audience or binding evidence, never gift recipients or a material name alone. "
   + "Do not reuse seller details as copy, tags, specifications, variants or prices.";
@@ -121,12 +125,16 @@ export function withCategoryEvidence(
   context: CategoryMetafieldContext, snapshot: unknown, profile?: ProfileFacts,
 ): CategoryMetafieldContext {
   const product = record(snapshot) ? snapshot : {};
+  const { prose, attributes } = readProfileAttributes(profile?.specs ?? "", profile?.options);
   const sources = {
-    profile: [...details(profile?.options), ...lines(profile?.specs)],
+    profile: [...details(profile?.options), ...lines(prose), ...attributes],
     specifications: [...details(product.productDetails), ...details(product.attributes)],
     listing: [...lines(product.sourceTitle ?? product.title), ...lines(product.bulletPoints),
       ...lines(product.description ?? product.descriptionHtml)],
   };
-  const attributeEvidence = context.fields.flatMap(field => resolveField(field, sources) ?? []);
+  // The store's material variants can differ from those offered by the original seller.
+  const profileOnly = { profile: sources.profile, specifications: [], listing: [] };
+  const attributeEvidence = context.fields.flatMap(field =>
+    resolveField(field, profile && PROFILE_SPEC_FIELDS.has(field.id) ? profileOnly : sources) ?? []);
   return attributeEvidence.length ? { ...context, attributeEvidence } : context;
 }

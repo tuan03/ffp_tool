@@ -62,17 +62,26 @@ export function etsyCrawlEvidenceBlockers(product: CrawlProduct, profile: unknow
   }
   const sourceVariants = Array.isArray(product.sourceVariants) ? product.sourceVariants : [];
   const finalVariants = Array.isArray(product.variants) ? product.variants : [];
-  const pendingProfile = profile === "preaurem" && product.productProfileResolution === "pending_ai"
+  if (product.requiresManualIntervention === true) blockers.push("Listing Etsy cần xác minh thủ công trước khi bàn giao.");
+  const pendingProfile = (profile === "preaurem" || profile === "jeminise" || profile === "chillgen")
+    && product.productProfileResolution === "pending_ai" && !product.preset && !finalVariants.length
     && product.etsyCatalogOnly === true && product.etsyPriceProfile === profile && matrix.complete === true
     && (matrix.optionsVerified === true || matrix.catalogListingVerified === true);
-  if (sourceVariants.length === 0 || (!pendingProfile && finalVariants.length === 0)) {
+  const context = record(product.etsyContext);
+  const verifiedListing = pendingProfile && matrix.catalogListingVerified === true
+    && product.productDetails?.State === "active" && context.listingType === "physical"
+    && typeof context.availableUnits === "number" && context.availableUnits > 0
+    && product.media?.some(image => image.url?.trim())
+    && ((product.customizerAuditStatus === "verified_static" && context.personalizable !== true)
+      || (product.customizerAuditStatus === "verified_custom" && product.customization));
+  if ((!sourceVariants.length && !verifiedListing) || (!pendingProfile && finalVariants.length === 0)) {
     blockers.push("Listing Etsy không có biến thể còn hàng hợp lệ để sync.");
   }
   const preset = product.preset;
-  const matchesProfile = profile === "preaurem"
-    ? pendingProfile || preset === "preaureum_handbag_v1" || preset === "preaureum_handbag_wallet_v1"
+  const matchesProfile = pendingProfile || (profile === "preaurem"
+    ? preset === "preaureum_handbag_v1" || preset === "preaureum_handbag_wallet_v1"
     : (profile === "jeminise" || profile === "chillgen") && typeof preset === "string"
-      && preset.startsWith(`${profile}_`) && product.etsyCatalogOnly === true;
+      && preset.startsWith(`${profile}_`) && product.etsyCatalogOnly === true);
   const usesCatalog = matchesProfile && product.etsyPriceProfile === profile
     && (matrix.optionsVerified === true || (product.etsyCatalogOnly === true && matrix.catalogListingVerified === true))
     && matrix.complete === true;

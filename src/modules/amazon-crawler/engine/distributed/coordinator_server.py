@@ -22,6 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy import select, text
 
 from ..image_processing import ImageProcessingService, normalize_profile, process_image_bytes
+from ..etsy_presets import uses_etsy_product_profiles
 from ..etsy_crawler import EtsyCrawlError, EtsyExcludedListingError, EtsyListingNotFoundError, fetch_etsy_api_baseline
 from ..review_export import build_review_workbook
 from . import AGENT_VERSION, PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
@@ -1792,6 +1793,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 fetch_etsy_api_baseline,
                 listing_id,
                 store.etsy_auth,
+                profile_catalog=uses_etsy_product_profiles(lease_check.get("settings") or {}),
                 log=debug_event,
             )
             return JSONResponse(baseline, headers={"Cache-Control": "no-store"})

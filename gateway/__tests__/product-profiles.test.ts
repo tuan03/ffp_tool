@@ -33,7 +33,8 @@ test("starter profiles preserve store pricing and Etsy wallet evidence is scoped
   assert.deepEqual(bags[1]?.variants.map(v => v.price), [48.90, 74.90, 68.90, 94.90, 99.90, 125.90]);
   const rugs = buildDefaultProfilesForStore("chillgen-real").map(profile => storeProductProfileInputSchema.parse(profile));
   assert.deepEqual(rugs.map(p => p.variants.length), [4, 5, 6, 6, 3, 3]);
-  assert.deepEqual(buildDefaultProfilesForStore("capozen"), []);
+  assert.deepEqual(buildDefaultProfilesForStore("capozen"), rugs);
+  assert.deepEqual(buildDefaultProfilesForStore("capozen-other"), []);
   const snapshot = { preset: "preaureum_handbag_v1", etsyCatalogOnly: true, etsyPriceProfile: "preaurem",
     etsyWalletCatalog: { preset: "preaureum_handbag_wallet_v1" } };
   const entry = { imageId: "gallery", observation: "Separate matching wallet", matchingWallet: "visible" };

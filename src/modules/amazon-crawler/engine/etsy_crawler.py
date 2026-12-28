@@ -10,7 +10,8 @@ Architecture split:
   FFP's `AmazonCrawlerProduct`-compatible payload via `build_ffp_etsy_crawled_product`.
 - Strict data integrity:
   - 1 Etsy listing -> 1 Shopify product (`etsy:{listingId}`).
-  - Exact variant combinations, exact per-variant USD prices, and mapped
+  - Product profiles supply all sales options and prices for catalog jobs.
+  - For source-priced jobs, exact variant combinations, exact per-variant USD prices, and mapped
     variation images (`variation-images`); never invents Cartesian combinations
     and never assigns lowest price across variants.
   - Excludes sold-out variants and digital/download listings & variants.
@@ -34,7 +35,8 @@ import urllib.parse
 from bs4 import BeautifulSoup
 
 from .distributed.etsy_auth_store import EtsyAuthError, EtsyAuthStore, EtsyRateLimitError
-from .etsy_personalization import convert_etsy_personalization_to_customizer
+from .customization_colors import without_color_fee
+from .etsy_personalization import convert_etsy_personalization_to_customizer, parse_raw_etsy_personalization
 from .etsy_sources import normalize_etsy_input
 
 
@@ -605,6 +607,7 @@ def fetch_etsy_api_baseline(
     auth_store: EtsyAuthStore,
     *,
     log: Callable[..., None] | None = None,
+    profile_catalog: bool = False,
 ) -> dict[str, Any]:
     """Fetch public Etsy listing details and buyer prices on the Coordinator Server.
 
@@ -615,7 +618,7 @@ def fetch_etsy_api_baseline(
 
     query = urllib.parse.urlencode(
         {
-            "includes": "Images,Shop,Videos,Personalization,BuyerPrice",
+            "includes": "Images,Shop,Videos,Personalization" + ("" if profile_catalog else ",BuyerPrice"),
             "currency": "USD",
             "buyer_country": "US",
             "language": "en-US",
@@ -651,7 +654,7 @@ def fetch_etsy_api_baseline(
             code="ETSY_DIGITAL_LISTING",
         )
 
-    if _sale_ratio(_buyer_price_details(listing)) is None:
+    if not profile_catalog and _sale_ratio(_buyer_price_details(listing)) is None:
         batch_query = urllib.parse.urlencode(
             {
                 "listing_ids": listing_id,
@@ -701,7 +704,7 @@ def fetch_etsy_api_baseline(
         (listing.get("shop") or {}).get("shop_id") if isinstance(listing.get("shop"), dict) else None
     )
     variation_images: list[dict[str, Any]] = []
-    if shop_id:
+    if shop_id and not profile_catalog:
         try:
             var_img_payload, _ = auth_store.request_json(
                 f"shops/{shop_id}/listings/{listing_id}/variation-images",
@@ -714,13 +717,18 @@ def fetch_etsy_api_baseline(
         except Exception:
             pass
 
+    if profile_catalog:
+        listing = {key: value for key, value in listing.items()
+                   if key.lower() not in {"inventory", "buyer_price", "buyerprice", "price", "variation_images"}}
+        if listing.get("quantity") is not None and int(listing["quantity"]) <= 0:
+            raise EtsyExcludedListingError(f"Listing Etsy #{listing_id} đã hết hàng.", code="ETSY_LISTING_SOLD_OUT")
     api_product = parse_etsy_api_listing(listing, normalized.canonical_url, variation_images=variation_images)
     return {
         "listingId": listing_id,
         "canonicalUrl": normalized.canonical_url,
         "apiProduct": api_product,
-        "needsBrowserVariants": not etsy_inventory_complete(api_product),
-        "needsPriceVerification": etsy_display_price_verification_needed(api_product),
+        "needsBrowserVariants": not profile_catalog and not etsy_inventory_complete(api_product),
+        "needsPriceVerification": not profile_catalog and etsy_display_price_verification_needed(api_product),
     }
 
 
@@ -965,6 +973,7 @@ def merge_etsy_browser_verification(
     browser_error: str | None = None,
     requires_manual_intervention: bool = False,
     catalog_only: bool = False,
+    profile_catalog: bool = False,
 ) -> dict[str, Any]:
     """Merge Agent Playwright output (or failure metadata) onto Server API baseline."""
     product = json.loads(json.dumps(baseline["apiProduct"]))
@@ -980,6 +989,16 @@ def merge_etsy_browser_verification(
     if requires_manual_intervention:
         source_meta["requiresManualIntervention"] = True
 
+    if profile_catalog:
+        source_meta.update(profileCatalog=True, needsBrowserVariants=False, needsPriceVerification=False)
+        if browser_payload and browser_payload.get("etsyPersonalization"):
+            product["personalization"] = browser_payload["etsyPersonalization"]
+            product["dataSource"] = "hybrid"
+            _append_playwright_videos(product, browser_payload)
+        if browser_error:
+            source_meta["browserVerificationError"] = browser_error
+        return product
+
     if browser_payload:
         if needs_variants:
             product = apply_playwright_variants(product, browser_payload, listing_id)
@@ -992,6 +1011,34 @@ def merge_etsy_browser_verification(
         product.setdefault("sourceWarnings", []).append(f"Trình duyệt xác minh Etsy gặp lỗi: {browser_error}")
 
     return product
+
+
+def _catalog_personalization(form):
+    if not form:
+        return None
+    if form.get("is_personalizable"):
+        form = parse_raw_etsy_personalization(None, listing=form) or {}
+    questions = []
+    for question in form.get("questions") or []:
+        clean = {**question, "addOnPrice": None}
+        for key in ("label", "instructions"):
+            if clean.get(key):
+                clean[key] = without_color_fee(clean[key])
+        clean["options"] = [{**option, "label": without_color_fee(option.get("label") or "")}
+                            for option in question.get("options") or []]
+        questions.append(clean)
+    return {**form, "questions": questions}
+
+
+def _requires_external_design(form):
+    questions = (form or {}).get("questions") or []
+    if any(q.get("type") == "dropdown" and re.search(r"\b(design|style|pattern)\b", q.get("label") or "", re.I)
+           for q in questions):
+        return False
+    return any(re.search(
+        r"\b(?:select|choose|pick)\b[^.!?\n]{0,40}\b(?:design|pattern|style)\b[^.!?\n]{0,45}"
+        r"\b(?:drop[ -]?down|variation|menu|selector|above|below)\b",
+        q.get("instructions") or "", re.I) for q in questions)
 
 
 def build_ffp_etsy_crawled_product(
@@ -1018,13 +1065,18 @@ def build_ffp_etsy_crawled_product(
     display_labels = dict(raw_variants_block.get("variationDisplayLabels") or {})
 
     # 1. Check variant & inventory evidence completeness
+    profile_catalog = source_meta.get("profileCatalog") is True
+    if profile_catalog:
+        raw_variants = []
     inventory_complete = etsy_inventory_complete(etsy_product)
-    if not inventory_complete and not source_meta.get("catalogListingVerified"):
+    inventory_gaps: list[str] = []
+    if not profile_catalog and not inventory_complete and not source_meta.get("catalogListingVerified"):
         browser_err = source_meta.get("browserVerificationError")
         reason_suffix = f" ({browser_err})" if browser_err else ""
-        sync_blockers.append(
+        inventory_gaps.append(
             f"Chưa xác minh đủ tổ hợp biến thể Etsy từ API hoặc trình duyệt{reason_suffix}; chuyển Cần xử lý, không tự động sync."
         )
+        sync_blockers.extend(inventory_gaps)
 
     # Keep source-price gaps distinct from hard inventory and customization failures.
     price_blockers: list[str] = []
@@ -1048,15 +1100,27 @@ def build_ffp_etsy_crawled_product(
                 )
 
     # 3. Convert personalization -> FFP Customizer contract
+    form = etsy_product.get("personalization")
+    if profile_catalog:
+        form = _catalog_personalization(form)
+        if form and form.get("questions"):
+            warnings = [message for message in warnings if not message.startswith("Listing Etsy bật cá nhân hóa nhưng")]
     personalization_conv = convert_etsy_personalization_to_customizer(
-        etsy_product.get("personalization"),
+        form,
+        is_personalizable_flag=profile_catalog and bool(source_meta.get("personalizable")),
+        personalization_is_required_flag=profile_catalog and bool(source_meta.get("personalizable")),
         listing_id=listing_id,
         canonical_url=canonical_url,
         product_image_url=str(etsy_product.get("mainImage") or ""),
     )
     warnings.extend(personalization_conv.warnings)
-    if personalization_conv.blockers:
-        sync_blockers.extend(personalization_conv.blockers)
+    form_blockers = list(personalization_conv.blockers)
+    if (profile_catalog and source_meta.get("personalizable") and not personalization_conv.customization
+            and not form_blockers):
+        form_blockers.append("Không ánh xạ được form cá nhân hóa Etsy. Kiểm tra form trước khi đồng bộ.")
+    if profile_catalog and _requires_external_design(form):
+        form_blockers.append("Hướng dẫn cá nhân hóa yêu cầu chọn thiết kế ngoài form Etsy. Cần kiểm tra trước khi đồng bộ.")
+    sync_blockers.extend(form_blockers)
 
     # 4. Build product media gallery preserving variation-image linkage
     raw_image_objects = list(etsy_product.get("imageObjects") or [])
@@ -1186,7 +1250,7 @@ def build_ffp_etsy_crawled_product(
             }
         )
 
-    if not final_variants:
+    if not profile_catalog and not final_variants:
         sync_blockers.append("Listing Etsy không có biến thể hợp lệ để tạo sản phẩm Shopify.")
     elif missing_price_labels:
         preview = ", ".join(missing_price_labels[:4])
@@ -1210,7 +1274,7 @@ def build_ffp_etsy_crawled_product(
         "attempts": 1,
         "captchaEncountered": bool(source_meta.get("requiresManualIntervention")),
         "locationFallbackUsed": False,
-        "matrixSwept": bool(etsy_product.get("dataSource") == "hybrid"),
+        "matrixSwept": not profile_catalog and etsy_product.get("dataSource") == "hybrid",
         "cacheHit": False,
         **(diagnostics or {}),
     }
@@ -1236,6 +1300,8 @@ def build_ffp_etsy_crawled_product(
         "videos": videos,
         "etsyContext": {
             "listingId": listing_id,
+            "listingType": source_meta.get("listingType"),
+            "availableUnits": source_meta.get("availableUnits"),
             "canonicalUrl": canonical_url,
             "shopId": source_meta.get("shopId") or None,
             "shopName": source_meta.get("shopName") or etsy_product.get("brand") or None,
@@ -1243,7 +1309,8 @@ def build_ffp_etsy_crawled_product(
             "materials": materials,
             "taxonomy": categories,
             "videos": videos,
-            "personalization": etsy_product.get("personalization"),
+            "personalization": form,
+            "personalizable": source_meta.get("personalizable"),
         },
         "sourceVariants": source_variants,
         "variants": final_variants,
@@ -1258,9 +1325,10 @@ def build_ffp_etsy_crawled_product(
         },
         "customization": personalization_conv.customization,
         "customizerAuditStatus": personalization_conv.audit_status,
-        "customizationBlockers": list(personalization_conv.blockers),
+        "customizationBlockers": form_blockers,
         "syncBlockers": deduped_blockers,
         "etsyPriceBlockers": price_blockers,
+        "etsyInventoryBlockers": [] if source_meta.get("browserVerificationError") else inventory_gaps,
         "evidenceComplete": inventory_complete and not missing_price_labels and (
             not needs_price_verification
             or bool(source_meta.get("buyerPriceLoaded"))

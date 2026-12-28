@@ -1170,6 +1170,13 @@ class EtsyCoordinatorAndMigrationTests(unittest.TestCase):
             self.assertEqual(upload_counts["results"], 1)
 
     def test_catalog_assignment_with_verified_listing_skips_browser_and_spools_once(self):
+        for slug, title, profiles in [("preaurem", "Custom leather handbag", False),
+                                      ("preaurem", "Custom notebook", True), ("jeminise", "Throw", True),
+                                      ("chillgen", "Rug", True)]:
+            with self.subTest(profile=slug, title=title):
+                self._check_catalog_assignment(slug, title, profiles)
+
+    def _check_catalog_assignment(self, slug, title, profiles):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             config = AgentConfig.from_payload({
@@ -1178,11 +1185,11 @@ class EtsyCoordinatorAndMigrationTests(unittest.TestCase):
             }, root / "agent.json")
             url = "https://www.etsy.com/listing/1876543210"
             listing = _sample_etsy_listing_api()
-            listing.update(title="Custom leather handbag", inventory=None)
+            listing.update(title=title, inventory=None)
             baseline = {"listingId": "1876543210", "canonicalUrl": url,
                         "apiProduct": parse_etsy_api_listing(listing, url),
                         "needsBrowserVariants": True, "needsPriceVerification": True}
-            settings = {"storeId": "store-a", "sourcePlatform": "etsy", "etsyPriceProfile": "preaurem"}
+            settings = {"storeId": "store-a", "sourcePlatform": "etsy", "etsyPriceProfile": slug, "useProductProfiles": profiles}
             assignment = {"taskId": "task-1", "jobId": "job-1", "leaseId": "lease-1",
                           "source": url, "url": url, "sourcePlatform": "etsy", "sourceProductId": "1876543210",
                           "listingId": "1876543210", "asin": "", "channel": "etsy", "settings": settings,

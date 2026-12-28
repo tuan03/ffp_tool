@@ -31,6 +31,82 @@ def options(complete=True):
 
 
 class EtsyBrowserTests(unittest.TestCase):
+    def test_profile_listing_ignores_external_design_and_price_even_without_selectors(self):
+        from engine.etsy_presets import can_use_etsy_listing_evidence
+        for slug, title in [("jeminise", "Christian Blanket Quilt Throw"), ("chillgen", "Area Rug"),
+                            ("preaurem", "Custom notebook")]:
+            base = baseline()
+            base["apiProduct"]["title"] = title
+            base["apiProduct"]["personalization"] = {"questions": [
+                {"id": "name", "label": "Name", "type": "text_input", "required": True},
+                {"id": "font", "label": "Font (+$3)", "type": "dropdown", "addOnPrice": {"amount": 3},
+                 "options": [{"label": "Script (+$3)"}, {"label": "Serif"}]}]}
+            self.assertTrue(can_use_etsy_listing_evidence(base["apiProduct"], slug, use_profiles=True))
+            raw = build_ffp_etsy_crawled_product(merge_etsy_browser_verification(base, None, profile_catalog=True))
+            out = apply_etsy_profile(raw, slug, use_profiles=True)
+            self.assertEqual(out["productProfileResolution"], "pending_ai")
+            self.assertEqual((out["variants"], out["sourceVariants"], out["preset"], out["syncBlockers"]), ([], [], None, []))
+            group, = out["customization"]["optionGroups"]
+            self.assertEqual(group["label"], "Font")
+            self.assertEqual([o["label"] for o in group["options"]], ["Script", "Serif"])
+            self.assertEqual(out["customization"]["textInputs"][0]["label"], "Name")
+            self.assertTrue(out["evidenceComplete"])
+            self.assertFalse(out["variantMatrix"]["optionsVerified"])
+            self.assertEqual(apply_etsy_profile(out, slug, use_profiles=True), out)
+            for change in [{"requiresManualIntervention": True}, {"media": []},
+                           {"etsyContext": {**raw["etsyContext"], "availableUnits": 0}},
+                           {"productDetails": {"State": "sold_out"}}]:
+                self.assertNotEqual(apply_etsy_profile({**raw, **change}, slug, use_profiles=True).get("productProfileResolution"), "pending_ai")
+
+    def test_profile_ignores_old_failed_walk_but_preserves_unrelated_blockers(self):
+        for browser in [options(False), None]:
+            merged = merge_etsy_browser_verification(baseline(), browser, browser_error=None if browser else "missing selectors")
+            raw = build_ffp_etsy_crawled_product(merged)
+            self.assertTrue(raw["syncBlockers"])
+            out = apply_etsy_profile(raw, "jeminise", use_profiles=True)
+            self.assertEqual(out["syncBlockers"], [])
+            self.assertIsNone(out["customization"])
+            self.assertEqual(out["variantMatrix"]["dimensions"], {})
+            self.assertTrue(apply_etsy_profile(raw, "default", use_profiles=True)["syncBlockers"])
+            raw["syncBlockers"].append("Blocked")
+            self.assertIn("Blocked", apply_etsy_profile(raw, "jeminise", use_profiles=True)["syncBlockers"])
+
+    def test_catalog_missing_form_never_silently_becomes_static(self):
+        from engine.etsy_browser import listing_personalization
+        base = baseline()
+        base["apiProduct"]["sourceMeta"]["personalizable"] = True
+        base["apiProduct"]["personalization"] = {"source": "etsy_api_missing_questions", "questions": []}
+        missing = build_ffp_etsy_crawled_product(merge_etsy_browser_verification(base, None, profile_catalog=True))
+        self.assertTrue(missing["customizationBlockers"])
+        html = '<h1>Throw</h1><select id="variation-1"></select><label for="personalization">Name</label><textarea id="personalization" maxlength="40" required></textarea>'
+        form = listing_personalization(html)
+        self.assertIsNone(listing_personalization('<h1>Throw</h1><textarea id="comment"></textarea>'))
+        merged = merge_etsy_browser_verification(base, {"etsyPersonalization": form}, profile_catalog=True)
+        raw = build_ffp_etsy_crawled_product(merged)
+        self.assertEqual(raw["customization"]["textInputs"][0]["maxLength"], 40)
+        self.assertTrue(raw["customization"]["textInputs"][0]["required"])
+        self.assertFalse(raw["syncBlockers"])
+
+    def test_profile_only_requests_public_listing_and_media_and_form(self):
+        auth = Mock()
+        listing = _sample_etsy_listing_api(buyer_price_loaded=False)
+        listing.update(inventory=None, shop_id=1234)
+        auth.request_json.side_effect = lambda path, **kwargs: (listing if "?" in path else {"results": []}, {})
+        base = fetch_etsy_api_baseline("1876543210", auth, profile_catalog=True)
+        self.assertFalse(base["needsPriceVerification"] or base["needsBrowserVariants"])
+        for call in auth.request_json.call_args_list:
+            self.assertNotRegex(call.args[0], "BuyerPrice|batch|variation-images|inventory")
+
+    def test_profile_legacy_and_design_instructions(self):
+        base = baseline()
+        base["apiProduct"]["sourceMeta"]["personalizable"] = True
+        for instructions, blocked in [("Enter name", False), ("Select a design from the dropdown above", True)]:
+            base["apiProduct"]["personalization"] = {"is_personalizable": True, "personalization_instructions": instructions,
+                                                     "personalization_is_required": True}
+            raw = build_ffp_etsy_crawled_product(merge_etsy_browser_verification(base, None, profile_catalog=True))
+            self.assertEqual(bool(raw["customizationBlockers"]), blocked)
+            self.assertEqual(raw["customization"]["textInputs"][0]["instructions"], instructions)
+
     def test_public_crawl_never_requests_private_inventory(self):
         for owner in (None, 1234, 5678):
             self.assertTrue(baseline(owner)["needsBrowserVariants"])

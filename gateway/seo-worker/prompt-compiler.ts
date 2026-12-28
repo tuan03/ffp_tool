@@ -99,6 +99,12 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Set reviewRequired=true or confidence<0.6 if product identity is ambiguous or conflicts with store scope.",
       "Provide 1-5 grounded English keywordSeeds and 1-3 concise physical-product taxonomyQueries, then call job_analyze_and_research.",
     ];
+    if (context.source === "etsy" && context.hasProductProfileCatalog) {
+      parts.push(
+        "Treat firstImageId as the representative design for this single Etsy product. Inspect the full gallery and record other designs separately in evidence. Exclude their motifs and claims from the sold design, copy and classification. Set reviewRequired for conflicting designs that could mislead a buyer.",
+        "Use only the verified personalization form for buyer inputs. The matched store profile supplies every sales option and price. Never recreate seller variations, extra charges or design selectors from listing text or photos.",
+      );
+    }
     if (context.hasWalletPolicy) {
       parts.push(
         "Wallet policy active: identify the handbag as the primary physical product in analysis and keywordSeeds; only report ambiguity if images depict a wallet-only item or plain canvas tote without a handbag.",

@@ -25,7 +25,9 @@ import websockets
 
 from ..crawler_core import AmazonCrawler, CrawlSettings
 from ..etsy_crawler import build_ffp_etsy_crawled_product, merge_etsy_browser_verification
-from ..etsy_presets import CATALOG_PROFILES, can_use_etsy_listing_evidence
+from ..etsy_presets import (
+    CATALOG_PROFILES, can_use_etsy_listing_evidence, needs_listing_personalization, uses_etsy_product_profiles,
+)
 from ..playwright_pool import CaptchaTimeout, PlaywrightPool
 from .machine_cli import RUNNERS, CliError, REASONS, inspect_cli, load_preferences, resolve_binary, preferences_path
 from .discovery_worker import perform as perform_discovery
@@ -2274,6 +2276,7 @@ class DistributedCrawlerAgent:
         on_captcha: Callable[[str], None] | None = None,
         *,
         fixed_catalog: bool = False,
+        personalization_only: bool = False,
         expect_variants: bool = False,
     ) -> dict[str, Any]:
         if self.etsy_browser_extractor is not None:
@@ -2299,7 +2302,7 @@ class DistributedCrawlerAgent:
         )
         try:
             return pool.extract_etsy_listing(canonical_url, cancel_event=cancel_event, fixed_catalog=fixed_catalog,
-                                             expect_variants=expect_variants)
+                                             expect_variants=expect_variants, personalization_only=personalization_only)
         finally:
             pool.close()
 
@@ -2381,8 +2384,12 @@ class DistributedCrawlerAgent:
                 catalog_only = can_use_etsy_listing_evidence(
                     baseline.get("apiProduct") or {}, profile, task_settings.get("productType") or "",
                     use_profiles=task_settings.get("useProductProfiles") is True)
-                needs_browser = not catalog_only and bool(baseline.get("needsBrowserVariants") or (
-                    not fixed_catalog and baseline.get("needsPriceVerification")))
+                profile_catalog = uses_etsy_product_profiles(task_settings)
+                if profile_catalog:
+                    needs_browser = needs_listing_personalization(baseline["apiProduct"])
+                else:
+                    needs_browser = not catalog_only and bool(baseline.get("needsBrowserVariants") or (
+                        not fixed_catalog and baseline.get("needsPriceVerification")))
                 browser_payload: dict[str, Any] | None = None
                 browser_error: str | None = None
                 manual_intervention = False
@@ -2394,6 +2401,7 @@ class DistributedCrawlerAgent:
                 if needs_browser:
                     emit_progress(
                         "variant_matrix",
+                        f"Đang kiểm tra form cá nhân hóa Etsy #{listing_id}..." if profile_catalog else
                         f"Đang xác minh biến thể & giá hiển thị US trên trình duyệt cho listing #{listing_id}...",
                         55,
                         variant_completed=0,
@@ -2418,7 +2426,8 @@ class DistributedCrawlerAgent:
                             task_cancel_event,
                             on_captcha=handle_captcha,
                             fixed_catalog=fixed_catalog,
-                            expect_variants=bool(baseline.get("needsBrowserVariants")),
+                            personalization_only=profile_catalog,
+                            expect_variants=not profile_catalog and bool(baseline.get("needsBrowserVariants")),
                         )
                     except CaptchaTimeout as exc:
                         manual_intervention = True
@@ -2445,21 +2454,23 @@ class DistributedCrawlerAgent:
                     browser_error=browser_error,
                     requires_manual_intervention=manual_intervention,
                     catalog_only=catalog_only,
+                    profile_catalog=profile_catalog,
                 )
                 product = build_ffp_etsy_crawled_product(
                     merged_etsy, diagnostics={"captchaEncountered": captcha_seen or manual_intervention})
                 remaining = [reason for reason in product["syncBlockers"]
                              if not (fixed_catalog and reason in product["etsyPriceBlockers"])]
                 final_variant_count = len(product.get("variants") or [])
+                summary = "dùng bảng giá của store" if profile_catalog else f"{final_variant_count} biến thể"
                 product_key = str(product.get("sourceKey") or f"etsy:{listing_id}")
                 completed_at = utc_iso()
 
                 emit_progress(
                     "seo",
                     (
-                        f"Đã thu thập listing #{listing_id} ({final_variant_count} biến thể); có cảnh báo cần xử lý tại Review."
+                        f"Đã thu thập listing #{listing_id} ({summary}); có cảnh báo cần xử lý tại Review."
                         if remaining
-                        else f"Đã hoàn tất cào listing Etsy #{listing_id} ({final_variant_count} biến thể); đang bàn giao SEO Queue..."
+                        else f"Đã hoàn tất cào listing Etsy #{listing_id} ({summary}); đang bàn giao SEO Queue..."
                     ),
                     90,
                     variant_completed=final_variant_count,

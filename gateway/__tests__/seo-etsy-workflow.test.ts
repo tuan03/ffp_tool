@@ -7,6 +7,7 @@ import { extractEtsySeoContext } from "../../src/modules/seo-content";
 import { downloadProductImage } from "../custom-gpt-seo/images";
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
+import { compileStageInstructions } from "../seo-worker/prompt-compiler";
 import { createWorkerWorkflow } from "../seo-worker/workflow";
 
 const storeProfile = {
@@ -126,6 +127,15 @@ test("extractEtsySeoContext extracts Etsy title, description, tags, materials, t
   assert.equal(context.personalization.isPersonalized, true);
   assert.equal(context.personalization.auditStatus, "verified_custom");
   assert.equal(context.personalization.fieldsSummary[0]?.maxLength, 25);
+});
+
+test("Etsy profile jobs ground the design in the first image and retain only the buyer form", () => {
+  const instructions = (source: string) => compileStageInstructions({
+    stage: "OBSERVE_AND_ANALYZE", source, hasCustomizerAudit: false,
+    hasWalletPolicy: false, hasProductProfileCatalog: true,
+  });
+  assert.match(instructions("etsy"), /firstImageId.*representative design/);
+  assert.doesNotMatch(instructions("amazon"), /representative design/);
 });
 
 test("SEO worker exposes etsySource and catalog-driven classification ONLY for Etsy jobs, without Jeminise hardcoded lock", async () => {

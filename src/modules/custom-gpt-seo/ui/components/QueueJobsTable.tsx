@@ -1,10 +1,9 @@
-import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
-
 import type { GptSeoJob } from "../../types";
 import type { CliAssignment } from "../../cli-queue";
 import { canDeleteQueueJob, canProcessCliJob, canRetryJob, getJobIdentityLabel, getJobIssueSummary, getJobSourceTitle } from "../seo-queue-view-model";
 import { QUEUE_SECONDARY_BUTTON_CLASS_NAME } from "../queue-styles";
 import { QueueProductImage } from "./QueueProductImage";
+import { QueueSourceText } from "./QueueSourceText";
 import { QueueStatusBadge } from "./QueueStatusBadge";
 
 interface QueueJobsTableProps {
@@ -141,7 +140,7 @@ export function QueueJobsTable({
             <div className="flex flex-1 flex-col justify-between gap-2 border-t border-slate-100 p-2.5 dark:border-slate-800">
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-slate-900 dark:text-slate-100" title={`${identity} — ${title}`}>
-                  <AmazonAsinText text={identity} />
+                  <QueueSourceText text={identity} />
                 </p>
                 {issue && (
                   <p className="mt-0.5 truncate text-xs text-amber-700 dark:text-amber-300" title={issue}>

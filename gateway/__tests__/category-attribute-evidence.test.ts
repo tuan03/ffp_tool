@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { categoryMetafieldReviewSchema } from "../../src/shared/shopify-category-review";
+import { buildJeminiseSeedProfiles } from "../product-profiles/seed";
 import { withCategoryEvidence } from "../seo-worker/category-attribute-evidence";
 import { buildCategoryMetafieldWrites, categoryMetafieldContextHash, revalidateCategoryMetafields, validateCategoryMetafieldProposal } from "../seo-worker/category-metafields";
 import type { CategoryMetafieldContext, CategoryMetafieldDefinition } from "../seo-worker/category-metafields";
@@ -17,6 +18,9 @@ function attribute(key: string, labels: string[]): CategoryMetafieldDefinition {
 const cover = attribute("book-cover-type", ["Hardcover", "Other", "Paperback", "Soft", "Soft front & hard back"]);
 const audience = attribute("target-audience", ["Adults", "Kids", "Other", "Suitable for all ages", "Teens & young adults"]);
 const fabric = attribute("fabric", ["Polyester", "Cotton"]);
+const season = attribute("season", ["Winter", "Fall", "Other", "Spring", "Summer"]);
+const warmth = attribute("warmth-rating", ["All season", "Extra warm", "Lightweight", "Medium", "Other", "Warm"]);
+const filler = attribute("filler-material", ["Fleece", "Plush", "Polyester"]);
 
 function catalog(fields: CategoryMetafieldDefinition[] = [cover, audience]): CategoryMetafieldContext {
   const base = { version: 1 as const, storeId: "store-a", categoryId: "gid://shopify/TaxonomyCategory/me-1-3", fields };
@@ -29,6 +33,74 @@ function missing(context: CategoryMetafieldContext) {
     fields: context.fields.map(({ id }) => ({ id, decision: "missing", imageIds: ["main"], variantIds: [],
       values: [] as string[], reason: "Cannot establish from the image." })) };
 }
+
+test("throw blanket profile combines only offered materials and recovers missing MCP decisions through sync", () => {
+  const blanket = buildJeminiseSeedProfiles().find(profile => profile.profileKey === "throw-blanket");
+  assert.ok(blanket);
+  const specs = blanket.descriptionTemplate.suffixHtml;
+  const base = catalog([filler, season, warmth]);
+  const materials = blanket.variants.map(variant => variant.options.Material);
+  for (const [offered, seasons, ratings] of [
+    [materials, ["Winter", "Fall", "Spring", "Summer"], ["Lightweight", "Warm"]],
+    [["Sherpa"], ["Winter", "Fall"], ["Warm"]],
+    [["Fleece"], ["Winter", "Fall", "Spring", "Summer"], ["Lightweight"]],
+  ] as const) {
+    const context = withCategoryEvidence(base, {}, { specs, options: { Material: offered } });
+    assert.deepEqual(context.attributeEvidence?.map(fact => [fact.source, fact.labels]),
+      [["profile", seasons], ["profile", ratings]]);
+    const review = validateCategoryMetafieldProposal(missing(context), context, evidence);
+    const saved = categoryMetafieldReviewSchema.parse(JSON.parse(JSON.stringify(review)));
+    const writes = buildCategoryMetafieldWrites(revalidateCategoryMetafields(saved, base));
+    assert.deepEqual(writes.map(write => [write.key, JSON.parse(write.value)]), [
+      ["season", season.choices.filter(choice => seasons.some(label => label === choice.label)).map(choice => choice.value)],
+      ["warmth-rating", warmth.choices.filter(choice => ratings.some(label => label === choice.label)).map(choice => choice.value)],
+    ]);
+  }
+  for (const options of [undefined, { Material: ["Cotton"] }]) {
+    assert.equal(withCategoryEvidence(base, {}, { specs, options }).attributeEvidence, undefined);
+  }
+});
+
+test("seller specifications cannot supply missing blanket facts for a fixed store profile", () => {
+  const base = catalog([season, warmth, filler]);
+  const seller = { productDetails: { Season: "Summer", "Warmth rating": "Warm", "Filler material": "Polyester" } };
+  assert.equal(withCategoryEvidence(base, seller, { options: { Material: ["Fleece"] } }).attributeEvidence, undefined);
+  assert.equal(withCategoryEvidence(base, seller).attributeEvidence?.length, 3);
+});
+
+test("ambiguous or negated option headings do not advertise extra ratings", () => {
+  const specs = "<table><tr><th>Feature</th><th>Premium Fleece</th><th>Basic Fleece</th><th>No Sherpa</th></tr>"
+    + "<tr><td>Warmth rating</td><td>Warm</td><td>Lightweight</td><td>Extra warm</td></tr></table>";
+  const context = withCategoryEvidence(catalog([warmth]), {}, { specs, options: { Material: ["Fleece", "Sherpa"] } });
+  assert.equal(context.attributeEvidence, undefined);
+});
+
+test("comparison tables respect the active store choices, list limits and existing values across product types", () => {
+  const specs = "<table><tr><th>Feature</th><th>Standard</th><th>Premium</th><th>Deluxe</th></tr>"
+    + "<tr><td>Fabric</td><td>Cotton</td><td><strong>Polyester</strong></td><td>Unknown</td></tr>"
+    + "<tr><td>Season</td><td>Not for winter</td><td>Unknown</td><td>Summer</td></tr></table>";
+  const profile = { specs, options: { Edition: ["Premium", "Standard"] } };
+  const localFabric = { ...fabric, choices: fabric.choices.map(choice => ({ ...choice, value: "store-" + choice.value })) };
+  const context = withCategoryEvidence(catalog([localFabric, season]), {}, profile);
+  assert.deepEqual(context.attributeEvidence?.map(fact => fact.values), [localFabric.choices.map(choice => choice.value)]);
+  for (const field of [{ ...fabric, currentValue: "existing" }, { ...fabric, type: "metaobject_reference" },
+    { ...fabric, validations: [{ name: "list.max", value: "1" }] }, { ...fabric, active: false },
+    { ...fabric, choices: fabric.choices.slice(1) }]) {
+    assert.equal(withCategoryEvidence(catalog([field]), {}, profile).attributeEvidence, undefined);
+  }
+});
+
+test("profile facts distinguish an explicit rating or filling from fabric weight and lining", () => {
+  const specs = "<table><tr><td>Recommended Season</td><td>Fall &amp; Winter</td></tr>"
+    + "<tr><td>Warmth rating</td><td>Extra warm</td></tr>"
+    + "<tr><td>Filler material</td><td>Polyester</td></tr></table>";
+  const base = catalog([season, warmth, filler]);
+  assert.deepEqual(withCategoryEvidence(base, {}, { specs }).attributeEvidence?.map(fact => fact.labels),
+    [["Winter", "Fall"], ["Extra warm"], ["Polyester"]]);
+  const unknown = "<table><tr><td>Weight &amp; Thickness</td><td>Heavyweight, 500 GSM</td></tr>"
+    + "<tr><td>Lining</td><td>Plush</td></tr></table>";
+  assert.equal(withCategoryEvidence(base, {}, { specs: unknown }).attributeEvidence, undefined);
+});
 
 test("book facts recover a flexible cover and both audiences without passing listing text to MCP", () => {
   const base = catalog();

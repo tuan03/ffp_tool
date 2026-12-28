@@ -204,6 +204,10 @@ export function getJobSourceHandle(job: GptSeoJob): string | undefined {
 }
 
 export function getJobIdentityLabel(job: GptSeoJob): string {
+  if (job.source === "etsy") {
+    const identity = job.sourceIdentity.trim();
+    return /^\d{6,20}$/.test(identity) ? "etsy:" + identity : identity;
+  }
   if (job.source === "auto_seo") return `Shopify #${job.sourceIdentity.replace(/^gid:\/\/shopify\/Product\//, "")}`;
   const identity = job.sourceIdentity.replace(/^amazon:/i, "");
   const match = /^([A-Z0-9]{10})(?::(.+))?$/i.exec(identity);

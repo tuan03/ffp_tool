@@ -9,6 +9,17 @@ from .variant_presets import (
 CATALOG_PROFILES = ("preaurem", "jeminise", "chillgen")
 
 
+def uses_etsy_product_profiles(settings):
+    return settings.get("useProductProfiles") is True and settings.get("etsyPriceProfile") in CATALOG_PROFILES
+
+
+def needs_listing_personalization(product):
+    form = product.get("personalization") or {}
+    return bool((product.get("sourceMeta") or {}).get("personalizable") and not (
+        form.get("questions") or form.get("personalization_instructions")
+        or form.get("personalization_char_count_max") is not None))
+
+
 def _blocked(product, reason):
     return {**product, "syncBlockers": list(dict.fromkeys([*product.get("syncBlockers", []), reason]))}
 
@@ -17,8 +28,7 @@ def uses_handbag_catalog(profile, title):
     return profile == "preaurem" and bool(re.search(r"\b(?:hand\s?bags?|bags?|purses?|satchels?)\b", title, re.I))
 
 
-def can_use_etsy_listing_evidence(product, profile, product_type="", *, use_profiles=False):
-    """Skip the selector walk only for an available physical listing with an identifiable catalog."""
+def _available_catalog_listing(product, profile):
     meta = product.get("sourceMeta") or {}
     personalization = product.get("personalization")
     if meta.get("personalizable") and (not isinstance(personalization, dict)
@@ -30,10 +40,17 @@ def can_use_etsy_listing_evidence(product, profile, product_type="", *, use_prof
             or meta.get("requiresManualIntervention") or meta.get("browserVerificationError")
             or meta.get("inventoryLoaded")):
         return False
+    return True
+
+
+def can_use_etsy_listing_evidence(product, profile, product_type="", *, use_profiles=False):
+    """Skip the selector walk only for an available physical listing with an identifiable catalog."""
+    if not _available_catalog_listing(product, profile):
+        return False
     title = product.get("title") or ""
+    if use_profiles:
+        return not (profile == "preaurem" and re.search(r"^\s*(?:only\s+)?wallets?\b", title, re.I))
     if profile == "preaurem":
-        if use_profiles and re.search(r"\b(?:bible|book)\s*(?:covers?|cases?|holders?|carriers?)\b", title, re.I):
-            return not re.search(r"^\s*(?:only\s+)?(?:wallets?|notebooks?|straps?)\b", title, re.I)
         return uses_handbag_catalog(profile, title) and not re.search(r"^\s*(?:only\s+)?wallets?\b", title, re.I)
     categories = product.get("categories") or []
     if profile == "jeminise":
@@ -53,13 +70,49 @@ def _catalog_rows(catalog, listing_id):
     return rows
 
 
+def _pending_catalog_profile(product, profile, matrix):
+    context = product.get("etsyContext") or {}
+    units = context.get("availableUnits")
+    if (not product.get("media") or (product.get("productDetails") or {}).get("State") != "active"
+            or context.get("listingType") != "physical" or type(units) is not int or units <= 0):
+        return _blocked(product, "Thiếu ảnh hoặc chưa xác nhận listing Etsy là sản phẩm vật lý còn bán.")
+    if profile == "preaurem" and re.search(r"^\s*(?:only\s+)?wallets?\b", product.get("title") or "", re.I):
+        return _blocked(product, "Listing Etsy chỉ có ví bán riêng.")
+    # A previous Agent may have attempted a selector walk. Only inventory/price
+    # gaps can be discarded here. Never discard a challenge or form failure.
+    ignored = set(product.get("etsyPriceBlockers") or []) | set(product.get("etsyInventoryBlockers") or [])
+    ignored.update(reason for reason in product.get("syncBlockers", [])
+                   if reason.startswith("Chưa xác minh đủ tổ hợp biến thể Etsy từ API hoặc trình duyệt"))
+    blockers = [reason for reason in product.get("syncBlockers", []) if reason not in ignored]
+    blockers.extend(product.get("customizationBlockers") or [])
+    if product.get("customizerAuditStatus") not in {"verified_static", "verified_custom"} and not blockers:
+        blockers.append("Chưa xác minh được form cá nhân hóa Etsy.")
+    if (context.get("personalizable") or context.get("personalization") or product.get("customizerAuditStatus") == "verified_custom") and not product.get("customization") and not blockers:
+        blockers.append("Thiếu form cá nhân hóa Etsy. Kiểm tra form trước khi đồng bộ.")
+    if blockers:
+        return {**product, "syncBlockers": list(dict.fromkeys(blockers)), "evidenceComplete": False}
+    return {
+        **product, "variants": [], "sourceVariants": [], "preset": None,
+        "etsyPriceProfile": profile, "etsyCatalogOnly": True,
+        "productProfileResolution": "pending_ai", "evidenceComplete": True, "syncBlockers": [],
+        "etsyPriceBlockers": [], "etsyInventoryBlockers": [],
+        "warnings": [message for message in product.get("warnings", []) if message not in ignored],
+        "variantMatrix": {**matrix, "complete": True, "catalogListingVerified": True,
+                          "optionsVerified": False, "dimensions": {}, "expectedCount": 0, "discoveredCount": 0},
+    }
+
+
 def apply_etsy_profile(product, profile, product_type="", *, use_profiles=False):
     if profile not in CATALOG_PROFILES or product.get("etsyPriceProfile"):
         return product
     listing_id = str(product.get("listingId") or product.get("sourceProductId") or "")
     source = product.get("variants") or []
     matrix = product.get("variantMatrix") or {}
-    if not source or not listing_id or product.get("requiresManualIntervention"):
+    if not listing_id or product.get("requiresManualIntervention"):
+        return product
+    if use_profiles and product.get("etsyContext") is not None:
+        return _pending_catalog_profile(product, profile, matrix)
+    if not source:
         return product
     if not (matrix.get("complete") or matrix.get("optionsVerified") is True
             or matrix.get("catalogListingVerified") is True):

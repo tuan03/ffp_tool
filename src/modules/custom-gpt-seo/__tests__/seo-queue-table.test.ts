@@ -8,6 +8,26 @@ import { QueueJobsTable } from "../ui/components/QueueJobsTable";
 import { applyConfirmedQueueRemoval } from "../ui/queue-retry";
 import { canDeleteQueueJob, canProcessCliJob } from "../ui/seo-queue-view-model";
 
+test("Etsy cards link only listing IDs and keep numeric Amazon and Shopify identities separate", () => {
+  const seed = mockJobs[0];
+  assert.ok(seed);
+  const html = renderToStaticMarkup(createElement(QueueJobsTable, {
+    jobs: [
+      { ...seed, id: "etsy", source: "etsy", sourceIdentity: "etsy:4649601440" },
+      { ...seed, id: "numeric", source: "etsy", sourceIdentity: "4650062706" },
+      { ...seed, id: "malformed", source: "etsy", sourceIdentity: "etsy:1234567/other" },
+      { ...seed, id: "amazon", source: "amazon", sourceIdentity: "amazon:1234567890" },
+      { ...seed, id: "shopify", source: "auto_seo", sourceIdentity: "gid://shopify/Product/9876543210" },
+    ],
+    isBusy: false, onOpenJob: () => undefined, onRetryJob: () => undefined,
+  }));
+  assert.deepEqual(html.match(/href="https:\/\/www\.etsy\.com\/listing\/\d+"/g), [
+    'href="https://www.etsy.com/listing/4649601440"', 'href="https://www.etsy.com/listing/4650062706"',
+  ]);
+  assert.match(html, /listing\/4649601440" target="_blank" rel="noopener noreferrer"[^>]*>4649601440<\/a>/);
+  assert.deepEqual(html.match(/href="https:\/\/www\.amazon\.com\/dp\/\d+"/g), ['href="https://www.amazon.com/dp/1234567890"']);
+});
+
 test("the next runner can select only the free cards when six of thirteen products are assigned", () => {
   const jobs = Array.from({ length: 13 }, (_, i) => ({
     ...mockJobs[0], id: String(i), status: "PENDING" as const,

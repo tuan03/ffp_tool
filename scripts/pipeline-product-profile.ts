@@ -18,9 +18,12 @@ export function applyPipelineProfile(
   const source = product.sourcePlatform === "etsy" ? "etsy" : "amazon";
   const locked = productProfilePresetKey(source, product);
   const selected = productProfilePresetKey(source, { preset: profile.profileKey });
-  // Only gallery-deferred jobs may acquire a handbag table after normalization.
   const pending = product.productProfileResolution === "pending_ai" && !locked;
-  if (locked !== selected && !(pending && (selected === BAG_KEY || selected === WALLET_KEY))) {
+  const deferredRug = pending && source === "etsy" && product.etsyCatalogOnly === true
+    && product.etsyPriceProfile === "chillgen" && selected?.startsWith("chillgen_");
+  const deferredBag = pending && (source !== "etsy" || product.etsyPriceProfile === "preaurem")
+    && (selected === BAG_KEY || selected === WALLET_KEY);
+  if (locked !== selected && !deferredBag && !deferredRug) {
     throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
   }
   const dimensions = Object.fromEntries(profile.optionOrder.map(name => [
