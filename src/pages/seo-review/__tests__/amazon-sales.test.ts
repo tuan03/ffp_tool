@@ -1,7 +1,21 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 
 import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets, summarizeSalesScope, xrayPages } from "../amazon-sales";
+import { XrayProgress } from "../XrayProgress";
+
+test("paused Xray exports direct operators to the machine-specific CSV folder", () => {
+  for (const reason of ["NO_NEW_EXPORT", "CHECK_SAVE_DIALOG"]) {
+    const html = renderToStaticMarkup(createElement(XrayProgress, { job: {
+      agent: "pc", name: "Office", profile: "Default", status: "paused", total: 2,
+      completed: 1, cached: 0, current: null, errors: {}, reason,
+    } }));
+    assert.match(html, /Cấu hình CLI → Helium 10 → Thư mục CSV/);
+    assert.doesNotMatch(html, /Downloads/);
+  }
+});
 
 test("Etsy and Amazon use independent Draft cohorts and explicit selections", () => {
   const rows = [{ gid: "a", source: "amazon:B000000001" }, { gid: "e", source: "etsy:123456" }];

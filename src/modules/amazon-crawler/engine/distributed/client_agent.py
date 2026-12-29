@@ -309,6 +309,7 @@ class DistributedCrawlerAgent:
             "availableSlots": self._available_slots(),
             "workerHealth": self._worker_health_snapshot(),
             "waitingCaptcha": self._captcha_waiting or self._xray.waiting_captcha,
+            "xrayDownloadIssue": self._xray.download_issue,
             "pendingUploads": uploads["results"] + uploads["products"],
             "pendingProducts": uploads["products"],
             "pendingResults": uploads["results"],

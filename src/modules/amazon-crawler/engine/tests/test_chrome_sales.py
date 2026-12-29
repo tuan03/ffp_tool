@@ -124,7 +124,8 @@ class BrowserTests(unittest.TestCase):
         chrome.visible.side_effect = visible
         with tempfile.TemporaryDirectory() as folder:
             destination = Path(folder) / "Helium_10_Xray_sample.csv"
-            chrome.invoke.side_effect = lambda el: destination.write_bytes(b"CSV") if el is panel else None
+            csv = f"Display Order,ASIN,ASIN Sales\n1.,{asin},5\n".encode()
+            chrome.invoke.side_effect = lambda el: destination.write_bytes(csv) if el is panel else None
             self.assertEqual(export_xray(chrome, asin, True, destination, Mock()), destination.name)
         chrome.click.assert_called_once_with(action)
         self.assertEqual([args.args[0] for args in chrome.invoke.call_args_list], [entry, export, panel])

@@ -10,6 +10,7 @@ from .client_setup import read_setup_payload, save_setup_payload, server_setup_c
 from .heyetsy_agent import installed_profiles, read_listing
 from .sales_export_audit import audit_export
 from .chrome_sales import run_sales
+from .xray_downloads import REPORT_PATTERN, chrome_downloads, read_report, usable_folder
 
 PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT", "CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
           "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
@@ -35,8 +36,31 @@ def _settings(server):
     return server_setup_config_path(server).with_suffix(".xray.json")
 
 
-def save_profile(server, profile):
-    save_setup_payload(_settings(server), {"profile": profile})
+def folder_overrides(server):
+    if not server:
+        return {}
+    try:
+        folders = read_setup_payload(_settings(server)).get("downloadFolders")
+    except (ValueError, OSError):
+        return {}
+    if not isinstance(folders, dict):
+        return {}
+    return {key: value for key, value in folders.items()
+            if isinstance(value, str) and "\0" not in value and Path(value).is_absolute()}
+
+
+def save_profile(server, profile, folder=""):
+    folders = folder_overrides(server)
+    if profile and folder:
+        folders[profile] = folder
+    else:
+        folders.pop(profile, None)
+    save_setup_payload(_settings(server), {"profile": profile, "downloadFolders": folders})
+
+
+def export_folder(server, profile_id):
+    manual = folder_overrides(server).get(profile_id)
+    return Path(manual) if manual else chrome_downloads(profile_id)
 
 
 def selected_profile(server):
@@ -71,26 +95,25 @@ def etsy_profile(server):
     return None
 
 
-async def run_export(name, asin, multiple, on_captcha):
-    folder = Path.home() / "Downloads"
-    if not folder.is_dir():
+async def run_export(name, asin, multiple, on_captcha, *, folder):
+    if not usable_folder(folder):
         raise ValueError("CHECK_SAVE_DIALOG")
     token = uuid4().hex
     owned = folder / f"Helium_10_Xray_{asin}_{token}.csv"
-    before = set(folder.glob("Helium_10_Xray_*.csv"))
+    before = set(folder.glob(REPORT_PATTERN))
     if owned in before:
         raise ValueError("CHECK_SAVE_DIALOG")
     result = await run_sales("xray", name, asin, multiple=multiple, destination=owned, on_captcha=on_captcha)
     if result.code != "EXPORTED":
         raise ValueError(result.code if result.code in PAUSES | {"NO_DATA", "OTHER_ASIN"} else "CHROME_ACCESS")
     try:
-        candidates = set(folder.glob("Helium_10_Xray_*.csv")) - before
-        if len(candidates) != 1 or next(iter(candidates)).name != result.report:
+        candidates = set(folder.glob(REPORT_PATTERN)) - before
+        report = next((path for path in candidates if path.name == result.report), None)
+        if report is None:
             raise ValueError("CHECK_SAVE_DIALOG")
-        report = candidates.pop()
-        if report.is_symlink() or not report.is_file() or not 0 < report.stat().st_size <= 12 * 1024 * 1024:
-            raise ValueError("CHECK_SAVE_DIALOG")
-        return await asyncio.to_thread(report.read_bytes)
+        return await asyncio.to_thread(read_report, report, asin)
+    except (OSError, ValueError) as error:
+        raise ValueError("CHECK_SAVE_DIALOG") from error
     finally:
         # Browser-named downloads may belong to the user. Only remove our random filename.
         if owned.is_file() and not owned.is_symlink():
@@ -112,6 +135,7 @@ class XrayWorker:
         self.server, self.queue, self.paused = server, queue, paused
         self.on_status = on_status
         self.waiting_captcha = False
+        self.download_issue = ""
         self.task = self.waiting = self.lease = None
         self.index = 0
 
@@ -179,7 +203,17 @@ class XrayWorker:
                 if etsy:
                     metrics, reason = await read_listing(profile["name"], group[0], self._captcha)
                 else:
-                    raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha)
+                    folder = await asyncio.to_thread(export_folder, self.server, profile["id"])
+                    if self.download_issue:
+                        self.download_issue = ""
+                        self.on_status()
+                    try:
+                        raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha, folder=folder)
+                    except ValueError as error:
+                        if str(error) in ("CHECK_SAVE_DIALOG", "NO_NEW_EXPORT"):
+                            self.download_issue = str(folder)
+                            self.on_status()
+                        raise
                     metrics, reason = await asyncio.to_thread(group_metrics, raw, group)
             except ValueError as error:
                 reason = str(error) if str(error) in PAUSES | {"OTHER_ASIN", "NO_DATA", "TIMEOUT"} else "WORKER_ERROR"

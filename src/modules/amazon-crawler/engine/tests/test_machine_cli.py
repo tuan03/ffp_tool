@@ -11,6 +11,22 @@ from engine.distributed.seo_cli_runner import progress_request
 
 
 class MachineCliTests(unittest.TestCase):
+    def test_folder_picker_and_automatic_reset_are_scoped_to_chrome_profile(self):
+        try:
+            from engine.distributed import machine_cli_window as ui
+        except ModuleNotFoundError as exc:
+            if exc.name in ("tkinter", "_tkinter"):
+                self.skipTest("Windows dashboard requires Tk")
+            raise
+        window = Mock()
+        window.folder_choices = {}
+        window.chrome_profile_id.return_value = "Profile 7"
+        with tempfile.TemporaryDirectory() as folder, patch.object(ui.filedialog, "askdirectory", return_value=folder):
+            ui.MachineCliWindow.choose_folder(window)
+            self.assertEqual(window.folder_choices, {"Profile 7": folder})
+            ui.MachineCliWindow.automatic_folder(window)
+            self.assertEqual(window.folder_choices, {})
+
     def test_helium_result_does_not_break_model_checks_or_stop_polling(self):
         try:
             from engine.distributed.machine_cli_window import MachineCliWindow

@@ -5,6 +5,7 @@ import re
 import time
 
 from .chrome_uia import DriverError, one
+from .xray_downloads import REPORT_PATTERN, read_report
 
 HELIUM_ORIGIN = "chrome-extension://njmehopjdpcckochcggncklnlmikcbnb/"
 MANUAL = r"^(Continue shopping|Verify you are human|Continue to shopping)$"
@@ -134,27 +135,46 @@ def _save_dialog(chrome, destination):
     return True
 
 
-def _download(chrome, destination, before):
+def _download(chrome, destination, before, asin):
     deadline = time.monotonic() + 25
     saved = False
-    previous = None
+    previous = {}
+    verified = {}
     while time.monotonic() < deadline:
         time.sleep(0.5)
         _check_permission(chrome)
         if not saved:
             saved = _save_dialog(chrome, destination)
-        fresh = set(destination.parent.glob("Helium_10_Xray_*.csv")) - before
-        if len(fresh) > 1:
+        fresh = set(destination.parent.glob(REPORT_PATTERN)) - before
+        if saved:
+            fresh.intersection_update({destination})
+        current = {}
+        for report in fresh:
+            try:
+                info = report.stat()
+            except OSError:
+                continue
+            stamp = (info.st_size, info.st_mtime_ns)
+            current[report] = stamp
+            if previous.get(report) != stamp:
+                verified.pop(report, None)
+                continue
+            if report not in verified:
+                try:
+                    read_report(report, asin)
+                    verified[report] = True
+                except ValueError:
+                    verified[report] = False
+                except OSError:
+                    # Chrome or antivirus may temporarily hold a completed download open.
+                    continue
+        matching = [path for path in fresh if verified.get(path)]
+        if len(matching) > 1:
             raise DriverError("CHECK_SAVE_DIALOG")
-        if fresh:
-            report = fresh.pop()
-            if report.is_symlink() or not report.is_file():
-                raise DriverError("CHECK_SAVE_DIALOG")
-            size = report.stat().st_size
-            if size and previous == (report, size):
-                return report.name
-            previous = report, size
-    raise DriverError("NO_NEW_EXPORT")
+        if matching and fresh <= current.keys() and fresh <= verified.keys():
+            return matching[0].name
+        previous = current
+    raise DriverError("CHECK_SAVE_DIALOG" if previous else "NO_NEW_EXPORT")
 
 
 def export_xray(chrome, asin, multiple, destination, captcha):
@@ -189,7 +209,7 @@ def export_xray(chrome, asin, multiple, destination, captcha):
             chrome.finish(matches)
             raise DriverError("NO_DATA")
     button = one(_export_buttons(chrome, product(), asin), "XRAY_NOT_READY")
-    before = set(destination.parent.glob("Helium_10_Xray_*.csv"))
+    before = set(destination.parent.glob(REPORT_PATTERN))
     chrome.ensure_owned()
     chrome.invoke(button)
     until = time.monotonic() + 6
@@ -202,6 +222,6 @@ def export_xray(chrome, asin, multiple, destination, captcha):
             break
     else:
         raise DriverError("XRAY_NOT_READY")
-    report = _download(chrome, destination, before)
+    report = _download(chrome, destination, before, asin)
     chrome.finish(matches)
     return report

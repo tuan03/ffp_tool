@@ -460,6 +460,9 @@ class AgentDashboardWindow:
         warnings = []
         if snapshot.get("updateMessage"):
             warnings.append(str(snapshot["updateMessage"]))
+        if snapshot.get("xrayDownloadIssue"):
+            warnings.append(f"Chưa xác minh được CSV Xray trong {snapshot['xrayDownloadIssue']}. "
+                            "Kiểm tra thư mục tải trong Cấu hình CLI → Helium 10 rồi tiếp tục lô.")
         storage_warning = storage_warning_text(snapshot.get("storage"))
         if storage_warning:
             warnings.append(storage_warning)

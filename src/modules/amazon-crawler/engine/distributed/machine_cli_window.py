@@ -1,4 +1,5 @@
 """Machine-local CLI settings. Worker threads never touch Tk widgets."""
+from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 import tkinter as tk
@@ -8,7 +9,8 @@ from .discovery_ai import executable, local_catalog
 from .machine_cli import REASONS, RUNNERS, inspect_cli, load_preferences, preferences_path, resolve_binary, save_preferences
 from .chrome_sales import check_browser
 from .heyetsy_agent import installed_profiles, save_etsy_profile
-from .xray_agent import chrome_profiles, etsy_profile, save_profile, selected_profile
+from .xray_agent import chrome_profiles, etsy_profile, folder_overrides, save_profile, selected_profile
+from .xray_downloads import chrome_downloads, usable_folder
 
 CHROME_CHECK_MESSAGES = {
     "PINNED": "Đã thấy Helium 10. Agent sẽ kiểm tra đăng nhập và hạn mức khi chạy Xray.",
@@ -100,11 +102,25 @@ class MachineCliWindow(tk.Toplevel):
             "Tắt Xray trên máy này", *(f'{p["name"]} · {p["id"]}' for p in self.profiles)])
         self.chrome.current(next((i for i, p in enumerate(self.profiles, 1) if p == selected), 0))
         self.chrome.grid(row=0, column=0, sticky="w")
-        self.chrome.bind("<<ComboboxSelected>>", lambda _: self.chrome_note.set("Lưu cấu hình để áp dụng cho server này."))
+        self.chrome.bind("<<ComboboxSelected>>", lambda _: self.refresh_folder())
         self.chrome_note = tk.StringVar(self, value="Mở Chrome, ghim Helium 10. Agent dùng chuột khi mở Xray.")
         self.chrome_check = ttk.Button(chrome, text="Kiểm tra Helium 10", command=lambda: self.check_sales("xray"))
         self.chrome_check.grid(row=0, column=1, padx=8)
-        ttk.Label(chrome, textvariable=self.chrome_note, wraplength=570).grid(row=1, column=0, columnspan=2, sticky="w")
+        self.folder_choices = folder_overrides(server)
+        self.folder_path = tk.StringVar(self)
+        self.folder_mode = tk.StringVar(self)
+        folders = ttk.Frame(chrome)
+        folders.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        chrome.columnconfigure(0, weight=1)
+        folders.columnconfigure(1, weight=1)
+        ttk.Label(folders, textvariable=self.folder_mode).grid(row=0, column=0)
+        ttk.Entry(folders, textvariable=self.folder_path, state="readonly", width=31).grid(row=0, column=1, sticky="ew", padx=6)
+        self.folder_pick = ttk.Button(folders, text="Chọn…", width=8, command=self.choose_folder)
+        self.folder_pick.grid(row=0, column=2)
+        self.folder_reset = ttk.Button(folders, text="Tự động", width=10, command=self.automatic_folder)
+        self.folder_reset.grid(row=0, column=3, padx=(4, 0))
+        self.refresh_folder()
+        ttk.Label(chrome, textvariable=self.chrome_note, wraplength=570).grid(row=2, column=0, columnspan=2, sticky="w")
         etsy = ttk.LabelFrame(self, text="HeyEtsy · Phân tích bán chạy", padding=10)
         etsy.grid(row=3, column=0, sticky="ew", padx=12, pady=5)
         self.etsy_profiles = installed_profiles(self.profiles)
@@ -128,6 +144,38 @@ class MachineCliWindow(tk.Toplevel):
         self.notice.grid(row=5, column=0, sticky="w")
         self.after(100, self.poll)
 
+    def chrome_profile_id(self):
+        index = self.chrome.current()
+        return self.profiles[index - 1]["id"] if index > 0 else ""
+
+    def refresh_folder(self):
+        profile = self.chrome_profile_id()
+        manual = self.folder_choices.get(profile)
+        self.folder_mode.set("Thư mục CSV · " + ("Thủ công" if manual else "Tự động"))
+        self.folder_pick.configure(state="normal" if profile else "disabled")
+        self.folder_reset.configure(state="normal" if manual else "disabled")
+        if not profile:
+            self.folder_path.set("")
+            self.chrome_note.set("Chọn profile Chrome đã ghim Helium 10.")
+            return False
+        folder = Path(manual) if manual else chrome_downloads(profile)
+        self.folder_path.set(str(folder))
+        if not usable_folder(folder):
+            self.chrome_note.set("Không truy cập được thư mục CSV. Chọn đúng thư mục tải xuống của Chrome.")
+            return False
+        self.chrome_note.set("Đã nhận diện thư mục CSV. Lưu cấu hình để áp dụng cho profile này.")
+        return True
+
+    def choose_folder(self):
+        folder = filedialog.askdirectory(parent=self, mustexist=True, title="Chọn thư mục Chrome tải báo cáo Xray")
+        if folder:
+            self.folder_choices[self.chrome_profile_id()] = str(Path(folder))
+            self.refresh_folder()
+
+    def automatic_folder(self):
+        self.folder_choices.pop(self.chrome_profile_id(), None)
+        self.refresh_folder()
+
     def sales_controls(self, provider):
         if provider == "heyetsy":
             return self.etsy, self.etsy_profiles, self.etsy_check, self.etsy_note
@@ -138,6 +186,8 @@ class MachineCliWindow(tk.Toplevel):
         index = selector.current()
         if index <= 0:
             note.set("Chọn profile Chrome có tiện ích cần kiểm tra.")
+            return
+        if provider == "xray" and not self.refresh_folder():
             return
         name = profiles[index - 1]["name"]
         if sum(p["name"].casefold() == name.casefold() for p in self.profiles) != 1:
@@ -227,9 +277,9 @@ class MachineCliWindow(tk.Toplevel):
         if len(enabled) == 1:
             self.default.set(enabled[0])
         try:
-            index = self.chrome.current()
             if self.server:
-                save_profile(self.server, self.profiles[index - 1]["id"] if index > 0 else "")
+                profile = self.chrome_profile_id()
+                save_profile(self.server, profile, self.folder_choices.get(profile, ""))
                 choice = self.etsy.current()
                 save_etsy_profile(self.server, self.etsy_profiles[choice - 1]["id"] if choice > 0 else "")
             save_preferences(preferences_path(), {**values, "seoDefault": self.default.get()})
