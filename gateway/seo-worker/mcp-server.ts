@@ -6,6 +6,7 @@ import * as z from "zod/v4";
 import { aiProductProfileDecisionSchema } from "../product-profiles";
 
 import { searchIntentGroupsSchema } from "./auto-seo-tags";
+import { galleryOverlaySchema } from "./gallery-overlays";
 import {
   compileQueueResumePrompt,
   compileQueueStartPrompt,
@@ -46,6 +47,7 @@ export const workerAnalysisSchema = z.object({
     observation: shortText,
     matchingWallet: z.enum(["visible", "absent", "uncertain"]).optional(),
     notebookSet: z.enum(["visible", "absent", "uncertain"]).optional(),
+    overlays: galleryOverlaySchema.optional(),
   }).strict()).min(1),
 }).strict();
 
@@ -202,6 +204,7 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   CLIENT_BRIDGE_RETIRED: "FFP Python STDIO bridge is retired; connect Codex or Antigravity directly via Streamable HTTP.",
   IMAGE_VIEW_REQUIRED: "Call job_read_images until remainingImageIds is empty before calling job_analyze_and_research.",
   INVALID_ANALYSIS: "Ensure analysis covers every supplied imageId and satisfies all required fields.",
+  GALLERY_CHECK_REQUIRED: "Provide exactly one analysis.evidence entry per imageId including overlays. For clean images set overlays to {tiled:false,regions:[]}.",
   PRODUCT_IDENTITY_AMBIGUOUS: "Inspect error.reasons. Correct grounded fields only from pixels, or report PRODUCT_IDENTITY_AMBIGUOUS via job_patch_draft blocker.",
   PRODUCT_PROFILE_REQUIRED: "Include productProfileDecision classifying the product from original images (with leafBreadcrumb as secondary hint) against workspace.productProfileCatalog.",
   PRODUCT_PROFILE_INVALID: "Verify productProfileDecision.profileKey exists in workspace.productProfileCatalog, confidence >= 0.75, and imageIds match viewed product images.",

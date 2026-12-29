@@ -22,6 +22,101 @@ def image_bytes(size: tuple[int, int] = (400, 200), color: str = "#336699") -> b
 
 
 class ImageProcessingTests(unittest.TestCase):
+    def test_removes_mark_before_store_branding_and_separates_cached_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            service = ImageProcessingService(Path(directory))
+            self.addCleanup(service.close)
+            url = "https://example.test/marked.png"
+            product = {"media": [{"url": url}], "customization": {"assets": [{"url": url}]}}
+            source = Image.new("RGB", (400, 400), "white")
+            source.paste("black", (330, 15, 385, 70))
+            source.paste("blue", (150, 150, 250, 250))
+            original = BytesIO()
+            source.save(original, "PNG")
+            profile = {"slug": "clean", "enabled": True, "randomPixels": 0,
+                       "output": {"width": 400, "height": 400},
+                       "logo": {"enabled": True, "position": "top-right", "padding": 20}}
+            service.profiles.save(profile, "clean")
+            plan = {url: {"tiled": False, "regions": [
+                {"shape": "rectangle", "left": 820, "top": 32, "right": 970, "bottom": 180},
+            ]}}
+            with patch("engine.image_processing._download_image", return_value=original.getvalue()) as download:
+                before = service.process_product(product, "clean")["product"]["media"][0]
+                after = service.process_product(product, "clean", overlays=plan)["product"]
+                service.process_product(product, "clean", overlays=plan)
+            self.assertEqual(download.call_count, 2)
+            self.assertEqual(after["customization"], product["customization"])
+            token = after["media"][0]["processedFileToken"]
+            self.assertNotEqual(before["processedFileToken"], token)
+            with Image.open(service.file_path(token)) as cleaned:
+                self.assertGreater(cleaned.getpixel((350, 40))[0], 230)
+                self.assertGreater(cleaned.getpixel((200, 200))[2], 230)
+            branded = process_image_bytes(original.getvalue(), profile, overlays=plan[url],
+                                          logo_content=image_bytes((40, 40), "red"))
+            with Image.open(BytesIO(branded)) as image:
+                self.assertLess(image.getpixel((355, 45))[1], 30)
+                self.assertGreater(image.getpixel((355, 45))[0], 230)
+
+    def test_disabled_branding_still_cleans_only_detected_media(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            service = ImageProcessingService(Path(directory))
+            self.addCleanup(service.close)
+            url = "https://example.test/b.jpg"
+            product = {"media": [{"url": "https://example.test/a.jpg"}, {"url": url}]}
+            plan = {url: {"tiled": False, "regions": [
+                {"shape": "ellipse", "left": 0, "top": 0, "right": 125, "bottom": 125},
+            ]}}
+            with patch("engine.image_processing._download_image", return_value=image_bytes()) as download:
+                result = service.process_product(product, "default", overlays=plan)
+            self.assertEqual(download.call_count, 1)
+            self.assertEqual(result["processed"], 1)
+            first, second = result["product"]["media"]
+            self.assertEqual(first, product["media"][0])
+            with Image.open(service.file_path(second["processedFileToken"])) as cleaned:
+                self.assertEqual(cleaned.size, (400, 200))
+
+    def test_invalid_or_unresolved_masks_do_not_silently_pass_the_original(self) -> None:
+        for plan in [{"tiled": True, "regions": []}, {"tiled": False, "regions": [
+            {"shape": "rectangle", "left": 0, "top": 0, "right": 1000, "bottom": 1000},
+        ]}]:
+            with self.assertRaisesRegex(ValueError, "OVERLAY"):
+                process_image_bytes(image_bytes(), {"enabled": True}, overlays=plan)
+
+    def test_large_source_keeps_original_pixels_outside_the_mask(self) -> None:
+        from engine.gallery_cleanup import remove_overlays
+
+        source = Image.new("RGB", (3000, 800), "white")
+        source.putpixel((100, 100), (33, 55, 77))
+        source.paste("black", (2800, 42, 2900, 130))
+        cleaned = remove_overlays(source, {"tiled": False, "regions": [
+            {"shape": "rectangle", "left": 930, "top": 50, "right": 970, "bottom": 170},
+        ]})
+        self.assertEqual(cleaned.size, source.size)
+        self.assertEqual(cleaned.getpixel((100, 100)), (33, 55, 77))
+        self.assertGreater(cleaned.getpixel((2840, 50))[0], 235)
+        self.assertEqual(source.getpixel((2840, 50)), (0, 0, 0))
+
+    def test_tiled_overlay_is_estimated_from_repetitions_without_erasing_the_subject(self) -> None:
+        import numpy as np
+        from PIL import ImageDraw
+        from engine.gallery_cleanup import remove_overlays
+
+        source = Image.new("RGB", (640, 480), "#dfdfdf")
+        draw = ImageDraw.Draw(source)
+        draw.ellipse((145, 110, 455, 360), fill="#995533")
+        for y in range(0, 480, 53):
+            draw.line((0, y, 640, y), fill="black", width=2)
+        marked = source.copy()
+        draw = ImageDraw.Draw(marked, "RGBA")
+        for y in range(0, 480, 48):
+            for x in range(0, 640, 80):
+                draw.text((x + 5, y + 10), "SAMPLE", fill=(0, 0, 0, 55))
+        cleaned = remove_overlays(marked, {"tiled": True, "regions": []})
+        def difference(photo: Image.Image) -> float:
+            return float(np.abs(np.asarray(photo, dtype=float) - np.asarray(source)).mean())
+        self.assertLess(difference(cleaned), difference(marked) * 0.6)
+        self.assertEqual(cleaned.getpixel((300, 240)), source.getpixel((300, 240)))
+
     def test_image_download_retries_transient_connection_reset(self) -> None:
         class ImageResponse:
             def __enter__(self):

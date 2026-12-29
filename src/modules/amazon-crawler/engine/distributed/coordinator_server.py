@@ -2115,6 +2115,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 product,
                 profile_slug,
                 profile_revision,
+                overlays=payload.get("overlays"),
             )
         except KeyError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error

@@ -99,6 +99,11 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Set reviewRequired=true or confidence<0.6 if product identity is ambiguous or conflicts with store scope.",
       "Provide 1-5 grounded English keywordSeeds and 1-3 concise physical-product taxonomyQueries, then call job_analyze_and_research.",
     ];
+    if (context.source === "amazon" || context.source === "etsy") {
+      parts.push(
+        "For EACH analysis.evidence imageId inspect all corners, edges and the product surface. Return overlays {tiled, regions}. Mark every superimposed seller logo, shop URL, signature or watermark for automatic removal. Use tiled=true for a repeating translucent watermark across the photo. For each separate mark give tight {shape, left, top, right, bottom} bounds as integers on 0–1000 axes from the top left of the entire image, ellipse for circular badges or rectangle otherwise. Include isolated badges even on tiled photos. Never box the entire pattern. Exclude physical product artwork, real branding on the item, names, personalization examples, captions and measurement labels. Ignore overlay text in SEO. For a clean photo return {tiled:false,regions:[]}.",
+      );
+    }
     if (context.source === "etsy" && context.hasProductProfileCatalog) {
       parts.push(
         "Treat firstImageId as the representative design for this single Etsy product. Inspect the full gallery and record other designs separately in evidence. Exclude their motifs and claims from the sold design, copy and classification. Set reviewRequired for conflicting designs that could mislead a buyer.",

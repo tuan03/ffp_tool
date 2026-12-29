@@ -48,6 +48,7 @@ import type { CategoryMetafieldContext, CategoryMetafieldDefinition, CategoryMet
 import { describeCollectionAssignment } from "./collection-assignment";
 import { buildCustomizerControlDigest, compileCustomizerGraph } from "./customizer-audit";
 import type { CustomizerControlDigest, CustomizerSemanticAssessment, ValidatedCustomizerAudit } from "./customizer-audit";
+import { requireGalleryChecks } from "./gallery-overlays";
 import {
   filterEligibleCollections,
   getSearchIntentVariantContext,
@@ -992,6 +993,8 @@ export function createWorkerWorkflowEngine(
       try {
         validatedUnderstanding = validateExternalSeoAnalysis(latestJob.input, input.analysis);
         const candidate = isRecord(input.analysis) ? input.analysis : {};
+        requireGalleryChecks(latestJob.execution.originalSnapshot, candidate.evidence,
+          latestJob.input.images.map((image, index) => image.id || `image-${index + 1}`));
         const reasons: ProductIdentityBlockReason[] = [];
         if (candidate.reviewRequired !== false) reasons.push("IDENTITY_REVIEW_REQUIRED");
         if (typeof candidate.confidence !== "number" || !Number.isFinite(candidate.confidence)

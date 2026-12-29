@@ -18,6 +18,7 @@ import { resolvePipelineVendor } from "./pipeline-vendor";
 import { SeoGatewayRequestError, isRetryableSeoGatewayError, settleSeoEnqueueConflict, recoverUncertainSeoEnqueue } from "./pipeline-seo-handoff";
 import { findExistingAmazonProducts, verifyAmazonAsinSearchable } from "./pipeline-amazon-duplicates";
 import { applyEtsyGalleryCatalog, etsyCrawlEvidenceBlockers } from "./pipeline-etsy-evidence";
+import { collectGalleryOverlays } from "./pipeline-gallery-overlays";
 import { findExistingEtsyProducts, verifyEtsyListingSearchable } from "./pipeline-etsy-duplicates";
 import type { GptSeoJob } from "../src/modules/custom-gpt-seo";
 import type { SeoContentDetailedOutput } from "../src/modules/seo-content";
@@ -779,6 +780,7 @@ async function processClaim(
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
               crawlerUseProductProfiles: true,
+              crawlerGalleryOverlayVersion: 1,
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
               ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
               crawlerClassificationMode: claim.settings.classificationMode ?? (isEtsyClaim ? "automatic" : "manual"),
@@ -1063,6 +1065,7 @@ async function processClaim(
       try {
         imageResponse = await postJson<ImageProcessingResponse>("/api/v1/internal/image-processing/process", {
           product: seoProduct,
+          overlays: collectGalleryOverlays(galleryJob?.checkpoints.analysis, galleryJob?.input.images ?? []),
           profileSlug: imageProfileSlug,
           profileRevision: claim.settings.imageProfileRevision,
         }, cancellationController.signal);
@@ -1072,7 +1075,11 @@ async function processClaim(
         }
         timings.imageProcessingMs = Date.now() - imageStartedAt;
         timings.totalMs = Date.now() - pipelineStartedAt;
-        await failClaim(claim, workerId, error, { retryable: true, phase: "image_processing", timings });
+        const invalidOverlay = error instanceof CoordinatorRequestError && error.status === 422
+          && /^Image processing failed: (?:INVALID_)?OVERLAY_/.test(error.message);
+        await failClaim(claim, workerId, invalidOverlay
+          ? new Error("Không thể xóa logo hoặc watermark theo vùng AI nhận diện. Kiểm tra ảnh nguồn trước khi thử lại.")
+          : error, { retryable: !invalidOverlay, phase: "image_processing", timings });
         return;
       }
       timings.imageProcessingMs = Date.now() - imageStartedAt;

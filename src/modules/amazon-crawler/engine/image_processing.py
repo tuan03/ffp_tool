@@ -332,12 +332,23 @@ def process_image_bytes(
     logo_content: bytes | None = None,
     seed: str = "",
     diagnostics: dict[str, Any] | None = None,
+    overlays: dict[str, Any] | None = None,
 ) -> bytes:
     normalized = normalize_profile(profile, str(profile.get("slug") or DEFAULT_PROFILE_SLUG))
     output = normalized["output"]
     with Image.open(BytesIO(content)) as opened:
         image = ImageOps.exif_transpose(opened).convert("RGB")
     source_size = [image.width, image.height]
+    if overlays:
+        from .gallery_cleanup import remove_overlays
+
+        image = remove_overlays(image, overlays)
+        if diagnostics is not None:
+            diagnostics["overlayCleanup"] = {"regions": len(overlays["regions"]), "tiled": overlays["tiled"]}
+        if not normalized["enabled"]:
+            destination = BytesIO()
+            image.save(destination, format="JPEG", quality=normalized["jpegQuality"], optimize=True)
+            return destination.getvalue()
     target = (output["width"], output["height"])
     canvas_padding = [0, 0, 0, 0]
     if output["fit"] == "cover":
@@ -412,15 +423,19 @@ class ImageProcessingService:
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
 
-    def _cache_key(self, url: str, profile: dict[str, Any]) -> str:
+    def _cache_key(self, url: str, profile: dict[str, Any], overlays: dict[str, Any] | None = None) -> str:
         value = f"{PROCESSING_SCHEMA_VERSION}\0{url}\0{profile['revision']}"
+        if overlays:
+            value += "\0overlay-v1\0" + json.dumps(overlays, sort_keys=True)
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
-    def _process_one(self, media: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+    def _process_one(
+        self, media: dict[str, Any], profile: dict[str, Any], overlays: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         url = str(media.get("url") or "")
         if not url.startswith("http"):
             raise ValueError("Product media URL must use HTTP or HTTPS.")
-        key = self._cache_key(url, profile)
+        key = self._cache_key(url, profile, overlays)
         output_path = self.cache_root / f"{key}.jpg"
         metadata_path = self.cache_root / f"{key}.json"
         with self._locks_guard:
@@ -438,6 +453,7 @@ class ImageProcessingService:
                         logo_content=logo_path.read_bytes() if logo_path else None,
                         seed=key,
                         diagnostics=diagnostics,
+                        overlays=overlays,
                     )
                     temporary = output_path.with_suffix(".tmp")
                     temporary.write_bytes(processed)
@@ -473,6 +489,8 @@ class ImageProcessingService:
         product: dict[str, Any],
         profile_slug: str,
         profile_revision: str | None = None,
+        *,
+        overlays: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         profile = (
             self.profiles.load_revision(profile_slug, profile_revision)
@@ -481,22 +499,33 @@ class ImageProcessingService:
         )
         result = deepcopy(product)
         media = [item for item in result.get("media", []) if isinstance(item, dict) and item.get("kind", "image") != "video"]
-        if not profile["enabled"]:
+        if overlays is not None and not isinstance(overlays, dict):
+            raise ValueError("INVALID_GALLERY_OVERLAYS")
+        plans = [(overlays or {}).get(str(item.get("url") or "").strip()) for item in media]
+        if not profile["enabled"] and not any(plans):
             result["media"] = media
             return {"product": result, "profile": profile, "processed": 0}
-        futures = [self.executor.submit(self._process_one, item, profile) for item in media]
+        futures = [
+            self.executor.submit(self._process_one, item, profile, plan) if profile["enabled"] or plan else None
+            for item, plan in zip(media, plans)
+        ]
         processed_media: list[dict[str, Any]] = []
         seen_hashes: set[str] = set()
-        for future in futures:
+        processed_count = 0
+        for item, future in zip(media, futures):
+            if future is None:
+                processed_media.append(item)
+                continue
             processed = future.result()
             perceptual_hash = str(processed.pop("_perceptualHash", ""))
-            if perceptual_hash and perceptual_hash in seen_hashes:
+            if profile["enabled"] and perceptual_hash and perceptual_hash in seen_hashes:
                 continue
             if perceptual_hash:
                 seen_hashes.add(perceptual_hash)
             processed_media.append(processed)
+            processed_count += 1
         result["media"] = processed_media
-        return {"product": result, "profile": profile, "processed": len(processed_media)}
+        return {"product": result, "profile": profile, "processed": processed_count}
 
     def file_path(self, token: str) -> Path:
         if not re.fullmatch(r"[a-f0-9]{64}", token):
