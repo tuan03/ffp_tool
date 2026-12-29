@@ -324,8 +324,20 @@ test("the Preaureum preflight locates disallowed description wording without blo
   assert.equal(issues.length, 6);
 });
 
-test("MCP returns only rejected target phrases and keeps research intact on keyword conflicts", async () => {
-  const target = { ...job(), checkpoints: { analysis: { physicalProductIdentity: "Blanket" }, research: { suggestions: { seed: ["floral blanket", "garden throw"] }, source: "google_suggest" } } };
+test("direct MCP cannot stop a crawler draft for keyword reuse", async () => {
+  const repository = {
+    resolveWorkToken: async () => ({ lease: {}, job: job() }),
+    release: async () => assert.fail("Must not release the product"),
+  } as unknown as SeoWorkerRepository;
+  const engine = createWorkerWorkflowEngine(repository, { checkSource: async () => undefined });
+  await assert.rejects(engine.patchDraft("token", "work", "request", { blocker: { code: "KEYWORD_CONFLICT" } }),
+    (error: unknown) => error instanceof SeoWorkerError && error.code === "KEYWORD_REUSE_ALLOWED");
+});
+
+test("MCP returns only policy rejections and keeps research intact on keyword conflicts", async () => {
+  const base = job();
+  const target = { ...base, source: "auto_seo", execution: { ...base.execution, source: "auto_seo" },
+    checkpoints: { analysis: { physicalProductIdentity: "Blanket" }, research: { suggestions: { seed: ["floral blanket", "garden throw"] }, source: "google_suggest" } } };
   const lease = { jobId: target.id, runId: "run", sessionId: "session", leaseId: "lease", leaseVersion: 1, expiresAt: 10 };
   let didSave = false;
   const repository = {
@@ -339,8 +351,10 @@ test("MCP returns only rejected target phrases and keeps research intact on keyw
     checkSource: async () => undefined,
     checkKeywords: async () => ({
       revision: 0, previousKeywords: [], semanticMode: "local_with_gpt_review",
-      conflicts: [{ keyword: "floral blanket", matches: [{ url: "https://example.test/other-product",
-        title: "Private product title", primaryKeyword: "floral blanket" }] }, { keyword: "garden throw", matches: [] }],
+      autoSeoDecision: { approvedKeywords: ["garden throw"], discardedKeywords: ["floral blanket"],
+        conflictReasons: { "floral blanket": "unsupported" } },
+      conflicts: [{ keyword: "garden throw", matches: [{ url: "https://example.test/other-product",
+        title: "Private product title", primaryKeyword: "garden throw" }] }, { keyword: "floral blanket", matches: [] }],
     }),
   });
   const server = createWorkerMcpServer(repository, engine, "token");
@@ -420,8 +434,9 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
 
   const engine = createWorkerWorkflowEngine(repository, {
     checkSource: async () => undefined,
-    research: async () => ({ "floral blanket": ["floral blanket"] }),
-    checkKeywords: async () => ({ revision: 1, previousKeywords: [], conflicts: [], semanticMode: "local_with_gpt_review" as const }),
+    research: async () => ({ "floral blanket": ["floral blanket amazon", "floral blanket near me", "floral blanket"] }),
+    checkKeywords: async () => ({ revision: 1, previousKeywords: [], conflicts: [{ keyword: "floral blanket",
+      matches: [{ url: "https://example.test/other-product", primaryKeyword: "floral blanket" }] }], semanticMode: "local_with_gpt_review" as const }),
     classificationCatalog: async () => ({ collections: [{ id: "gid://shopify/Collection/1", title: "Blankets", description: "" }], productTypes: ["Blanket"] }),
     taxonomyCategorySearch: async () => [{ id: "gid://shopify/TaxonomyCategory/hg-1", name: "Blankets", fullName: "Home & Garden > Blankets", isLeaf: true, isRoot: false, isArchived: false, level: 2 }],
     categoryMetafields: async (_storeId, categoryId) => ({
@@ -472,6 +487,9 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
     }
     const response = await analyze(mainImageId);
     assert.notEqual(response.isError, true, JSON.stringify(response.content));
+    const body = JSON.stringify(response.content);
+    assert.match(body, /alreadyUsed/);
+    assert.doesNotMatch(body, /floral blanket amazon|near me|other-product|non-conflicting/);
   } finally { await client.close(); await server.close(); }
   const compiledAudit = (combinedResearch as { engineMeta?: { customizerAudit?: { normalizedCustomization: unknown; auditStatus: unknown } } })?.engineMeta?.customizerAudit;
   assert.ok(compiledAudit);

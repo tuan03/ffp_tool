@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { validateExternalSeoAnalysis, finalizeExternalSeo, bindExternalSeoProduct } from "../external-seo";
+import { validateExternalSeoAnalysis, finalizeExternalSeo, bindExternalSeoProduct, checkExternalSeoKeywords, getBlockingSeoKeywords, hasBlockingSeoKeywordConflict } from "../external-seo";
 import { FileSeoConflictCorpus } from "../internal/conflict-control/file-seo-conflict-corpus";
 import { JEMINISE_BEDDING_PROFILE, PREAUREUM_HANDBAG_PROFILE } from "../internal/store-profiles";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -128,9 +128,18 @@ test("external SEO finalizes without any network and preserves old product keywo
     }, seasonalSubmission, { execution: { ...execution, productId: "9", sourceIdentity: "product-9" }, corpus });
     assert.match(seasonalResult.output.productTitle, /Christmas/);
     assert.match(seasonalResult.output.aeo_json_ld ?? "", /Christmas scene/);
-    await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, submission, {
-      execution: { ...execution, source: "amazon", productId: "4", sourceIdentity: "product-4" }, corpus,
-    }), /conflict/i);
+    const keywords = ["geometric cotton rug", "cotton floor rug"];
+    for (const source of ["amazon", "etsy"] as const) {
+      const options = { execution: { ...execution, source, productId: source, sourceIdentity: source + "-rug" }, corpus };
+      const check = await checkExternalSeoKeywords(keywords, options);
+      assert.ok(check.conflicts.every(entry => entry.matches.length > 0));
+      assert.deepEqual(getBlockingSeoKeywords(check), []);
+      assert.equal(hasBlockingSeoKeywordConflict(check), false);
+      const saved = await finalizeExternalSeo(input, analysis, { keywords, reason: "Visible pattern and floor use" }, submission, options);
+      assert.deepEqual(saved.metadata.approvedKeywords, keywords);
+    }
+    const owners = (await corpus.getSnapshot()).products.filter(product => product.keywords.some(k => k.keyword === keywords[0]));
+    assert.deepEqual(owners.map(product => product.productId).sort(), ["1", "2", "amazon", "etsy"]);
     await assert.rejects(finalizeExternalSeo(input, analysis, { keywords: ["geometric cotton rug"], reason: "same" }, { ...submission, draft: { ...submission.draft, intro: "Guaranteed waterproof rug" } }, { execution, corpus }), /grounding|claim/i);
     const personalizationAnalysis = {
       ...analysis,

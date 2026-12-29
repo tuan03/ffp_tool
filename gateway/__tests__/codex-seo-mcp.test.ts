@@ -51,7 +51,7 @@ test("legacy /mcp/gpt-seo endpoint returns 410 WORKER_CLIENT_UPGRADE_REQUIRED af
   }
 });
 
-test("keyword conflicts are not saved and fence changed payloads by request ID", async () => {
+test("Auto SEO policy rejections are not saved and fence changed payloads by request ID", async () => {
   const db = new DatabaseSync(":memory:");
   const queue = new CustomGptQueue(db);
   const job = enqueueProduct(queue, "codex_mcp", "codex-conflict");
@@ -61,6 +61,7 @@ test("keyword conflicts are not saved and fence changed payloads by request ID",
     checkKeywords: async keywords => ({
       revision: 1,
       previousKeywords: [],
+      autoSeoDecision: { approvedKeywords: [], discardedKeywords: keywords, conflictReasons: { "owned keyword": "unsupported" } },
       conflicts: keywords.map(keyword => ({
         keyword,
         matches: [{ url: "https://example.test/owned", primaryKeyword: "owned keyword" }],

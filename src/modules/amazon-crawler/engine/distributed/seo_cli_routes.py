@@ -243,7 +243,8 @@ def install_seo_cli(app, service, notify, require_actor):
                     "id": message["id"],
                     "result": {
                         "isError": True,
-                        "content": [{"type": "text", "text": f"{error.detail} Use catalog collectionIds from this store."}],
+                        "content": [{"type": "text", "text": str(error.detail) if blocker_payload.get("code") == "KEYWORD_CONFLICT"
+                                     else f"{error.detail} Use catalog collectionIds from this store."}],
                     },
                 }
             return {

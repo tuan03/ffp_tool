@@ -47,7 +47,9 @@ export function hasBlockingSeoKeywordConflict(check: ExternalKeywordCheck): bool
 
 export function getBlockingSeoKeywords(check: ExternalKeywordCheck): readonly string[] {
   const decision = check.autoSeoDecision;
-  if (!decision) return check.conflicts.filter(conflict => conflict.matches.length > 0).map(conflict => conflict.keyword);
+  // Amazon and Etsy designs can legitimately target the same search intent.
+  // Catalog matches describe overlap. Only an explicit policy decision can reject a term.
+  if (!decision) return [];
   return decision.discardedKeywords.filter(keyword => decision.approvedKeywords.length === 0 ||
     !["exact_duplicate", "semantic_duplicate"].includes(decision.conflictReasons[keyword]));
 }

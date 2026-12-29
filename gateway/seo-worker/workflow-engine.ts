@@ -9,6 +9,7 @@ import {
   extractEtsySeoContext,
   findPreaureumWalletReferences,
   findPreaureumWalletSubmissionViolations,
+  getBlockingSeoKeywords,
   getPreaureumWalletContext,
   hasBlockingSeoKeywordConflict,
   isPreaureumHandbagProfile,
@@ -17,6 +18,7 @@ import {
   validateExternalSeoAnalysis,
 } from "../../src/modules/seo-content";
 import { engravedBibleHints, supportsEngravedBible } from "../product-profiles/engraved-bible-evidence";
+import { buildCrawlerKeywordResearch } from "./crawler-keywords";
 import { hasUnsupportedEngravingPricing } from "../product-profiles/engraved-bible-form";
 import { hasUnsupportedNotebookPricing } from "../product-profiles/notebook-form";
 import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
@@ -705,10 +707,8 @@ export function createWorkerWorkflowEngine(
       { execution: job.execution, input: seoInput, analysis: job.checkpoints.analysis },
     );
     if (hasBlockingSeoKeywordConflict(keywordCheck)) {
-      const rejectedKeywords = keywordCheck.conflicts
-        .filter(conflict => conflict.matches.length > 0)
-        .map(conflict => conflict.keyword);
-      throw new SeoKeywordConflictError(rejectedKeywords);
+      const rejectedKeywords = getBlockingSeoKeywords(keywordCheck);
+      throw new SeoKeywordConflictError(rejectedKeywords.length ? rejectedKeywords : input.keywords.selected);
     }
     const keywordsCheckpoint = {
       keywords: [...input.keywords.selected],
@@ -1150,12 +1150,18 @@ export function createWorkerWorkflowEngine(
         [...input.keywordSeeds],
         latestJob.settings.language,
       );
-      const candidateQueries = [...new Set([
+      const crawlerResearch = latestJob.execution.source === "auto_seo" ? undefined : buildCrawlerKeywordResearch(
+        input.keywordSeeds, suggestions,
+        query => findPreaureumWalletReferences(latestJob.input.storeProfile, { query }).length === 0,
+      );
+      // Keep one bounded lookup against the store corpus, even with a large suggestion pool.
+      const candidateQueries = crawlerResearch?.candidates.slice(0, 10) ?? [...new Set([
         ...input.keywordSeeds.map(seed => seed.trim()),
         ...Object.values(suggestions).flatMap(list => list.slice(0, 6).map(item => item.trim())),
       ])].filter(item => item.length > 0 && item.length <= 120).slice(0, 10);
 
       let blockedKeywords = new Set<string>();
+      let usedKeywords: Set<string> | undefined;
       if (candidateQueries.length > 0) {
         try {
           const filteredForWallet = candidateQueries.filter(
@@ -1167,13 +1173,8 @@ export function createWorkerWorkflowEngine(
               input: resolvedProductProfile ? buildProfileSeoInput(latestJob.input, resolvedProductProfile) : latestJob.input,
               analysis: preparedAnalysis,
             });
-            if (screen.autoSeoDecision) {
-              blockedKeywords = new Set(screen.autoSeoDecision.discardedKeywords.map(k => k.toLowerCase()));
-            } else {
-              blockedKeywords = new Set(
-                screen.conflicts.filter(entry => entry.matches.length > 0).map(entry => entry.keyword.toLowerCase()),
-              );
-            }
+            blockedKeywords = new Set((screen.autoSeoDecision?.discardedKeywords ?? []).map(k => k.toLowerCase()));
+            usedKeywords = new Set(screen.conflicts.filter(entry => entry.matches.length > 0).map(entry => entry.keyword.toLowerCase()));
           }
         } catch {
           // Final keyword check still runs strictly at submission.
@@ -1342,10 +1343,11 @@ export function createWorkerWorkflowEngine(
               },
             } : {}),
             keywordResearch: {
-              suggestionsBySeed: suggestions,
+              suggestionsBySeed: crawlerResearch?.suggestionsBySeed ?? suggestions,
               screenedCandidates: candidateQueries.map(keyword => ({
                 keyword,
                 conflict: blockedKeywords.has(keyword.toLowerCase()),
+                ...(crawlerResearch && usedKeywords ? { alreadyUsed: usedKeywords.has(keyword.toLowerCase()) } : {}),
               })),
             },
             leafCategories: leafCategoriesWithFields,
@@ -1449,6 +1451,9 @@ export function createWorkerWorkflowEngine(
 
       if (input.blocker) {
         const code = input.blocker.code.trim();
+        if (code === "KEYWORD_CONFLICT" && job.execution.source !== "auto_seo") {
+          throw new SeoWorkerError("KEYWORD_REUSE_ALLOWED");
+        }
         const collectionIds = [...new Set(input.blocker.collectionIds ?? [])];
         if ((code === "CLASSIFICATION_AMBIGUOUS" && collectionIds.length < 2)
           || (["CLASSIFICATION_RULES_NOT_MET", "CLASSIFICATION_RULES_UNSUPPORTED"].includes(code) && collectionIds.length === 0)) {

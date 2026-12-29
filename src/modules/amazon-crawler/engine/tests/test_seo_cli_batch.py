@@ -365,6 +365,20 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual((saved["tool"], saved["code"], saved["summary"]),
                          ("job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Collection Gifts failed"))
 
+    def test_keyword_blocker_requires_a_real_rejection_on_this_product(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        ticket = s.claim("machine")["ticket"]
+        with self.assertRaises(HTTPException) as caught:
+            s.record_blocker(batch, ticket, "KEYWORD_CONFLICT")
+        self.assertEqual(caught.exception.status_code, 422)
+        with s.sessions() as db:
+            self.assertFalse(db.get(SeoCliBatch, batch).state.get("blocker"))
+        s.record_tool_error(batch, ticket, "job_submit_draft", "KEYWORD_CONFLICT", "Policy violation")
+        s.record_blocker(batch, ticket, "KEYWORD_CONFLICT")
+        with s.sessions() as db:
+            self.assertEqual(db.get(SeoCliBatch, batch).state["blocker"], "KEYWORD_CONFLICT")
+
     def test_keyword_conflict_survives_an_invalid_blocker_until_keywords_are_saved(self):
         from engine.distributed.seo_cli_gateway import extract_mcp_error
 

@@ -52,7 +52,7 @@ const explanations: Record<string, string> = {
   SEO_DESCRIPTION_POLICY: "Mô tả cần sửa theo quy tắc nội dung của store.",
   CUSTOMIZER_FORM_MISSING: "Thiếu form Customize để xác nhận tùy chỉnh sản phẩm.",
   SEO_PERSONALIZATION_UNVERIFIED: "Nội dung SEO có nhắc đến tùy chỉnh nhưng form Customize chưa được xác nhận.",
-  KEYWORD_CONFLICT: "Từ khóa mục tiêu bị trùng hoặc không đạt quy tắc SEO của store.",
+  KEYWORD_CONFLICT: "Cần kiểm tra từ khóa theo quy tắc SEO của store. Các mẫu Amazon và Etsy có thể dùng chung từ khóa phù hợp. Hãy thử lại.",
   CLASSIFICATION_UNRESOLVED: "Chưa xác định được collection phù hợp với ảnh của biến thể và quy tắc của store.",
   CLASSIFICATION_AMBIGUOUS: "Ảnh của biến thể phù hợp với nhiều collection. Cần xác nhận collection muốn dùng.",
   CLASSIFICATION_RULES_NOT_MET: "Loại sản phẩm và các tag sẽ gửi chưa đáp ứng điều kiện của collection.",

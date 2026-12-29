@@ -147,7 +147,9 @@ export function compileStageInstructions(context: StageInstructionContext): stri
     const isCrawler = context.source === "amazon" || context.source === "etsy";
     const parts: string[] = [
       "Author the complete grounded draft and call job_submit_draft.",
-      "Select 1-10 non-conflicting keywords from the pre-screened research candidates.",
+      isCrawler
+        ? "Choose one primary English keyword and up to nine distinct supporting phrases. Use the physical product and actual design evidence first. Suggestions are optional. You can write grounded phrases outside the list. Avoid marketplace names, location shopping queries, unsupported details and filler. alreadyUsed is advisory: similar designs may share the primary, secondary or entire keyword set. Prefer a more specific or unused term only when equally accurate. Never report KEYWORD_CONFLICT for reuse. Differentiate titles, meta description and original copy using genuine visual details without inventing differences or changing fixed profile text."
+        : "Select 1-10 non-conflicting keywords from the pre-screened research candidates.",
       "Choose the exact best leaf taxonomyCategoryId from leafCategories. If its actionableMetafields are not yet preloaded, call job_inspect_category first; then return set/keep/missing with viewed imageIds/variantIds and reason for each actionable field. Never infer material, care, or performance from appearance.",
       CATEGORY_EVIDENCE_INSTRUCTIONS,
       "For active shopify.color-pattern, shopify.age-group and shopify.target-gender use exact store choices supported by evidence. Select 1-3 visible primary colors and the verified audience (Adults and Female for women's handbags). Preserve existing values if uncertain.",

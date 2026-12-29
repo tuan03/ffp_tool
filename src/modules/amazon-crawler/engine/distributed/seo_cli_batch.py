@@ -546,6 +546,8 @@ class SeoCli:
             batch = db.get(Batch, batch_id, with_for_update=True)
             if not self.authorized(batch, ticket):
                 raise HTTPException(403)
+            if code == "KEYWORD_CONFLICT" and (batch.state.get("lastToolError") or {}).get("code") != code:
+                raise HTTPException(422, "Keyword reuse is allowed for Amazon and Etsy. Submit grounded keywords. Only report KEYWORD_CONFLICT after a server rejection.")
             batch.state = {**batch.state, "blocker": code, "blockerCollectionIds": distinct_ids}
 
     def record_tool_activity(self, batch_id, ticket, tool=None):
