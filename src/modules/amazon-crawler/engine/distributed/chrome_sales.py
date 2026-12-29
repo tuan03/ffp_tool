@@ -17,7 +17,7 @@ class DriverResult:
     steps: list[str] = field(default_factory=list)
 
 
-def _perform(provider, profile, target, multiple, destination, send):
+def _perform(provider, profile, target, multiple, destination, secondary, send):
     from .chrome_heyetsy import read_etsy
     from .chrome_xray import export_xray, helium_status
 
@@ -35,7 +35,7 @@ def _perform(provider, profile, target, multiple, destination, send):
         status = helium_status(chrome)
         if not target:
             return DriverResult(status)
-        report = export_xray(chrome, target, multiple, destination, captcha)
+        report = export_xray(chrome, target, multiple, destination, captcha, secondary=secondary)
         return DriverResult("EXPORTED", report=report)
 
 
@@ -68,7 +68,8 @@ def spawn_driver(*args):
     return process, receive
 
 
-async def run_sales(provider, profile, target="", *, multiple=False, destination=None, on_captcha=None, timeout=125):
+async def run_sales(provider, profile, target="", *, multiple=False, destination=None, secondary=None,
+                    on_captcha=None, timeout=125):
     if provider not in ("xray", "heyetsy") or (target and not re.fullmatch(
             r"[0-9]{6,20}" if provider == "heyetsy" else r"[A-Z0-9]{10}", target)):
         raise ValueError("WORKER_ERROR")
@@ -76,7 +77,7 @@ async def run_sales(provider, profile, target="", *, multiple=False, destination
     waiting = None
     completed = False
     try:
-        process, channel = spawn_driver(provider, profile, target, multiple, destination)
+        process, channel = spawn_driver(provider, profile, target, multiple, destination, secondary)
     except (OSError, RuntimeError):
         return DriverResult("DRIVER_START")
     try:

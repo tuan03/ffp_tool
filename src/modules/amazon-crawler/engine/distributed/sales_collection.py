@@ -14,6 +14,7 @@ from .amazon_sales_models import EtsySalesRow, SalesAnalysis, SalesCollection, S
 from .helium_report import merge_metric
 from .sales_ranking import rank_rows
 from .seo_cli_models import SeoCliGrant
+from .xray_downloads import DOWNLOAD_PAUSES
 
 
 class SalesScope(BaseModel):
@@ -178,7 +179,8 @@ def configure(service, db, run, rows, values, body):
     db.flush()
     if not groups:
         return job, None
-    return job, {"type": "sales_assignment", **({"provider": "heyetsy"} if etsy else {}), "id": run.id, "ticket": ticket,
+    return job, {"type": "sales_assignment", **({"provider": "heyetsy"} if etsy else {"splitMissing": True}),
+                 "id": run.id, "ticket": ticket,
                  "profile": body.profile, "mode": body.mode, "groups": groups[index:], "index": index}
 
 
@@ -194,7 +196,7 @@ def disconnect(service, agent=None):
 PAUSE_REASONS = {"HEYETSY_LIMIT", "HEYETSY_MISSING","CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
                  "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
                  "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING", "POWERSHELL_7_REQUIRED",
-                 "DISCONNECTED", "AGENT_PAUSED", "CHROME_CLOSED", "WORKER_ERROR", "DAY_CHANGED"}
+                 "DISCONNECTED", "AGENT_PAUSED", "CHROME_CLOSED", "WORKER_ERROR", "DAY_CHANGED"} | DOWNLOAD_PAUSES
 GROUP_REASONS = {"NO_DATA", "OTHER_ASIN", "NO_COLUMNS", "TIMEOUT", "NO_EXTENSION", "NO_CHILD_SALES", "CONFLICT"}
 
 
@@ -281,6 +283,11 @@ def receive_results(service, agent, payload):
             return _receive_etsy(db, run, job, incoming, group[0], reason)
         if not _valid_metrics(incoming, group) or (reason and reason not in GROUP_REASONS):
             return False
+        missing = payload.get("missingAsins", [])
+        if (not isinstance(missing, list) or not all(isinstance(asin, str) for asin in missing)
+                or len(set(missing)) != len(missing) or set(missing) - (set(group[1:]) - incoming.keys())
+                or (missing and reason != "NO_CHILD_SALES")):
+            return False
         now = datetime.now(timezone.utc)
         if run.imported and (run.as_of != now.date().isoformat() or run.source != "xray"):
             _pause(job, "DAY_CHANGED")
@@ -301,11 +308,15 @@ def receive_results(service, agent, payload):
             rows = db.scalars(select(SalesRanking).where(SalesRanking.analysis_id == run.id)).all()
             run.covered = rank_rows(rows, {key: metric.values for key, metric in saved.items()})
         errors = dict(state["errors"])
-        for asin in group:
+        # Persist the same tail the Agent will append after ACK. Singletons cannot split again.
+        groups = state["groups"] + [[asin] for asin in missing]
+        for asin in set(group) - set(missing):
             if asin not in saved or saved[asin].values.get("units") is None:
                 errors[asin] = reason or ("NO_CHILD_SALES" if asin in saved else "NO_DATA")
-        done = index + 1 == len(state["groups"])
-        job.state = {**state, "index": index + 1, "errors": errors, "waitingCaptcha": False,
+            else:
+                errors.pop(asin, None)
+        done = index + 1 == len(groups)
+        job.state = {**state, "groups": groups, "index": index + 1, "errors": errors, "waitingCaptcha": False,
                      "status": "done" if done else "running"}
         if done:
             job.active_agent = None

@@ -68,6 +68,21 @@ class NativeDriverTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "CHECK_SAVE_DIALOG"):
                     await agent.run_export("Test", A, False, None, folder=folder)
 
+    async def test_browser_directory_fallback_keeps_original_and_verifies_asin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chosen = Path(tmp) / "manual"
+            chosen.mkdir()
+            report = Path(tmp) / "Helium_10_Xray_2026-01-01 (3).csv"
+            async def export(*args, **kwargs):
+                self.assertEqual(kwargs["secondary"], report.parent)
+                report.write_bytes(CSV)
+                return DriverResult("EXPORTED", report=str(report))
+            with patch.object(agent, "run_sales", side_effect=export):
+                self.assertEqual(await agent.run_export("Test", A, False, None, folder=chosen,
+                                                        secondary=report.parent), CSV)
+            self.assertEqual(report.read_bytes(), CSV)
+            self.assertEqual([f.read_bytes() for f in chosen.glob("*.csv")], [CSV])
+
     async def test_etsy_rejects_unrelated_listing_and_preserves_zero(self):
         with patch("engine.distributed.heyetsy_agent.run_sales") as launch:
             launch.return_value = DriverResult("READY", stats={"id": "123456", "sold": "0"})
@@ -83,6 +98,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.profile = {"id": "Default", "name": "Test"}
         self.enterContext(patch.object(agent, "selected_profile", return_value=self.profile))
         self.enterContext(patch.object(agent, "export_folder", return_value=Path("fixture")))
+        self.enterContext(patch.object(agent, "chrome_downloads", return_value=Path("fixture")))
         self.export = self.enterContext(patch.object(agent, "run_export", new_callable=AsyncMock, return_value=CSV))
         self.work = {"id": "run", "ticket": "test", "profile": "Default", "groups": [[A, B], [C]], "index": 2}
         self.addAsyncCleanup(self.worker.shutdown)
@@ -150,6 +166,31 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.worker.waiting_captcha)
         await self.worker.stop(notice)
         self.assertFalse(self.worker.waiting_captcha)
+
+    async def test_split_only_absent_children_once_after_ack(self):
+        self.export.side_effect = [CSV, CSV.replace(A.encode(), C.encode())]
+        await self.worker.start({**self.work, "splitMissing": True, "groups": [[A, B, C]]})
+        first = await self.reply()
+        self.assertEqual(first["missingAsins"], [C])
+        self.assertEqual(first["metrics"][B]["units"], 0)
+        self.assertEqual(self.export.await_count, 1)
+        self.worker.ack({**first, "accepted": True})
+        last = await self.reply()
+        self.assertEqual(self.export.await_args.args[1:3], (C, False))
+        self.assertNotIn("missingAsins", last)
+        self.assertEqual(last["metrics"][C]["units"], 0.121)
+        self.worker.ack({**last, "accepted": True})
+        await self.worker.task
+        self.assertEqual(self.export.await_count, 2)
+
+    async def test_no_extra_export_for_present_child_without_sales_or_legacy_server(self):
+        for split, group in [(True, [A, B]), (False, [A, C])]:
+            self.export.return_value = CSV.replace(b",0,0,", b",-,0,")
+            await self.worker.start({**self.work, "splitMissing": split, "groups": [group]})
+            first = await self.reply()
+            self.assertNotIn("missingAsins", first)
+            self.worker.ack({**first, "accepted": True})
+            await self.worker.task
 
     async def test_one_export_per_parent_acknowledged_before_next(self):
         await self.worker.start(self.work)

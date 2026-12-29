@@ -7,6 +7,14 @@ import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets
 import { XrayProgress } from "../XrayProgress";
 
 test("paused Xray exports direct operators to the machine-specific CSV folder", () => {
+  for (const reason of ["XRAY_DOWNLOAD_PENDING", "XRAY_AMBIGUOUS", "XRAY_INVALID_REPORT", "XRAY_SAVE_INCOMPLETE"]) {
+    const html = renderToStaticMarkup(createElement(XrayProgress, { job: {
+      agent: "pc", name: "Office", profile: "Default", status: "paused", total: 2,
+      completed: 1, cached: 0, current: null, errors: {}, reason,
+    } }));
+    assert.match(html, /CSV/);
+    assert.doesNotMatch(html, /Kiểm tra máy và kết nối/);
+  }
   for (const reason of ["NO_NEW_EXPORT", "CHECK_SAVE_DIALOG"]) {
     const html = renderToStaticMarkup(createElement(XrayProgress, { job: {
       agent: "pc", name: "Office", profile: "Default", status: "paused", total: 2,

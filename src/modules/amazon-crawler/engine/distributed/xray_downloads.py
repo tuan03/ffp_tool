@@ -8,8 +8,34 @@ from uuid import UUID
 
 from .sales_export_audit import audit_export
 
-REPORT_PATTERN = "Helium_10_Xray_*.csv"
 MAX_REPORT_BYTES = 12 * 1024 * 1024
+DOWNLOAD_PAUSES = {"XRAY_DOWNLOAD_PENDING", "XRAY_AMBIGUOUS", "XRAY_INVALID_REPORT", "XRAY_SAVE_INCOMPLETE"}
+
+
+def file_stamp(path):
+    info = path.stat()
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def report_snapshot(folders):
+    reports = {}
+    for folder in folders:
+        try:
+            # On Windows scandir includes timestamps without a second lookup per file.
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    name = entry.name.lower()
+                    if not name.startswith("helium_10_xray_") or not name.endswith((".csv", ".csv.crdownload")):
+                        continue
+                    try:
+                        if entry.is_file(follow_symlinks=False):
+                            reports[folder / entry.name] = file_stamp(entry)
+                    except OSError:
+                        continue  # Chrome can rename a temporary file mid-scan.
+        except OSError as exc:
+            # A failed baseline must never make pre-existing reports look new.
+            raise ValueError("CHECK_SAVE_DIALOG") from exc
+    return reports
 
 
 def usable_folder(folder: Path) -> bool:

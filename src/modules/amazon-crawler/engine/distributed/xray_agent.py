@@ -10,12 +10,12 @@ from .client_setup import read_setup_payload, save_setup_payload, server_setup_c
 from .heyetsy_agent import installed_profiles, read_listing
 from .sales_export_audit import audit_export
 from .chrome_sales import run_sales
-from .xray_downloads import REPORT_PATTERN, chrome_downloads, read_report, usable_folder
+from .xray_downloads import DOWNLOAD_PAUSES, chrome_downloads, read_report, report_snapshot, usable_folder
 
 PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT", "CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
           "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
           "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING",
-          "AGENT_PAUSED", "WORKER_ERROR"}
+          "AGENT_PAUSED", "WORKER_ERROR"} | DOWNLOAD_PAUSES
 
 
 def chrome_profiles():
@@ -95,39 +95,61 @@ def etsy_profile(server):
     return None
 
 
-async def run_export(name, asin, multiple, on_captcha, *, folder):
+def _collect_report(folder, secondary, before, reported, asin):
+    # Resolve the driver's result against the local allowlist, never a path supplied by a peer.
+    current = report_snapshot((folder, secondary) if secondary else (folder,))
+    for path, stamp in current.items():
+        if (path.name if path.parent == folder else str(path)) != reported:
+            continue
+        if path.suffix.lower() != ".csv" or before.get(path) == stamp:
+            break
+        raw = read_report(path, asin)
+        if path.parent != folder:
+            # Keep the original browser download. Do not overwrite another report.
+            copy = folder / f"Helium_10_Xray_{asin}_{uuid4().hex}.csv"
+            with copy.open("xb") as stream:
+                stream.write(raw)
+        return raw
+    raise ValueError("CHECK_SAVE_DIALOG")
+
+
+async def run_export(name, asin, multiple, on_captcha, *, folder, secondary=None):
     if not usable_folder(folder):
         raise ValueError("CHECK_SAVE_DIALOG")
     token = uuid4().hex
     owned = folder / f"Helium_10_Xray_{asin}_{token}.csv"
-    before = set(folder.glob(REPORT_PATTERN))
+    before = await asyncio.to_thread(report_snapshot, (folder, secondary) if secondary else (folder,))
     if owned in before:
         raise ValueError("CHECK_SAVE_DIALOG")
-    result = await run_sales("xray", name, asin, multiple=multiple, destination=owned, on_captcha=on_captcha)
+    result = await run_sales("xray", name, asin, multiple=multiple, destination=owned,
+                             secondary=secondary, on_captcha=on_captcha, timeout=165)
     if result.code != "EXPORTED":
         raise ValueError(result.code if result.code in PAUSES | {"NO_DATA", "OTHER_ASIN"} else "CHROME_ACCESS")
     try:
-        candidates = set(folder.glob(REPORT_PATTERN)) - before
-        report = next((path for path in candidates if path.name == result.report), None)
-        if report is None:
-            raise ValueError("CHECK_SAVE_DIALOG")
-        return await asyncio.to_thread(read_report, report, asin)
+        return await asyncio.to_thread(_collect_report, folder, secondary, before, result.report, asin)
     except (OSError, ValueError) as error:
         raise ValueError("CHECK_SAVE_DIALOG") from error
     finally:
         # Browser-named downloads may belong to the user. Only remove our random filename.
-        if owned.is_file() and not owned.is_symlink():
+        if result.report == owned.name and owned.is_file() and not owned.is_symlink():
             owned.unlink(missing_ok=True)
 
 
-def group_metrics(raw, group):
+def _group_result(raw, group):
     try:
         report = audit_export(raw, "csv", group[:1], expand=True)
     except ValueError:
-        return {}, "NO_COLUMNS"
+        return {}, "NO_COLUMNS", []
     metrics = {row["asin"]: {k: row[k] for k in ("units", "parentUnits", "revenue") if k in row}
                for row in report["rows"] if row["asin"] in group and row["status"] == "EXPLICIT"}
-    return metrics, "" if len(metrics) == len(group) else "NO_CHILD_SALES"
+    seen = {row["asin"] for row in report["rows"]}
+    missing = [asin for asin in group[1:] if asin not in seen]
+    return metrics, "" if len(metrics) == len(group) else "NO_CHILD_SALES", missing
+
+
+def group_metrics(raw, group):
+    metrics, reason, _ = _group_result(raw, group)
+    return metrics, reason
 
 
 class XrayWorker:
@@ -164,7 +186,7 @@ class XrayWorker:
         else:
             self.lease = header["id"], header["ticket"]
             self.index = header["index"]
-            self.task = asyncio.create_task(self.run(groups, profile, etsy))
+            self.task = asyncio.create_task(self.run(list(groups), profile, etsy, work.get("splitMissing") is True))
             return
         await self.queue.put({"type": "sales_result", **header, "reason": reason})
 
@@ -191,10 +213,11 @@ class XrayWorker:
             self.queue.put_nowait({"type": "sales_captcha", "id": run_id, "ticket": ticket,
                                    "index": self.index, "waiting": waiting})
 
-    async def run(self, groups, profile, etsy=False):
+    async def run(self, groups, profile, etsy=False, split_missing=False):
         run_id, ticket = self.lease
         for group in groups:
             frame = {"type": "sales_result", "id": run_id, "ticket": ticket, "index": self.index}
+            missing = []
             try:
                 if self.paused():
                     raise ValueError("AGENT_PAUSED")
@@ -204,17 +227,21 @@ class XrayWorker:
                     metrics, reason = await read_listing(profile["name"], group[0], self._captcha)
                 else:
                     folder = await asyncio.to_thread(export_folder, self.server, profile["id"])
+                    secondary = await asyncio.to_thread(chrome_downloads, profile["id"])
+                    if secondary == folder or not secondary.is_dir():
+                        secondary = None
                     if self.download_issue:
                         self.download_issue = ""
                         self.on_status()
                     try:
-                        raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha, folder=folder)
+                        raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha,
+                                               folder=folder, secondary=secondary)
                     except ValueError as error:
-                        if str(error) in ("CHECK_SAVE_DIALOG", "NO_NEW_EXPORT"):
-                            self.download_issue = str(folder)
+                        if str(error) in DOWNLOAD_PAUSES | {"CHECK_SAVE_DIALOG", "NO_NEW_EXPORT"}:
+                            self.download_issue = str(folder) + (f" và {secondary}" if secondary else "")
                             self.on_status()
                         raise
-                    metrics, reason = await asyncio.to_thread(group_metrics, raw, group)
+                    metrics, reason, missing = await asyncio.to_thread(_group_result, raw, group)
             except ValueError as error:
                 reason = str(error) if str(error) in PAUSES | {"OTHER_ASIN", "NO_DATA", "TIMEOUT"} else "WORKER_ERROR"
                 metrics = {}
@@ -226,6 +253,8 @@ class XrayWorker:
                 await self.queue.put({**frame, "reason": reason})
                 return
             self.waiting = asyncio.get_running_loop().create_future()
+            if split_missing and missing:
+                frame["missingAsins"] = missing
             await self.queue.put({**frame, "metrics": metrics, "reason": reason})
             try:
                 if not await asyncio.wait_for(self.waiting, 30):
@@ -234,4 +263,6 @@ class XrayWorker:
             except asyncio.TimeoutError:
                 await self.queue.put({**frame, "reason": "ACK_TIMEOUT"})
                 return
+            if split_missing and missing:
+                groups.extend([asin] for asin in missing)
             self.index += 1

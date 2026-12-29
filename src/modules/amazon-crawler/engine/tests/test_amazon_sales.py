@@ -182,6 +182,28 @@ class SalesWorkflowTests(unittest.TestCase):
         self.assertEqual(cached["covered"], 1)
         self.assertNotIn("B000000031", self.send.await_args.args[1]["groups"][0])
 
+    def test_missing_children_are_queued_once_and_survive_pause(self):
+        from engine.distributed.sales_collection import receive_results
+        path = self.start()
+        body = self.enable_chrome()
+        self.client.post(path + "/collect", json=body)
+        agent, work = self.send.await_args.args
+        self.assertTrue(work["splitMissing"])
+        first, child = work["groups"][0][:2]
+        msg = {**work, "metrics": {first: {"units": 0}}, "reason": "NO_CHILD_SALES"}
+        for bad in ([first], [child, child], ["B999999999"], [None]):
+            self.assertFalse(receive_results(self.service, agent, {**msg, "missingAsins": bad}))
+        self.assertTrue(receive_results(self.service, agent, {**msg, "missingAsins": [child]}))
+        self.assertTrue(receive_results(self.service, agent, {**work, "index": 1, "reason": "XRAY_DOWNLOAD_PENDING"}))
+        self.client.post(path + "/collect", json={**body, "action": "resume"})
+        agent, follow = self.send.await_args.args
+        self.assertEqual(follow["groups"], [[child]])
+        self.assertFalse(receive_results(self.service, agent, {**follow, "metrics": {}, "missingAsins": [child]}))
+        self.assertTrue(receive_results(self.service, agent, {**follow, "metrics": {child: {"units": 2}}}))
+        state = self.client.get(path).json()["collection"]
+        self.assertEqual(state["status"], "done")
+        self.assertNotIn(child, state["errors"])
+
     def test_25_drafts_from_five_xray_exports_reuse_exact_sales_and_filter_ads(self):
         from engine.distributed.sales_collection import receive_results
         from engine.distributed.xray_agent import group_metrics

@@ -5,7 +5,7 @@ import re
 import time
 
 from .chrome_uia import DriverError, one
-from .xray_downloads import REPORT_PATTERN, read_report
+from .xray_downloads import read_report, report_snapshot
 
 HELIUM_ORIGIN = "chrome-extension://njmehopjdpcckochcggncklnlmikcbnb/"
 MANUAL = r"^(Continue shopping|Verify you are human|Continue to shopping)$"
@@ -135,27 +135,47 @@ def _save_dialog(chrome, destination):
     return True
 
 
-def _download(chrome, destination, before, asin):
-    deadline = time.monotonic() + 25
+def _snapshot(destination, secondary):
+    try:
+        return report_snapshot((destination.parent, secondary) if secondary else (destination.parent,))
+    except ValueError as exc:
+        raise DriverError("CHECK_SAVE_DIALOG") from exc
+
+
+def _download(chrome, destination, before, asin, *, secondary=None):
+    start = time.monotonic()
+    deadline = start + 25
     saved = False
+    dialog_error = False
+    pending = False
+    fallback_after = start
     previous = {}
     verified = {}
-    while time.monotonic() < deadline:
+    prior_downloads = {p.with_suffix("") for p in before if p.suffix.lower() == ".crdownload"}
+    while (now := time.monotonic()) < deadline:
         time.sleep(0.5)
-        _check_permission(chrome)
-        if not saved:
-            saved = _save_dialog(chrome, destination)
-        fresh = set(destination.parent.glob(REPORT_PATTERN)) - before
-        if saved:
-            fresh.intersection_update({destination})
-        current = {}
-        for report in fresh:
+        if not dialog_error:
             try:
-                info = report.stat()
-            except OSError:
-                continue
-            stamp = (info.st_size, info.st_mtime_ns)
-            current[report] = stamp
+                _check_permission(chrome)
+                if not saved and _save_dialog(chrome, destination):
+                    saved = True
+                    fallback_after = now + 2
+            except DriverError as exc:
+                if str(exc) != "CHECK_SAVE_DIALOG":
+                    raise
+                dialog_error = True
+            except (OSError, getattr(ct, "COMError", OSError)):
+                # The Save As window can disappear while UI Automation is reading it.
+                dialog_error = True
+        fresh = {p: stamp for p, stamp in _snapshot(destination, secondary).items()
+                 if before.get(p) != stamp}
+        partial = {p.with_suffix("") for p in fresh if p.suffix.lower() == ".crdownload"}
+        current = {p: stamp for p, stamp in fresh.items()
+                   if p.suffix.lower() == ".csv" and p not in prior_downloads and p not in partial}
+        pending = bool(partial - prior_downloads)
+        if pending or current:
+            deadline = start + 60
+        for report, stamp in current.items():
             if previous.get(report) != stamp:
                 verified.pop(report, None)
                 continue
@@ -168,16 +188,25 @@ def _download(chrome, destination, before, asin):
                 except OSError:
                     # Chrome or antivirus may temporarily hold a completed download open.
                     continue
-        matching = [path for path in fresh if verified.get(path)]
-        if len(matching) > 1:
-            raise DriverError("CHECK_SAVE_DIALOG")
-        if matching and fresh <= current.keys() and fresh <= verified.keys():
-            return matching[0].name
+        # A successful click on Save does not guarantee that Chrome used our filename.
+        matching = [path for path in current if verified.get(path)]
+        if destination in matching:
+            return destination.name
+        if now >= fallback_after and destination not in partial and current.keys() <= verified.keys():
+            if len(matching) > 1:
+                raise DriverError("XRAY_AMBIGUOUS")
+            if matching:
+                report = matching[0]
+                return report.name if report.parent == destination.parent else str(report)
         previous = current
-    raise DriverError("CHECK_SAVE_DIALOG" if previous else "NO_NEW_EXPORT")
+    if pending:
+        raise DriverError("XRAY_DOWNLOAD_PENDING")
+    if previous:
+        raise DriverError("XRAY_INVALID_REPORT")
+    raise DriverError("XRAY_SAVE_INCOMPLETE" if saved or dialog_error else "NO_NEW_EXPORT")
 
 
-def export_xray(chrome, asin, multiple, destination, captcha):
+def export_xray(chrome, asin, multiple, destination, captcha, *, secondary=None):
     def product():
         return _product(chrome, asin, captcha)
 
@@ -209,7 +238,6 @@ def export_xray(chrome, asin, multiple, destination, captcha):
             chrome.finish(matches)
             raise DriverError("NO_DATA")
     button = one(_export_buttons(chrome, product(), asin), "XRAY_NOT_READY")
-    before = set(destination.parent.glob(REPORT_PATTERN))
     chrome.ensure_owned()
     chrome.invoke(button)
     until = time.monotonic() + 6
@@ -218,10 +246,11 @@ def export_xray(chrome, asin, multiple, destination, captcha):
         options = chrome.visible(product(), "Text", r"^\.{3}as a CSV file$")
         if options:
             chrome.ensure_owned()
+            before = _snapshot(destination, secondary)
             chrome.invoke(chrome.parent(one(options, "XRAY_NOT_READY")))
             break
     else:
         raise DriverError("XRAY_NOT_READY")
-    report = _download(chrome, destination, before, asin)
+    report = _download(chrome, destination, before, asin, secondary=secondary)
     chrome.finish(matches)
     return report
