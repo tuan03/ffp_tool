@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
-from .asin_discovery import Candidate, Run, locked
+from .asin_discovery import Candidate, Run, VerificationError, locked
 from .discovery_models import DiscoveryProfile
 
 
@@ -115,8 +115,8 @@ def install_discovery(app, discovery, send_to_client, require_actor):
             if unknown_asins:
                 try:
                     verified_matches, verified_activity = discovery.resolve_unknown_statuses(store, unknown_asins, source)
-                except Exception as error:
-                    raise HTTPException(502, "Chưa đối chiếu được Shopify cho ASIN này. Thử lại sau.") from error
+                except VerificationError as error:
+                    raise HTTPException(502, str(error)) from error
         with discovery.fleet.lock, discovery.sessions.begin() as session:
             run = locked(session, run_id)
             if run.store != store:

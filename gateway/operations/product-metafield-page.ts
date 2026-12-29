@@ -31,7 +31,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function invalidResponse(): never {
-  throw new GatewayError("Shopify returned an incomplete product metafield page.", "SHOPIFY_NETWORK_ERROR", 502);
+  throw new GatewayError("Shopify returned an incomplete product metafield page.", "SHOPIFY_NETWORK_ERROR",
+    502, undefined, undefined, undefined, false, { reason: "INVALID_METAFIELD_PAGE" });
 }
 
 export async function executeProductMetafieldPage(
@@ -76,7 +77,7 @@ export async function executeProductMetafieldPage(
     (pageInfo.hasNextPage && (!pageInfo.endCursor || pageInfo.endCursor === after || productConnection.nodes.length === 0))) invalidResponse();
   const products = productConnection.nodes.map((product: unknown) => {
     if (!isRecord(product) || typeof product.id !== "string" || !/^gid:\/\/shopify\/Product\/\d+$/.test(product.id) ||
-      typeof product.title !== "string" || typeof product.status !== "string" || !["ACTIVE", "DRAFT", "ARCHIVED"].includes(product.status) ||
+      typeof product.title !== "string" || typeof product.status !== "string" || !["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"].includes(product.status) ||
       (product.metafield !== null && (!isRecord(product.metafield) || typeof product.metafield.value !== "string"))) invalidResponse();
     return { id: product.id, title: product.title, status: product.status, value: product.metafield === null ? null : String(product.metafield.value) };
   });

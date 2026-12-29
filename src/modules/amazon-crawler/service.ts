@@ -330,6 +330,10 @@ export function createShopifyAsinFilter(fetchImplementation: typeof fetch = fetc
       });
       const body: unknown = await response.json().catch(() => null);
       if (!response.ok || !isRecord(body) || body.success !== true || body.storeId !== storeId || !isRecord(body.data)) {
+        if (isRecord(body) && isRecord(body.error) && isRecord(body.error.details)
+          && body.error.details.reason === "INVALID_METAFIELD_PAGE") {
+          throw new AmazonCrawlerServiceError("Shopify trả dữ liệu sản phẩm không hợp lệ. Chưa thể phân loại ASIN.", "INVALID_ASIN_FILTER_RESPONSE", response.status);
+        }
         throw new AmazonCrawlerServiceError("Chưa xác minh được ASIN trên Shopify. Kiểm tra kết nối/quyền của store rồi thử lại; chưa thể kết luận ASIN nào chưa có.", "SHOPIFY_ASIN_FILTER_FAILED", response.status);
       }
       const page = body.data;
@@ -342,7 +346,7 @@ export function createShopifyAsinFilter(fetchImplementation: typeof fetch = fetc
       shopDomain = page.shopDomain;
       for (const product of page.products) {
         if (!isRecord(product) || typeof product.id !== "string" || !/^gid:\/\/shopify\/Product\/\d+$/.test(product.id) ||
-          typeof product.title !== "string" || typeof product.status !== "string" || !["ACTIVE", "DRAFT", "ARCHIVED"].includes(product.status) ||
+          typeof product.title !== "string" || typeof product.status !== "string" || !["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"].includes(product.status) ||
           (product.value !== null && typeof product.value !== "string")) {
           throw new AmazonCrawlerServiceError("Shopify trả dữ liệu sản phẩm không hợp lệ; chưa thể phân loại ASIN.", "INVALID_ASIN_FILTER_RESPONSE");
         }

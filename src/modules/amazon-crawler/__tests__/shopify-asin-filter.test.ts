@@ -149,13 +149,20 @@ test("mock ASIN filter is deterministic, respects cancellation, and returns fres
   await assert.rejects(filter({ storeId: "new-store", asins: [missingAsin], signal: controller.signal }), { name: "AbortError" });
 });
 
-test("filter includes draft and archived exact values but never matches substrings or parent ASINs", async () => {
-  for (const status of ["ACTIVE", "DRAFT", "ARCHIVED"]) {
+test("filter includes draft, unlisted and archived exact values but never matches substrings or parent ASINs", async () => {
+  for (const status of ["ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED"]) {
     const filter = createShopifyAsinFilter(async () => pageResponse({ value: ` ${existingAsin.toLowerCase()} `, status }));
     assert.deepEqual((await filter({ storeId: "new-store", asins: [existingAsin, missingAsin] })).missingAsins, [missingAsin]);
   }
   const filter = createShopifyAsinFilter(async () => pageResponse({ value: `${existingAsin},${missingAsin}` }));
   assert.deepEqual((await filter({ storeId: "new-store", asins: [existingAsin, missingAsin] })).missingAsins, [existingAsin, missingAsin]);
+});
+
+test("filter distinguishes invalid Shopify pages from transport failures", async () => {
+  const filter = createShopifyAsinFilter(async () => new Response(JSON.stringify({
+    success: false, error: { details: { reason: "INVALID_METAFIELD_PAGE" } },
+  }), { status: 502 }));
+  await assert.rejects(filter({ storeId: "new-store", asins: [missingAsin] }), { code: "INVALID_ASIN_FILTER_RESPONSE" });
 });
 
 test("filter rechecks Shopify on every run so deleted products do not remain cached as existing", async () => {

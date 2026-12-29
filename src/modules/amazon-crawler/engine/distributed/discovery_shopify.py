@@ -8,6 +8,7 @@ from .shopify_family_verification import gateway_read
 _cache = {}
 _collection_cache = {}
 _lock = Lock()
+PRODUCT_STATUSES = ("ACTIVE", "DRAFT", "ARCHIVED", "UNLISTED")
 
 
 def pages(store, operation, payload, cursor_name):
@@ -50,7 +51,7 @@ def _parse_metafield_pages(page_iter, key="amazon_asin"):
         domain = host
         for product in page["products"]:
             gid = re.fullmatch(r"gid://shopify/Product/(\d+)", product["id"])
-            if not gid or product["status"] not in ("ACTIVE", "DRAFT", "ARCHIVED"):
+            if not gid or product["status"] not in PRODUCT_STATUSES:
                 raise ValueError("Trạng thái Shopify chưa xác minh.")
             asin = (product["value"] or "").strip().upper()
             if asin:
@@ -117,7 +118,7 @@ def shopify_seed_candidates(
     for asin, info in index.items():
         if not re.fullmatch(r"[0-9]{6,20}" if source == "etsy" else r"[A-Z0-9]{10}", asin):
             continue
-        if status_filter in ("ACTIVE", "DRAFT", "ARCHIVED") and info.get("status") != status_filter:
+        if status_filter in PRODUCT_STATUSES and info.get("status") != status_filter:
             continue
         if terms:
             haystack = f"{info.get('title', '')} {asin}".lower()

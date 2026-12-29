@@ -6,6 +6,7 @@ from sqlalchemy import delete, func, select
 from fastapi import HTTPException
 from .discovery_models import DiscoveryCandidate as Candidate, DiscoveryProfile, DiscoveryRun as Run
 from .discovery_shopify import collections, exact_index, shopify_seed_candidates
+from .shopify_family_verification import GatewayReadUnavailable
 from .cli_fleet import CliFleet
 from .etsy_discovery import parse_seeds
 
@@ -17,6 +18,10 @@ DEFAULT_MAX_SEARCH_PAGES = 3
 DEFAULT_MAX_CAROUSEL_PAGES = 10
 DEFAULT_MAX_SEEDS_PER_QUERY = 6
 DEFAULT_MAX_EXPAND_DEPTH = 1
+
+
+class VerificationError(ValueError):
+    """Operator-safe reason to keep the current discovery page pending."""
 
 
 def parse_seed_asins(values, *, max_count=50):
@@ -544,22 +549,29 @@ class Discovery:
     def resolve_unknown_statuses(self, store, asins, source="amazon", fresh=False):
         if not asins:
             return {}, {}
-        if source == "etsy":
-            matches = exact_index(store, fresh, key="etsy_listing_id")
+        try:
+            matches = (exact_index(store, fresh, key="etsy_listing_id") if source == "etsy"
+                       else exact_index(store, fresh))
+        except GatewayReadUnavailable as error:
+            raise VerificationError("Không đọc được Shopify. Kiểm tra kết nối, proxy và quyền của store rồi thử lại.") from error
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise VerificationError("Shopify trả dữ liệu sản phẩm không hợp lệ hoặc thiếu trang. Chưa thể đối chiếu mã.") from error
+        except Exception as error:
+            raise VerificationError("Chưa tải được danh sách sản phẩm Shopify. Thử lại sau.") from error
+        try:
             activity = {}
             for offset in range(0, len(asins), 200):
-                entries = self.store.filter_etsy_activity(store, asins[offset:offset + 200])["activity"]
-                activity.update({entry["listingId"]: entry["status"] for entry in entries})
-            if set(activity) != set(asins):
-                raise ValueError("Incomplete Etsy verification")
-            return matches, activity
-        matches = exact_index(store, fresh)
-        activity = {}
-        for offset in range(0, len(asins), 200):
-            entries = self.store.filter_asin_activity(store, asins[offset:offset + 200])["entries"]
-            activity.update({e["asin"]: e["status"] for e in entries})
-        if set(asins) != activity.keys():
-            raise ValueError("Incomplete ASIN verification")
+                batch = asins[offset:offset + 200]
+                if source == "etsy":
+                    entries = self.store.filter_etsy_activity(store, batch)["activity"]
+                    activity.update({entry["listingId"]: entry["status"] for entry in entries})
+                else:
+                    entries = self.store.filter_asin_activity(store, batch)["entries"]
+                    activity.update({entry["asin"]: entry["status"] for entry in entries})
+            if set(asins) != activity.keys():
+                raise ValueError("Incomplete queue verification")
+        except Exception as error:
+            raise VerificationError("Đã đọc Shopify nhưng chưa đối chiếu đủ mã trong Queue. Thử kiểm tra lại.") from error
         return matches, activity
 
     def verify(self, run_id, fresh=False, lease=None):
@@ -574,12 +586,12 @@ class Discovery:
             asins = list(session.scalars(unknown))
         try:
             matches, activity = self.resolve_unknown_statuses(store, asins, source, fresh)
-        except Exception:
+        except VerificationError as error:
             with self.sessions.begin() as session:
                 run = locked(session, run_id)
                 if run.status == "checking" and run.lease == lease:
                     run.status, run.lease = "paused", ""
-                    run.state = {**run.state, "reason": "Chưa xác minh được Shopify hoặc Queue. Thử kiểm tra lại."}
+                    run.state = {**run.state, "reason": str(error)}
             return
         with self.sessions.begin() as session:
             run = locked(session, run_id)

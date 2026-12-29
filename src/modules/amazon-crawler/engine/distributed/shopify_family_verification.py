@@ -9,6 +9,20 @@ import urllib.request
 import urllib.parse
 
 
+class GatewayReadUnavailable(ValueError):
+    """The gateway could not complete the Shopify request."""
+
+
+def _invalid_metafield_page(error: urllib.error.HTTPError) -> bool:
+    try:
+        response = json.loads(error.read(16384))
+    except (OSError, ValueError):
+        return False
+    failure = response.get("error") if isinstance(response, dict) else None
+    details = failure.get("details") if isinstance(failure, dict) else None
+    return isinstance(details, dict) and details.get("reason") == "INVALID_METAFIELD_PAGE"
+
+
 def verify_operator_cleared_seo(store_id: str, job_id: str, source_key: str) -> bool:
     """Read server-owned cancellation evidence, never browser-supplied proof."""
     gateway = os.environ.get("SHOPIFY_GATEWAY_URL") or f"http://127.0.0.1:{os.environ.get('GATEWAY_PORT', '3001')}/api/shopify"
@@ -35,8 +49,12 @@ def gateway_read(store_id: str, operation: str, payload: dict, *, expected_store
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             result = json.load(response)
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
-        raise ValueError("Không xác minh được Shopify; chưa mở khóa. Kiểm tra kết nối và quyền store rồi thử lại.") from error
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if operation == "products.metafieldPage" and isinstance(error, urllib.error.HTTPError) and _invalid_metafield_page(error):
+            raise ValueError("Shopify trả dữ liệu sản phẩm không hợp lệ.") from error
+        raise GatewayReadUnavailable("Không xác minh được Shopify; chưa mở khóa. Kiểm tra kết nối và quyền store rồi thử lại.") from error
+    except ValueError as error:
+        raise ValueError("Shopify trả dữ liệu kiểm tra không hợp lệ.") from error
     if not isinstance(result, dict) or result.get("success") is not True or not isinstance(result.get("data"), dict):
         raise ValueError("Shopify chưa xác nhận kết quả kiểm tra; không thay đổi dữ liệu family.")
     if expected_store is not None and result.get("storeId") != expected_store:

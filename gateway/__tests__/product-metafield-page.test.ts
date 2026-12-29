@@ -34,6 +34,21 @@ test("product metafield page reads thin unfiltered product data without writes o
   assert.deepEqual(page.pageInfo, { hasNextPage: true, endCursor: "next" });
 });
 
+test("unlisted products with and without identifiers keep Shopify pages usable for both sources", async () => {
+  for (const [key, value] of [["amazon_asin", "B0EXIST001"], ["etsy_listing_id", "1234567890"]]) {
+    const nodes = [
+      { ...product, status: "UNLISTED", metafield: null },
+      { ...product, id: "gid://shopify/Product/124", status: "UNLISTED", metafield: { value } },
+    ];
+    const client = { async query<T>(): Promise<T> {
+      return { products: { nodes, pageInfo: { hasNextPage: true, endCursor: "next" } } } as T;
+    } };
+    const page = await executeProductMetafieldPage(store, client, { namespace: "custom", key });
+    assert.deepEqual(page.products.map(row => [row.status, row.value]), [["UNLISTED", null], ["UNLISTED", value]]);
+    assert.equal(page.pageInfo.endCursor, "next");
+  }
+});
+
 test("product metafield page validates input before any Shopify request", async () => {
   const client = { async query<T>(): Promise<T> { throw new Error("Must not call Shopify"); } };
   for (const payload of [null, { namespace: "", key: "amazon_asin" }, { namespace: "custom", key: "bad key" },
@@ -45,11 +60,12 @@ test("product metafield page validates input before any Shopify request", async 
 test("product metafield page fails closed on malformed products and non-advancing pagination", async () => {
   for (const raw of [null, {}, { products: { nodes: [null], pageInfo: { hasNextPage: false, endCursor: null } } },
     { products: { nodes: [{ ...product, metafield: {} }], pageInfo: { hasNextPage: false, endCursor: null } } },
+    { products: { nodes: [{ ...product, status: "UNKNOWN" }], pageInfo: { hasNextPage: false, endCursor: null } } },
     { products: { nodes: [product], pageInfo: { hasNextPage: true, endCursor: null } } },
     { products: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "previous" } } }]) {
     const client = { async query<T>(): Promise<T> { return raw as T; } };
     await assert.rejects(executeProductMetafieldPage(store, client, { namespace: "custom", key: "amazon_asin", after: "previous" }),
-      (error: unknown) => error instanceof GatewayError && error.code === "SHOPIFY_NETWORK_ERROR");
+      (error: unknown) => error instanceof GatewayError && error.details?.reason === "INVALID_METAFIELD_PAGE");
   }
 });
 

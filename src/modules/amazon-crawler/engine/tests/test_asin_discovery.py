@@ -11,6 +11,40 @@ from engine.distributed.asin_discovery import apply_page
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_unlisted_products_are_indexed_by_exact_identifier_across_pages(self):
+        from engine.distributed.discovery_shopify import _parse_metafield_pages
+        for key, identifier in (("amazon_asin", "B000000001"), ("etsy_listing_id", "1234567890")):
+            page = {"key": key, "namespace": "custom", "shopDomain": "shop.myshopify.com"}
+            row = {"id": "gid://shopify/Product/1", "status": "UNLISTED", "title": "Rug", "value": None}
+            index = _parse_metafield_pages([
+                {**page, "products": [row]},
+                {**page, "products": [{**row, "id": "gid://shopify/Product/2", "value": identifier}]},
+            ], key)
+            self.assertEqual(list(index), [identifier])
+            self.assertEqual(index[identifier]["status"], "UNLISTED")
+            with self.assertRaises(ValueError):
+                _parse_metafield_pages([{**page, "products": [{**row, "status": "UNRECOGNIZED"}]}], key)
+
+    def test_discovery_reports_only_the_failed_verification_step(self):
+        from io import BytesIO
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        from engine.distributed.asin_discovery import Discovery, VerificationError
+
+        queue = Mock()
+        discovery = Discovery(None, queue)
+        for source, identifier in (("amazon", "B000000001"), ("etsy", "1234567890")):
+            for body, message in ((b'{"error":{"details":{"reason":"INVALID_METAFIELD_PAGE"}}}', "dữ liệu"),
+                                  (b'{"error":{"code":"SHOPIFY_NETWORK_ERROR"}}', "kết nối")):
+                failure = HTTPError("https://example.test", 502, "gateway", {}, BytesIO(body))
+                with patch("urllib.request.urlopen", side_effect=failure), self.assertRaisesRegex(VerificationError, message):
+                    discovery.resolve_unknown_statuses("test-shop", [identifier], source, fresh=True)
+            with patch("engine.distributed.asin_discovery.exact_index", return_value={}):
+                queue.filter_asin_activity.return_value = {"entries": []}
+                queue.filter_etsy_activity.return_value = {"activity": []}
+                with self.assertRaisesRegex(VerificationError, "Queue"):
+                    discovery.resolve_unknown_statuses("test-shop", [identifier], source)
+
     def test_reasoning_effort_uses_runner_specific_arguments(self):
         from engine.distributed.discovery_ai import effort_arguments
         self.assertEqual(effort_arguments("codex", "local", "high"), ["-c", 'model_reasoning_effort="high"'])
