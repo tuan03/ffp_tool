@@ -44,6 +44,10 @@ function projectWorkerStatus(row: Record<string, unknown>): GptSeoJob {
     ? row.worker_error_code : undefined;
   const hasSpecificWorkerError = workerError?.startsWith("CLASSIFICATION_")
     || [
+      "PROFILE_PERSONALIZATION_CONFLICT",
+      "NOTEBOOK_SET_UNCERTAIN",
+      "NIV_ENGRAVING_OPTIONS_UNSUPPORTED",
+      "PREAUREUM_BACKGROUND_UNSUPPORTED",
       "KEYWORD_CONFLICT",
       "CUSTOMIZER_FORM_MISSING",
       "SEO_DESCRIPTION_POLICY",

@@ -88,6 +88,10 @@ const explanations: Record<string, string> = {
   AGENT_DISCONNECTED: "Máy mất kết nối. Lô sẽ đối chiếu kết quả khi máy kết nối lại.",
   CHECK_DELIVERY: "Đang chờ server xác nhận bàn giao.",
   LEASE_RECOVERY_PENDING: "Đang chờ thu hồi phiên cũ để tiếp tục sản phẩm.",
+  PROFILE_PERSONALIZATION_CONFLICT: "Có lựa chọn chưa phân loại được hoặc ô cá nhân hóa phụ thuộc vào biến thể của nguồn.",
+  NOTEBOOK_SET_UNCERTAIN: "Ảnh chính chưa đủ rõ để xác định bộ sổ kèm bút và hộp.",
+  NIV_ENGRAVING_OPTIONS_UNSUPPORTED: "Chưa xác định được lựa chọn khắc hoặc phụ phí trong form NIV.",
+  PREAUREUM_BACKGROUND_UNSUPPORTED: "Chưa xác định được lựa chọn nền của túi.",
   CLI_PRODUCT_FAILED: "CLI chưa hoàn tất bản SEO cho sản phẩm này.",
   JOB_UNAVAILABLE: "Sản phẩm đã đổi trạng thái hoặc đã được máy khác nhận.",
 };

@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import { checkExternalSeoDraft, resolveStoreProfile } from "../../src/modules/seo-content";
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
-import { applyCustomizerAudit, compileCustomizerGraph, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
+import { applyCustomizerAudit, buildCustomizerControlDigest, compileCustomizerGraph, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
 import { createWorkerMcpServer } from "../seo-worker/mcp-server";
 import { encodeWorkToken } from "../seo-worker/protocol-handshake";
@@ -595,6 +595,43 @@ test("Jeminise leaves sold format eligibility to the active catalog, including o
     false,
   );
   assert.equal(okIndoorDraft.description.length, 0);
+});
+
+test("a custom profile exposes priced designs to AI even when those are the only captured inputs", () => {
+  const target = job();
+  const raw = { pricingGroups: [{ id: "art", label: "Design", options: [{ id: "a", label: "Stars", cost: 2 }] }] };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customization: null, customizationAuditSource: raw,
+  } } };
+  assert.equal(buildCustomizerControlDigest(saved)?.sourceControls[0]?.id, "art");
+  const checked = compileCustomizerGraph(saved, {
+    decision: { action: "restore_source" }, confidence: 1, imageObservation: "Stars", reason: "Buyer chooses artwork",
+    sourceEvidence: ["Design"], hasVisibleCustomizationEvidence: true,
+  }, { profileKey: "new_type" });
+  assert.equal(checked?.normalizedCustomization?.optionGroups?.[0]?.options[0].price?.amount, 0);
+});
+
+test("a saved profile restores priced design choices without overwriting a synthesized input", () => {
+  const target = job();
+  const raw = { ...source, fingerprint: "source-fingerprint", pricingGroups: [{ id: "art", label: "Choose yours", options: [
+    { id: "a", label: "Botanical (+$5)", cost: 5 }, { id: "b", label: "Floral", cost: 1 }] }] };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customization: source, customizationAuditSource: raw,
+  } } };
+  const profile = { profileKey: "future_profile", optionOrder: ["Size"] };
+  assert.equal(buildCustomizerControlDigest(saved)?.unresolvedOptions?.[0].id, "art");
+  for (const decision of [{ action: "keep_current" }, { action: "restore_source" },
+    { action: "compile_controls", baseFrom: "source", keepControlIds: ["name"],
+      synthesizedTextInputs: [{ id: "initials", label: "Initials", required: false }] }] as const) {
+    const assessment = { decision, confidence: 1, imageObservation: "Printed name", reason: "Name is editable",
+      optionRoles: [{ id: "art", role: "personalization" as const }],
+      sourceEvidence: ["Name field"], hasVisibleCustomizationEvidence: true };
+    const checked = compileCustomizerGraph(saved, assessment, profile)?.normalizedCustomization;
+    assert.deepEqual(checked?.optionGroups?.[0]?.options.map(o => o.label), ["Botanical", "Floral"]);
+    if (decision.action === "compile_controls") assert.ok(checked?.textInputs?.some(t => t.id === "initials"));
+    assert.throws(() => compileCustomizerGraph(saved, { ...assessment, confidence: 0.7 }, profile),
+      /PROFILE_PERSONALIZATION_CONFLICT/);
+  }
 });
 
 test("a cover retains name controls without restoring Shopify size or the paid strap", () => {

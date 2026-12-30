@@ -18,7 +18,7 @@ function records(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter(isRecord) : [];
 }
 
-function isSideSelector(group: unknown): boolean {
+export function isSideSelector(group: unknown): boolean {
   if (!isRecord(group) || isColorGroup(group)) return false;
   const label = String(group.label ?? "").replace(/[_-]/g, " ").trim();
   const labels = records(group.options).map(option => String(option.label ?? ""));
@@ -36,9 +36,10 @@ function paidGroups(form: ProductCustomization): Record<string, unknown>[] {
   return [...records(form.pricing?.paidOptionGroups), ...records(form.pricingGroups)];
 }
 
-function hasExtraCharge(form: ProductCustomization): boolean {
-  return paidGroups(form).some(group => !isSideSelector(group))
-    || records(form.optionGroups).some(group => !isSideSelector(group) && records(group.options).some(choice =>
+function hasExtraCharge(form: ProductCustomization, removed?: ReadonlySet<string>): boolean {
+  const extra = (group: Record<string, unknown>) => !removed?.has(String(group.id)) && !isSideSelector(group);
+  return paidGroups(form).some(extra)
+    || records(form.optionGroups).some(group => extra(group) && records(group.options).some(choice =>
       Number(choice.cost) > 0 || (isRecord(choice.price) && Number(choice.price.amount) > 0)));
 }
 
@@ -88,10 +89,10 @@ function colorRules(form: ProductCustomization, groups: readonly CustomizationOp
   });
 }
 
-export function projectEngravedBibleForm(source: ProductCustomization | null): ProductCustomization | null {
+export function projectEngravedBibleForm(source: ProductCustomization | null, removed?: ReadonlySet<string>): ProductCustomization | null {
   const form = projectFormColors(source);
   if (!form) return null;
-  if (hasExtraCharge(form)) throw new Error("NIV_ENGRAVING_OPTIONS_UNSUPPORTED");
+  if (hasExtraCharge(form, removed)) throw new Error("NIV_ENGRAVING_OPTIONS_UNSUPPORTED");
   const branches = backBranches(form);
   const optionGroups = (form.optionGroups ?? []).map(projectColors);
   const textInputs = form.textInputs?.map(input => {
@@ -104,5 +105,5 @@ export function projectEngravedBibleForm(source: ProductCustomization | null): P
     return { ...input, instructions, required: false, minLength: 0 };
   });
   const projected = { ...form, textInputs, optionGroups, conditionalRules: colorRules(form, optionGroups) };
-  return projectStoreForm(projected, group => isSideSelector(group) || !group.options.length);
+  return projectStoreForm(projected, group => removed?.has(group.id) || isSideSelector(group) || !group.options.length);
 }

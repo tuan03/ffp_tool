@@ -274,6 +274,25 @@ class DurableBatchTests(unittest.TestCase):
         row = s.snapshot("store-a")["batches"][0]
         self.assertEqual((row["status"], row["current"], row["reason"]), ("paused", "c", "CLI_QUOTA"))
 
+    def test_recover_profile_failure_preserves_reason_and_continues(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        work = s.claim("machine")
+        lease = s.access(batch, work["ticket"])[1]
+        s.receive("machine", {**work, "reason": "LEASE_RECOVERY_PENDING"})
+        def gateway(token, name, **args):
+            if name == "queue_heartbeat":
+                raise GatewayError("STALE_LEASE")
+            return self.tool(token, name, **args)
+        s.gateway.tool.side_effect = gateway
+        s.gateway.admin.side_effect = lambda route, store, **kw: (
+            {"state": "BLOCKED", "runId": lease["runId"], "errorCode": "PROFILE_PERSONALIZATION_CONFLICT"}
+            if route == "cli-job-state" else self.admin(route, store, **kw))
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=9999999999):
+            self.assertIsNone(s.claim("machine"))
+        self.assertEqual(s.snapshot("store-a")["batches"][0]["outcomes"][0]["reason"], "PROFILE_PERSONALIZATION_CONFLICT")
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+
     def test_lost_failure_response_recovers_terminal_job_once_without_dispatching_it_again(self):
         s = self.service
         batch = s.start("store-a", self.body)

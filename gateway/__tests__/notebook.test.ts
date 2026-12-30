@@ -84,7 +84,16 @@ test("fixed notebook tables survive a Shopify dry run for Amazon and Etsy withou
       const identity = sourcePlatform === "amazon" ? { asin: "B0H29XBX8F", parentAsin: "B0H29XBX8F" }
         : { sourceProductId: "123456789", etsyCatalogOnly: true };
       const product = applyPipelineProfile({ sourcePlatform, sourceKey, ...identity,
-        productProfileResolution: "pending_ai" }, { ...profile, variants });
+        productProfileResolution: "pending_ai",
+        ...(sourcePlatform === "amazon" ? { customizationAuditSource: { pricingGroups: [
+          { id: "pack", label: "Choose Pack", options: [{ id: "p", label: "Pack 2", cost: 13 }] },
+          { id: "art", label: "Choose Design", options: [{ id: "d", label: "Stars (+$3)", cost: 3 }] },
+        ] } } : {}),
+      }, { ...profile, variants });
+      if (sourcePlatform === "amazon") {
+        assert.deepEqual(product.customization?.optionGroups?.map(group => group.id), ["art"]);
+        assert.equal(product.customization?.optionGroups?.[0]?.options[0].label, "Stars");
+      }
       const payload = prepareShopifySyncProduct(fromCustomizationNormalizerProduct(product));
       assert.deepEqual(payload.variants?.map(v => v.price), prices);
       assert.equal(new Set(payload.variants?.map(v => v.sku)).size, prices.length);

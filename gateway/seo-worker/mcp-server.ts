@@ -62,6 +62,10 @@ const synthesizedTextControlSchema = z.object({
 }).strict();
 
 export const customizerAssessmentSchema = z.object({
+  optionRoles: z.array(z.object({
+    id: z.string().trim().min(1).max(160),
+    role: z.enum(["personalization", "store_option", "service"]),
+  }).strict()).max(40).optional(),
   mainImageId: z.string().trim().min(1).max(160).optional().describe("Must equal workspace.firstImageId when supplied."),
   hasVisibleCustomizationEvidence: z.boolean().describe("Main-image (firstImageId) verdict: true for custom, false for static."),
   imageObservation: z.string().trim().min(1).max(2000).describe("Visual cue observed in firstImageId."),

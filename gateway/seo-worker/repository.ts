@@ -935,12 +935,13 @@ export class SeoWorkerRepository {
     });
   }
 
-  async cliJobState(storeId: string, jobId: string): Promise<{ state: string; runId: string | null }> {
+  async cliJobState(storeId: string, jobId: string): Promise<{ state: string; runId: string | null; errorCode?: string }> {
     return this.read(async sql => {
-      const row = (await sql.query(`SELECT w.state,w.run_id FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
+      const row = (await sql.query(`SELECT w.state,w.run_id,w.last_error_code FROM seo_worker_jobs w JOIN gpt_jobs j ON j.id=w.job_id
         WHERE w.store_id=$1 AND w.job_id=$2 AND j.provider='codex_mcp' AND COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''`,
       [storeId, jobId])).rows[0];
-      return { state: row ? String(row.state) : "REMOVED", runId: row?.run_id ? String(row.run_id) : null };
+      return { state: row ? String(row.state) : "REMOVED", runId: row?.run_id ? String(row.run_id) : null,
+        ...(typeof row?.last_error_code === "string" ? { errorCode: row.last_error_code } : {}) };
     });
   }
 

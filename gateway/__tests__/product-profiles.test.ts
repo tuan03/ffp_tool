@@ -577,6 +577,8 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
       const paidOptionGroups = [
         { id: "set", label: "Choose Book Set Options", options: [{ id: "pen", label: "With pen", cost: 8.99 }] },
         { id: "color", label: "Choose Color", options: [{ id: "black", label: "Black", cost: 0.99 }] },
+        { id: "pack", label: "Choose Pack 2", options: [{ id: "two", label: "Pack 2", cost: 12 }] },
+        { id: "card", label: "Add Greeting Card", options: [{ id: "card", label: "Christmas", cost: 3 }] },
         ...(extraCharge ? [{ id: "foil", label: "Gold Foil", options: [{ id: "gold", label: "Gold", cost: 4 }] }] : []),
       ];
       const original = { categories: ["Journals"], crawlerUseProductProfiles: true, productProfileResolution: "pending_ai",

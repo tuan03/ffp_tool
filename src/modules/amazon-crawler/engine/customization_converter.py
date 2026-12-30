@@ -376,7 +376,8 @@ def normalize_customization(raw: Any) -> tuple[dict[str, Any] | None, list[str]]
     if product_image_url:
         add_asset({"url": product_image_url, "width": None, "height": None}, "product")
     encoded = json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
-    paid_summary = [{"id": group["id"], "label": group["label"], "required": group["required"], "defaultOptionId": group.get("defaultOptionId", ""), "options": deepcopy(group.get("options", []))} for group in paid_groups]
+    # Preserve presentation and instructions when a store restores a priced selector as free personalization.
+    paid_summary = deepcopy(paid_groups)
     normalized = {
         "schemaVersion": SCHEMA_VERSION,
         "source": {"asin": str(source_config.get("asin") or ""), "marketplaceId": str(source_config.get("marketplaceId") or ""), "merchantId": str(source_config.get("merchantId") or ""), "sku": str(source_config.get("sku") or ""), "sellerConfigVersion": str(source_config.get("sellerConfigVersion") or "")},

@@ -991,6 +991,17 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn("controls", normalized)
         self.assertNotIn("rules", normalized)
 
+    def test_paid_selector_preserves_display_and_instructions_for_profile_projection(self) -> None:
+        raw = {"components": [{
+            "componentType": "OptionChooserComponent", "id": "art", "label": "Choose Design", "required": True,
+            "instructions": "Pick one motif", "options": [{"id": "rose", "label": "Rose", "price": 5}],
+        }]}
+        normalized, _ = normalize_customization(raw)
+        assert normalized is not None
+        group = normalized["pricing"]["paidOptionGroups"][0]
+        self.assertEqual(group["instructions"], "Pick one motif")
+        self.assertEqual(group["displayHint"], "select")
+
     def test_customization_filters_mini_size_and_all_unavailable_option_signals(self) -> None:
         raw = {"components": [{
             "componentType": "OptionChooserComponent", "id": "size", "label": "Size", "required": False,

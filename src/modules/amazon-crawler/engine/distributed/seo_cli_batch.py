@@ -508,7 +508,9 @@ class SeoCli:
                         return
                     call("run_finish", sessionId=state["session"], runId=state["run"], requestId="recover-" + base)
                     failed = observed["state"] in ("FAILED_FINAL", "BLOCKED") and observed["runId"] == state["run"]
-                    code = state.get("blocker") or "CLI_PRODUCT_FAILED"
+                    reason = observed.get("errorCode")
+                    code = reason if failed and isinstance(reason, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", reason) else (
+                        state.get("blocker") or "CLI_PRODUCT_FAILED")
                     apply_outcome(batch, "failed" if failed else "skipped", code if failed else "JOB_UNAVAILABLE", db)
                     return
                 state.pop("lease")

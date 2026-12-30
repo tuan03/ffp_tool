@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 
 import { canonicalizeJson } from "../canonical-json";
-import { isColorGroup, projectFormColors } from "../product-profiles/color-form";
-import { projectEngravedBibleForm } from "../product-profiles/engraved-bible-form";
-import { projectNotebookForm } from "../product-profiles/notebook-form";
+import { isColorGroup, projectFormColors, projectFreeOptions } from "../product-profiles/color-form";
+import { normalizeProfileForm, profileOptionEvidence } from "../product-profiles/profile-form";
+import { COVER_KEY, isNotebookProfile, NIV_KEY, NOTEBOOK_KEY } from "../product-profiles/store-presets";
+import type { OptionRole, ProfileFormContext } from "../product-profiles/profile-form";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
-import type { CrawlProduct, ProductCustomization } from "../../src/modules/customization-normalizer";
+import type { CrawlProduct, CustomizationOptionGroup, ProductCustomization } from "../../src/modules/customization-normalizer";
 
 import { SeoWorkerError } from "./protocol";
 
@@ -270,13 +271,21 @@ function parseTargetCustomization(value: unknown, audit: CustomizerAuditSnapshot
 export function validateCustomizerAuditSubmission(job: GptSeoJob, value: unknown): ValidatedCustomizerAudit | undefined {
   const audit = snapshot(job);
   if (!audit) return undefined;
+  return validateAudit(audit, value, audit);
+}
+
+// A server-built target can reference the projected fingerprint and options. The submitted
+// source hash, verdict and evidence must still match the original, unmodified capture.
+function validateAudit(
+  audit: CustomizerAuditSnapshot, value: unknown, compiledFrom: CustomizerAuditSnapshot,
+): ValidatedCustomizerAudit {
   if (!isRecord(value)) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
   const sourceEvidence = stringArray(value.sourceEvidence);
   const imageEvidence = Array.isArray(value.imageEvidence) ? value.imageEvidence : [];
   const outcomes: readonly CustomizerAuditOutcome[] = ["valid", "static", "redundant", "missing", "mismatched", "incomplete", "error"];
   const actions: readonly CustomizerAuditAction[] = ["keep_current", "remove_customizer", "restore_source", "rebuild_customizer", "mark_error"];
   const targetCustomization = value.action === "rebuild_customizer"
-    ? parseTargetCustomization(value.targetCustomization, audit) : undefined;
+    ? parseTargetCustomization(value.targetCustomization, compiledFrom) : undefined;
   if (value.version !== CUSTOMIZER_AUDIT_VERSION || value.sourceHash !== audit.sourceHash
     || !outcomes.includes(value.outcome as CustomizerAuditOutcome)
     || !actions.includes(value.action as CustomizerAuditAction)
@@ -406,6 +415,7 @@ export interface CustomizerControlDigest {
   readonly hasSourceJson: boolean;
   readonly hasPurchasedDesignForm: boolean;
   readonly currentControls: readonly CustomizerControlSummary[];
+  readonly unresolvedOptions?: readonly CustomizerControlSummary[];
   readonly sourceControls: readonly CustomizerControlSummary[];
 }
 
@@ -438,6 +448,7 @@ export interface CustomizerSemanticAssessment {
   readonly reason: string;
   readonly confidence: number;
   readonly sourceEvidence: readonly string[];
+  readonly optionRoles?: readonly OptionRole[];
   readonly decision: CustomizerSemanticDecision;
 }
 
@@ -475,6 +486,9 @@ function summarizeControls(form: ProductCustomization | null): readonly Customiz
 export function buildCustomizerControlDigest(job: GptSeoJob): CustomizerControlDigest | undefined {
   const audit = snapshot(job);
   if (!audit) return undefined;
+  const original = job.execution.originalSnapshot;
+  const { personal, unresolved } = profileOptionEvidence(isRecord(original) && original.crawlerUseProductProfiles
+    ? audit.source ?? audit.current : null);
   return {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
@@ -483,7 +497,8 @@ export function buildCustomizerControlDigest(job: GptSeoJob): CustomizerControlD
     hasSourceJson: audit.source !== null,
     hasPurchasedDesignForm: hasPurchasedDesignForm(audit.current),
     currentControls: summarizeControls(audit.current),
-    sourceControls: summarizeControls(audit.source),
+    sourceControls: [...summarizeControls(audit.source), ...summarizeControls({ optionGroups: personal })],
+    ...(unresolved.length ? { unresolvedOptions: summarizeControls({ optionGroups: unresolved }) } : {}),
   };
 }
 
@@ -649,11 +664,22 @@ function buildCompiledTargetCustomization(
 export function compileCustomizerGraph(
   job: GptSeoJob,
   assessment: CustomizerSemanticAssessment | undefined,
-  profile: boolean | "notebook" | "niv" = false,
+  profile: boolean | "notebook" | "niv" | ProfileFormContext = false,
 ): ValidatedCustomizerAudit | undefined {
-  const isCover = profile === true;
+  const key = typeof profile === "object" ? profile.profileKey
+    : profile === true ? COVER_KEY : profile === "notebook" ? NOTEBOOK_KEY : profile === "niv" ? NIV_KEY : undefined;
+  const context = key ? { profileKey: key, optionOrder: typeof profile === "object" ? profile.optionOrder : undefined,
+    roles: assessment && assessment.confidence >= 0.9 && assessment.sourceEvidence.some(s => s.trim())
+      ? assessment.optionRoles : undefined } : undefined;
   const audit = snapshot(job);
-  if (!audit) return undefined;
+  const original = job.execution.originalSnapshot;
+  if (!audit) {
+    if (context && job.execution.source === "amazon" && isRecord(original)) {
+      normalizeProfileForm(cloneCustomization(original.customizationAuditSource ?? original.customization), context);
+    }
+    return undefined;
+  }
+  const baseline = context ? normalizeProfileForm(audit.source ?? audit.current, context) : null;
   if (!assessment) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
   const firstImageId = audit.imageIds[0] ?? "";
   const action = assessment.decision.action;
@@ -667,15 +693,12 @@ export function compileCustomizerGraph(
         : mappedAction === "mark_error"
           ? "error"
           : (audit.current ? "mismatched" : "missing");
-  // Use the source hash for validation, but only the store-independent controls for a cover.
-  const original = job.execution.originalSnapshot;
-  const hasCoverForm = isCover && isRecord(original) && "coverCustomization" in original;
-  const coverForm = hasCoverForm ? projectFormColors(cloneCustomization(original.coverCustomization), audit.source) : audit.current;
-  const controls = isCover ? { ...audit, source: coverForm, current: coverForm } : audit;
+  // Validate against the captured hash even when a retry recovers previously hidden controls.
+  const controls = context && baseline ? { ...audit, source: baseline, current: baseline } : audit;
   const targetCustomization = action === "compile_controls"
     ? buildCompiledTargetCustomization(controls, assessment.decision)
     : undefined;
-  const verified = validateCustomizerAuditSubmission(job, {
+  const verified = validateAudit(audit, {
     version: CUSTOMIZER_AUDIT_VERSION,
     sourceHash: audit.sourceHash,
     outcome: mappedOutcome,
@@ -686,27 +709,27 @@ export function compileCustomizerGraph(
     imageEvidence: [{ imageId: assessment.mainImageId ?? firstImageId, observation: assessment.imageObservation }],
     sourceEvidence: assessment.sourceEvidence.length > 0 ? assessment.sourceEvidence : [assessment.reason],
     ...(targetCustomization ? { targetCustomization } : {}),
-  });
-  // Restoring the source must not also restore storefront choices as paid form fields.
-  if (profile === "niv" && verified && verified.auditStatus !== "error") {
-    const baseline = projectEngravedBibleForm(audit.source ?? audit.current);
-    // A photo of a finished book need not show the buyer's editable name.
-    const projected = baseline?.textInputs?.length || baseline?.imageInputs?.length
-      ? baseline : projectEngravedBibleForm(verified.normalizedCustomization);
-    if (!projected) return { ...verified, normalizedCustomization: null };
-    return { ...verified, normalizedCustomization: projected, verdict: "custom", auditStatus: "verified_custom",
-      ...(action === "remove_customizer" ? { action: "keep_current", outcome: "valid" } as const : {}) };
+  }, controls);
+  if (!context || verified.auditStatus === "error") return verified;
+  const isBook = key === NIV_KEY || isNotebookProfile(key);
+  const hasBookInputs = isBook && (baseline?.textInputs?.length || baseline?.imageInputs?.length);
+  const hasSynthesized = action === "compile_controls" && assessment.decision.synthesizedTextInputs?.length;
+  let projected = verified.normalizedCustomization;
+  if (hasBookInputs && !hasSynthesized && (key === NIV_KEY || verified.hasVisibleCustomizationEvidence)) {
+    projected = baseline;
+  } else if (action === "restore_source" || (action === "keep_current" && key === COVER_KEY)) {
+    projected = baseline;
+  } else if (verified.hasVisibleCustomizationEvidence && baseline?.optionGroups?.length && projected) {
+    // Merge selectors back by id without replacing synthesized inputs or reviving removed seller options.
+    const ids = new Set(baseline.optionGroups.map(group => group.id));
+    projected = projectFreeOptions({ form: projected, source: baseline,
+      include: (group): group is CustomizationOptionGroup => isRecord(group) && ids.has(String(group.id)) });
   }
-  if (profile === "notebook" && verified?.auditStatus === "verified_custom") {
-    // A partial list of AI-selected controls cannot discard the source's color choices or rules.
-    const baseline = projectNotebookForm(audit.source ?? audit.current);
-    const projected = verified.hasVisibleCustomizationEvidence && (baseline?.textInputs?.length || baseline?.imageInputs?.length)
-      ? baseline : projectNotebookForm(verified.normalizedCustomization);
-    return { ...verified, normalizedCustomization: projected };
-  }
-  if (!isCover || verified?.auditStatus !== "verified_custom" || !verified.hasVisibleCustomizationEvidence
-    || (verified.action !== "keep_current" && verified.action !== "restore_source")) return verified;
-  return { ...verified, normalizedCustomization: coverForm };
+  projected = normalizeProfileForm(projected, context);
+  if (!projected && verified.hasVisibleCustomizationEvidence) throw new SeoWorkerError("CUSTOMIZER_FORM_MISSING");
+  if (!projected) return { ...verified, normalizedCustomization: null, verdict: "static", auditStatus: "verified_static" };
+  return { ...verified, normalizedCustomization: projected, verdict: "custom", auditStatus: "verified_custom",
+    ...(action === "remove_customizer" ? { action: "keep_current", outcome: "valid" } as const : {}) };
 }
 
 export function applyCustomizerAudit(product: CrawlProduct, value: unknown): CrawlProduct {

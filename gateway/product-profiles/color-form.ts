@@ -50,25 +50,32 @@ function restoreReferences(form: ProductCustomization, source: ProductCustomizat
 /** Older agents moved priced colors out of the control order. Use the seller's component order
  * when the captured form does not already place the color selector. */
 export function projectFormColors(form: ProductCustomization | null, source?: ProductCustomization | null): ProductCustomization | null {
+  const designIds = form?.pricing?.designSelection?.choiceGroupIds;
+  return projectFreeOptions({ form, source, include: (group): group is CustomizationOptionGroup =>
+    isColorGroup(group) && !(Array.isArray(designIds) && designIds.includes(group.id)) });
+}
+
+export function projectFreeOptions({ form, source, include }: {
+  form: ProductCustomization | null;
+  source?: ProductCustomization | null;
+  include: (group: unknown) => group is CustomizationOptionGroup;
+}): ProductCustomization | null {
   if (!form) return null;
   const paid = Array.isArray(form.pricing?.paidOptionGroups) ? form.pricing.paidOptionGroups : [];
   const legacy = records(form.pricingGroups);
   const existing = Array.isArray(form.optionGroups) ? form.optionGroups : [];
-  const designIds = form.pricing?.designSelection?.choiceGroupIds;
-  const isColor = (group: unknown): group is CustomizationOptionGroup =>
-    isColorGroup(group) && !(Array.isArray(designIds) && designIds.includes(group.id));
   const missing = new Map<string, CustomizationOptionGroup>();
   for (const group of [...paid, ...legacy, ...(source?.optionGroups ?? [])]) {
-    if (!isColor(group) || existing.some(current => current?.id === group.id) || missing.has(group.id)) continue;
+    if (!include(group) || existing.some(current => current?.id === group.id) || missing.has(group.id)) continue;
     missing.set(group.id, { type: "OptionChooserComponent", required: false,
       displayHint: group.options.every(choice => choice.overlayImage || choice.thumbnailImage) ? "choice-grid" : "select",
       ...freeGroup(group) });
   }
-  if (!missing.size && !existing.some(isColor)) return form;
-  const optionGroups = existing.map(group => isColor(group) ? freeGroup(group) : group);
+  if (!missing.size && !existing.some(include)) return form;
+  const optionGroups = existing.map(group => include(group) ? freeGroup(group) : group);
   const projected: Record<string, unknown> = { ...form, optionGroups };
-  if (paid.some(isColor)) projected.pricing = { ...form.pricing, paidOptionGroups: paid.filter(g => !isColor(g)) };
-  if (legacy.some(isColor)) projected.pricingGroups = legacy.filter(g => !isColor(g));
+  if (paid.some(include)) projected.pricing = { ...form.pricing, paidOptionGroups: paid.filter(g => !include(g)) };
+  if (legacy.some(include)) projected.pricingGroups = legacy.filter(g => !include(g));
   if (missing.size) {
     const types = record(form.componentTypes) ? form.componentTypes : {};
     const order = records(form.controlOrder);
@@ -85,7 +92,7 @@ export function projectFormColors(form: ProductCustomization | null, source?: Pr
     projected.controlOrder = order;
     projected.componentTypes = { ...types, ...Object.fromEntries([...missing.keys()].map(id => [id, "OptionChooserComponent"])) };
   }
-  if (source) Object.assign(projected, restoreReferences(projected, source, optionGroups.filter(isColor)));
+  if (source) Object.assign(projected, restoreReferences(projected, source, optionGroups.filter(include)));
   if (form.fingerprint && canonicalizeJson(form) !== canonicalizeJson(projected)) {
     delete projected.fingerprint;
     projected.fingerprint = createHash("sha256").update(canonicalizeJson(projected)).digest("hex").slice(0, 16);

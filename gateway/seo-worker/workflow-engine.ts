@@ -19,8 +19,6 @@ import {
 } from "../../src/modules/seo-content";
 import { engravedBibleHints, supportsEngravedBible } from "../product-profiles/engraved-bible-evidence";
 import { buildCrawlerKeywordResearch } from "./crawler-keywords";
-import { hasUnsupportedEngravingPricing } from "../product-profiles/engraved-bible-form";
-import { hasUnsupportedNotebookPricing } from "../product-profiles/notebook-form";
 import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
 import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NIV_KEY, WALLET_KEY } from "../product-profiles/store-presets";
 import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
@@ -1124,7 +1122,6 @@ export function createWorkerWorkflowEngine(
       }
 
       const isCover = resolvedProductProfile?.profileKey === COVER_KEY;
-      const isNotebook = isNotebookProfile(resolvedProductProfile?.profileKey);
       const isNiv = resolvedProductProfile?.profileKey === NIV_KEY;
       if (isNiv && !supportsEngravedBible(snapshot, preparedAnalysis)) {
         return stopForProfileProblem(token, lease, latestJob, {
@@ -1132,22 +1129,28 @@ export function createWorkerWorkflowEngine(
           instructions: "Verify that the sold item is a personalized New International Version Bible and resolve conflicting edition evidence.",
         });
       }
-      if (isNiv && isRecord(snapshot) && hasUnsupportedEngravingPricing(snapshot.customizationAuditSource ?? snapshot.customization)) {
-        return stopForProfileProblem(token, lease, latestJob, {
-          code: "NIV_ENGRAVING_OPTIONS_UNSUPPORTED", mutationKey, requestId: effectiveRequestId,
-          instructions: "Review extra charges outside the two engraving choices before retrying.",
-        });
-      }
       const isHandbag = resolvedProductProfile?.profileKey === BAG_KEY || resolvedProductProfile?.profileKey === WALLET_KEY;
-      if (isRecord(snapshot) && ((isCover && snapshot.coverFormIssue) || (isHandbag && snapshot.handbagBackgroundUnsupported)
-        || (isNotebook && hasUnsupportedNotebookPricing(snapshot.customizationAuditSource ?? snapshot.customization)))) {
+      if (isRecord(snapshot) && isHandbag && snapshot.handbagBackgroundUnsupported) {
         return stopForProfileProblem(token, lease, latestJob, {
-          code: isHandbag ? "PREAUREUM_BACKGROUND_UNSUPPORTED" : "PROFILE_PERSONALIZATION_CONFLICT",
-          mutationKey, requestId: effectiveRequestId,
-          instructions: "Review paid or conditional inputs against the selected profile before retrying.",
+          code: "PREAUREUM_BACKGROUND_UNSUPPORTED", mutationKey, requestId: effectiveRequestId,
+          instructions: "Review the background customization before retrying.",
         });
       }
-      const customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, isNiv ? "niv" : isNotebook ? "notebook" : isCover);
+      let customizerAudit: ReturnType<typeof compileCustomizerGraph>;
+      try {
+        if (isCover && isRecord(snapshot) && snapshot.coverFormIssue
+          && !isRecord(snapshot.customizationAuditSource)) {
+          throw new Error("PROFILE_PERSONALIZATION_CONFLICT");
+        }
+        customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, resolvedProductProfile ?? false);
+      } catch (error) {
+        const code = error instanceof Error ? error.message : "";
+        if (code !== "PROFILE_PERSONALIZATION_CONFLICT" && code !== "NIV_ENGRAVING_OPTIONS_UNSUPPORTED") throw error;
+        return stopForProfileProblem(token, lease, latestJob, {
+          code, mutationKey, requestId: effectiveRequestId,
+          instructions: "Review unresolved choices or dependent personalization fields against the selected profile.",
+        });
+      }
 
       const suggestions = await (dependencies.research ?? researchExternalSeo)(
         [...input.keywordSeeds],

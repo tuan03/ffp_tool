@@ -1016,11 +1016,9 @@ async function processClaim(
           ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
           : baseNormalizedProduct;
-        const profileAppliedProduct = applyPipelineProfile(catalogProduct, profile);
+        const reviewedProduct = isEtsyClaim ? catalogProduct : applyCustomizerAudit(catalogProduct, externalCustomizerAudit);
+        const auditedProduct = applyPipelineProfile(reviewedProduct, profile);
         customProductType = profile.shopifyProductType;
-        const auditedProduct = isEtsyClaim
-          ? profileAppliedProduct
-          : applyCustomizerAudit(profileAppliedProduct, externalCustomizerAudit);
         seoProduct = applySeoContentToCustomizationProduct(
           auditedProduct,
           seoExecution.output,

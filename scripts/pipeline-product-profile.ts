@@ -1,7 +1,6 @@
 import { productProfilePresetKey } from "../gateway/product-profiles";
-import { projectEngravedBibleForm } from "../gateway/product-profiles/engraved-bible-form";
-import { projectNotebookForm } from "../gateway/product-profiles/notebook-form";
-import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
+import { normalizeProfileForm } from "../gateway/product-profiles/profile-form";
+import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
 import { salesPolicySchema } from "../gateway/product-profiles/types";
 
 import type { SalesPolicy } from "../gateway/product-profiles/types";
@@ -29,12 +28,12 @@ export function applyPipelineProfile(
   const dimensions = Object.fromEntries(profile.optionOrder.map(name => [
     name, [...new Set(profile.variants.map(row => row.options[name]))],
   ]));
+  const audited = product.customizerAuditStatus === "verified_custom" || product.customizerAuditStatus === "verified_static";
+  const form = audited || source === "etsy" ? product.customization : product.customizationAuditSource ?? product.customization;
   const resolved: CrawlProduct = {
     ...product, variants: profile.variants,
-    ...(isNotebookProfile(profile.profileKey) && product.customization
-      ? { customization: projectNotebookForm(product.customization) } : {}),
-    ...(profile.profileKey === NIV_KEY && (product.customizationAuditSource || product.customization)
-      ? { customization: projectEngravedBibleForm(product.customizationAuditSource ?? product.customization ?? null) } : {}),
+    ...(form && (source === "amazon" || profile.profileKey === NIV_KEY)
+      ? { customization: normalizeProfileForm(form, profile) } : {}),
     ...(pending ? {
       variantMatrix: {
         ...(isRecord(product.variantMatrix) ? product.variantMatrix : {}),
