@@ -2149,12 +2149,15 @@ class CoordinatorStoreTests(unittest.TestCase):
             session.add(CrawlProductItem(
                 id="catalog-item", job_id=job["id"], task_id=task.id, source_key="catalog-source",
                 product_id="catalog-product", client_id="client-a", lease_id="catalog-lease", checksum="catalog-checksum",
-                raw_payload={}, normalized_payload={"title": "Catalog 100%", "media": [{"url": "https://example.test/image", "processedFileToken": "logo-token"}], "variants": [{"detail": "only-on-demand"}]},
+                raw_payload={}, normalized_payload={"title": "Catalog 100%", "asin": "B0CHILD001", "parentAsin": "B0PARENT01", "media": [{"url": "https://example.test/image", "processedFileToken": "logo-token"}], "variants": [{"detail": "only-on-demand"}]},
                 status="waiting_review", shopify_result={"review": {"decision": "pending", "storeId": "catalog-store"}},
             ))
         catalog = self.store.product_review_catalog("catalog-store", limit=1, search="100%")
         self.assertEqual(catalog["total"], 1)
         self.assertEqual(catalog["items"][0]["thumbnailToken"], "logo-token")
+        self.assertEqual(catalog["items"][0]["asin"], "B0CHILD001")
+        for query in ("B0PARENT01", "B0CHILD001"):
+            self.assertEqual(self.store.product_review_catalog("catalog-store", search=query)["total"], 1)
         self.assertNotIn("product", catalog["items"][0])
         self.assertEqual(self.store.product_review_catalog("another-store")["total"], 0)
         self.assertEqual(self.store.product_review_catalog("catalog-store", decision="approved")["total"], 0)

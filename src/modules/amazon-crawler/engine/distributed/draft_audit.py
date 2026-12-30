@@ -9,7 +9,7 @@ import time
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import func, select, String, Integer
+from sqlalchemy import and_, func, select, String, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 
 from ..variant_presets import (
@@ -607,11 +607,28 @@ def legacy_etsy_id(variants):
     return ids.pop() if len(ids) == 1 else None
 
 
-def public_row(row):
+def draft_sources(store):
+    from .amazon_sales_sources import SalesLink, display_asin_fields
+
+    return (
+        select(Draft, *display_asin_fields(), SalesLink.asins[0].as_string())
+        .outerjoin(CrawlProductItem, and_(Draft.item == CrawlProductItem.id,
+                                         Draft.source == CrawlProductItem.source_key))
+        .outerjoin(SalesLink, and_(SalesLink.store == Draft.store, SalesLink.gid == Draft.gid,
+                                   SalesLink.item == Draft.item, SalesLink.source == Draft.source))
+        .where(Draft.store == store)
+    )
+
+
+def public_row(row, *asins):
+    from .amazon_sales_sources import display_asin
+
+    child = display_asin(row.source.split(":")[1], *asins) if row.source.lower().startswith("amazon:") else None
     return dict(
         gid=row.gid,
         title=row.title,
         source=row.source,
+        **({"sourceAsin": child} if child else {}),
         synced=row.synced,
         status=row.status,
         revision=row.revision,
@@ -1327,8 +1344,8 @@ def install_audit(router, service, operator):
             presets = store_variant_presets(store)["presets"]
             if since == version:
                 return {"version": version, "rules": rules(db, store), "presets": presets}
-            rows = db.scalars(select(Draft).where(Draft.store == store).order_by(Draft.synced.desc(), Draft.gid))
-            public = [public_row(row) for row in rows]
+            rows = db.execute(draft_sources(store).order_by(Draft.synced.desc(), Draft.gid))
+            public = [public_row(*row) for row in rows]
             legacy = {row["gid"]: row for row in public
                       if not row["source"].lower().startswith(("amazon:", "etsy:"))}
             if legacy:
@@ -1399,9 +1416,10 @@ def install_audit(router, service, operator):
     @router.get("/{store}/drafts/detail")
     def detail(store: str, gid: str):
         with service.sessions() as db:
-            row = db.get(Draft, (store, gid))
-            if not row:
+            record = db.execute(draft_sources(store).where(Draft.gid == gid)).one_or_none()
+            if not record:
                 raise HTTPException(404)
+            row, *asins = record
             history = db.scalars(
                 select(AuditEvent)
                 .where(AuditEvent.store == store, AuditEvent.gid == gid)
@@ -1409,7 +1427,7 @@ def install_audit(router, service, operator):
                 .limit(100)
             )
             return {
-                **public_row(row),
+                **public_row(row, *asins),
                 "snapshot": row.snapshot,
                 "history": [{"id": e.id, "kind": e.kind, "at": e.at, "payload": e.payload} for e in history],
             }

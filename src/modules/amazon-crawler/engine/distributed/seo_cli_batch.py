@@ -497,7 +497,11 @@ class SeoCli:
         job_status = product_status["status"]
         if self._settle_product_blocker(db, batch, token, product_status):
             return
-        state["productLabel"] = str(product_status.get("sourceIdentity") or job)[:200]
+        label = str(product_status.get("sourceIdentity") or job)
+        child = product_status.get("sourceAsin")
+        if isinstance(child, str) and re.fullmatch(r"[A-Z0-9]{10}", child):
+            label = re.sub(r"^(?:amazon:)?[A-Z0-9]{10}(?=:|$)", "amazon:" + child, label, flags=re.I)
+        state["productLabel"] = label[:200]
         bootstrap_prompt = str(product_status.get("bootstrapPrompt") or "").strip()
         ticket = secrets.token_urlsafe(32)
         state["ticketHash"] = hashlib.sha256(ticket.encode()).hexdigest()

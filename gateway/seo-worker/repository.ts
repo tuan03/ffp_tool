@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import { canonicalizeJson } from "../canonical-json";
+import { buildQueueDisplay } from "../custom-gpt-seo/queue-display";
 import type { GptSeoJob, GptStage } from "../../src/modules/custom-gpt-seo";
 
 import type { WorkerDatabase, WorkerSql } from "./database";
@@ -720,13 +721,14 @@ export class SeoWorkerRepository {
     });
   }
 
-  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; checkpoint: string; repairCount: number; error?: string }> {
+  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; sourceAsin?: string; checkpoint: string; repairCount: number; error?: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
       const row = (await sql.query(`SELECT j.status,j.payload,w.repair_count FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
         WHERE w.job_id=$1 AND w.store_id=$2 AND w.worker_id=$3`, [jobId, principal.storeId, principal.workerId])).rows[0];
       if (!row) throw new SeoWorkerError("JOB_NOT_FOUND");
       const job = JSON.parse(String(row.payload)) as GptSeoJob;
+      const { sourceAsin } = buildQueueDisplay(job);
       const validationError = row.status === "NEEDS_CHANGES" && job.error
         ? safeValidationError(job.error)
         : "";
@@ -734,6 +736,7 @@ export class SeoWorkerRepository {
         jobId,
         status: String(row.status),
         sourceIdentity: job.sourceIdentity,
+        ...(sourceAsin ? { sourceAsin } : {}),
         checkpoint: digest(job.checkpoints ?? {}),
         repairCount: Number(row.repair_count ?? 0),
         ...(job.error

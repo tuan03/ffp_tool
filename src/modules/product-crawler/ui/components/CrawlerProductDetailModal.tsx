@@ -1,7 +1,9 @@
 import { useState } from "react";
 
+import { amazonProductUrl } from "../../../../shared/amazon-product-link";
 import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
+import { crawlerProductToListItem } from "../../service";
 import type { CrawlerProduct } from "../../types";
 
 interface CrawlerProductDetailModalProps {
@@ -31,7 +33,7 @@ export function CrawlerProductDetailModal({
 
   const images = product.media.filter((m) => m.kind === "image");
   const videos = product.media.filter((m) => m.kind === "video");
-  const asin = product.productDetails?.ASIN || product.parentAsin || product.id.replace(/^prod_/, "");
+  const asin = crawlerProductToListItem(product).asin ?? "";
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-800 backdrop-blur-sm animate-fadeIn">
@@ -41,7 +43,7 @@ export function CrawlerProductDetailModal({
           <div className="pr-4">
             <div className="flex items-center gap-2">
               <span className="rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 px-2 py-0.5 text-xs font-mono font-semibold text-blue-700 dark:text-blue-300">
-                ASIN: <AmazonAsinLink asin={asin} />
+                ASIN: <AmazonAsinLink asin={asin} amazon />
               </span>
               {product.customization ? (
                 <span className="rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -172,7 +174,7 @@ export function CrawlerProductDetailModal({
                     </div>
                     <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
                       <a
-                        href={product.canonicalUrl}
+                        href={amazonProductUrl(asin) ?? product.canonicalUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="flex items-center justify-center gap-1.5 rounded bg-slate-50 dark:bg-slate-800 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 hover:bg-slate-100 dark:hover:bg-slate-700 transition"

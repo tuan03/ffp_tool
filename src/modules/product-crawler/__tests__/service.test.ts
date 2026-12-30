@@ -121,6 +121,15 @@ test("validateCrawlerInput validates mandatory fields and crawl modes", () => {
   assert.equal(resMode.isValid, false);
 });
 
+test("a split product links to its single source variant even when the details describe the family", () => {
+  const item = crawlerProductToListItem({
+    ...mockProduct1Handbag,
+    parentAsin: "B0PARENT01", productDetails: { ASIN: "B0PARENT01" },
+    splitContext: { isSplit: true }, sourceVariants: [{ asin: "B0CHILD001" }],
+  });
+  assert.equal(item.asin, "B0CHILD001");
+});
+
 test("crawlerProductToListItem transforms product into UI list projection accurately", () => {
   // Product 1: Has customization, 0 warnings -> status: success
   const item1 = crawlerProductToListItem(mockProduct1Handbag);

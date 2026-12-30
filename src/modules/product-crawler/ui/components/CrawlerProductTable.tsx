@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 
+import { amazonProductUrl } from "../../../../shared/amazon-product-link";
 import { AmazonAsinLink } from "../../../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../../../shared/components/AppIcon";
 import { crawlerProductToListItem } from "../../service";
@@ -346,7 +347,7 @@ export function CrawlerProductTable({
                       </div>
                       <div className="mt-1 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
                         <a
-                          href={raw.canonicalUrl}
+                          href={amazonProductUrl(projected.asin) ?? raw.canonicalUrl}
                           target="_blank"
                           rel="noreferrer"
                           className="text-blue-700 dark:text-blue-300 hover:underline flex items-center gap-1"
@@ -360,7 +361,7 @@ export function CrawlerProductTable({
                     </td>
 
                     <td className="p-3 font-mono text-xs text-slate-700 dark:text-slate-300 font-semibold">
-                      {projected.asin && <AmazonAsinLink asin={projected.asin} />}
+                      {projected.asin && <AmazonAsinLink asin={projected.asin} amazon />}
                     </td>
 
                     <td className="p-3 text-center">

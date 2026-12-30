@@ -14,6 +14,23 @@ def _code(value):
     return code if ASIN.fullmatch(code) else None
 
 
+def display_asin_fields():
+    # Select just the representative and the first child of this design, never the whole family.
+    for payload in (CrawlProductItem.normalized_payload, CrawlProductItem.raw_payload):
+        yield payload["asin"].as_string()
+        yield payload["splitContext"]["sourceAsins"][0].as_string()
+        yield payload["sourceVariants"][0]["asin"].as_string()
+
+
+def display_asin(parent, *values):
+    family = _code(parent)
+    for value in values:
+        code = _code(value)
+        if code and code != family:
+            return code
+    return None
+
+
 def _identity(source, payloads):
     parent = _code(source.split(":")[1])
     links = []

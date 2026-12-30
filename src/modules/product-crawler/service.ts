@@ -1,3 +1,4 @@
+import { productAsin } from "../../shared/amazon-product-link";
 import { AppError } from "../../shared/errors";
 import type {
   CrawlerProduct,
@@ -116,7 +117,12 @@ export function validateCrawlerInput(input: ProductCrawlerJobInput): { isValid: 
 
 export function crawlerProductToListItem(product: CrawlerProduct): CrawlerProductListItem {
   const firstImage = product.media.find((m) => m.kind === "image")?.url;
-  const asin = product.productDetails?.ASIN || product.parentAsin || product.id.replace(/^prod_/, "");
+  const asin = productAsin({
+    parentAsin: product.parentAsin,
+    asin: product.productDetails?.ASIN,
+    sourceVariants: product.splitContext?.isSplit && product.sourceVariants.length === 1
+      ? product.sourceVariants : undefined,
+  }) || product.id.replace(/^prod_/, "");
   const warningCount = product.warnings?.length ?? 0;
   const hasCustomization = Boolean(product.customization && product.customization !== null);
 

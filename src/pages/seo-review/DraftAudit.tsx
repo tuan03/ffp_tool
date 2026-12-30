@@ -49,6 +49,7 @@ const draft = z.object({
   title: z.string(),
   synced: z.string(),
   source: z.string(),
+  sourceAsin: z.string().regex(/^[A-Z0-9]{10}$/).optional(),
   status: z.string(),
   revision: z.number(),
   report: z.object({
@@ -507,7 +508,7 @@ export function DraftAudit({
   const searchTerm = search.trim().toLowerCase();
   const matchesSearch = (row: Row) =>
     matchesSyncDates(row.synced, syncDates) &&
-    (!searchTerm || [row.title, row.gid, row.source, ...(row.report.collections ?? [])]
+    (!searchTerm || [row.title, row.gid, row.source, row.sourceAsin, ...(row.report.collections ?? [])]
       .join(" ")
       .toLowerCase()
       .includes(searchTerm));
@@ -1406,8 +1407,9 @@ export function DraftAudit({
       !loadingLive &&
       !["busy", "uncertain"].includes(s) &&
       !savingPhase;
-    const sourceId = row.source.split(":")[1] ?? row.source;
     const isAmazon = row.source.toLowerCase().startsWith("amazon:");
+    const sourceId = (isAmazon && row.sourceAsin) || row.source.split(":")[1] || row.source;
+    const missingChild = isAmazon && !row.sourceAsin && /^amazon:[^:]+:(?!none:none$)/i.test(row.source);
     const adminUrl = shopDomain ? `https://${shopDomain}/admin/products/${shortId(row)}` : "";
 
     let applyCount = 0;
@@ -1466,7 +1468,7 @@ export function DraftAudit({
                     <a href={"https://www.etsy.com/listing/" + sourceId} target="_blank" rel="noreferrer"
                       className="text-blue-600 hover:underline">{sourceId}</a>
                     <CopyProductId listingId={sourceId} />
-                  </> : <>
+                  </> : missingChild ? <span>Chưa có ASIN mẫu</span> : <>
                     <AmazonAsinLink asin={sourceId} amazon={isAmazon} />
                     {isAmazon && <CopyProductId asin={sourceId} />}
                   </>}

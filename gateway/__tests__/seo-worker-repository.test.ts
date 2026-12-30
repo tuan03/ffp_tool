@@ -20,9 +20,9 @@ async function fixture() {
     query: async (sql, values) => ({ rows: (await tx.query<Record<string, unknown>>(sql, values)).rows }),
   })) };
   const repository = new SeoWorkerRepository(db, () => now, () => 0);
-  async function enqueue(id: string, storeId = "store-a", status = "PENDING", productId = id) {
-    const request = createTestEnqueue({ storeId, productId });
-    const payload = { id, storeId, status, source: "auto_seo", sourceIdentity: productId,
+  async function enqueue(id: string, storeId = "store-a", status = "PENDING", productId = id,
+                         request = createTestEnqueue({ storeId, productId })) {
+    const payload = { id, storeId, status, source: request.execution.source, sourceIdentity: request.execution.sourceIdentity,
       input: request.input, execution: request.execution, original: request.execution.originalSnapshot, checkpoints: {}, settings: { provider: "codex_mcp" }, createdAt: now };
     await pg.query("INSERT INTO gpt_jobs(id,store_id,dedup,status,payload,created_at,provider) VALUES ($1,$2,$1,$3,$4,$5,'codex_mcp')", [id, storeId, status, JSON.stringify(payload), now]);
   }
@@ -38,6 +38,23 @@ async function fixture() {
   }
   return { pg, repository, enqueue, worker, deliver, advance: (ms: number) => { now += ms; } };
 }
+
+test("Amazon progress exposes the design ASIN separately from the family key", async () => {
+  const f = await fixture();
+  try {
+    const identity = "amazon:B0PARENT01:color:red";
+    await f.enqueue("design", "store-a", "PENDING", "design", createTestEnqueue({
+      storeId: "store-a", source: "amazon", sourceIdentity: identity, original: { asin: "B0CHILD001" },
+    }));
+    await f.repository.enableStore("store-a");
+    const worker = await f.worker("windows", 1);
+    const { lease } = await f.repository.claim(worker.token, worker.sessionId, worker.run.id, "claim");
+    assert.ok(lease);
+    const progress = await f.repository.jobResult(worker.token, lease.jobId);
+    assert.equal(progress.sourceIdentity, identity);
+    assert.equal(progress.sourceAsin, "B0CHILD001");
+  } finally { await f.pg.close(); }
+});
 
 test("a selected CLI job cannot claim an earlier job or a later arrival", async () => {
   const f = await fixture();

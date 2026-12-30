@@ -4190,6 +4190,8 @@ class CoordinatorStore(CoordinatorObservability):
     def product_review_catalog(self, store_id: str, *, offset: int = 0, limit: int = 50,
                                search: str = "", decision: str | None = None,
                                workspace: str | None = None, stage: str | None = None) -> dict[str, Any]:
+        from .amazon_sales_sources import display_asin, display_asin_fields
+
         review = CrawlProductItem.shopify_result["review"]
         product = CrawlProductItem.normalized_payload
         raw = CrawlProductItem.raw_payload
@@ -4197,6 +4199,7 @@ class CoordinatorStore(CoordinatorObservability):
         title = func.coalesce(product["title"].as_string(), raw["title"].as_string(), "")
         handle = func.coalesce(product["handle"].as_string(), raw["handle"].as_string(), "")
         asin = func.coalesce(product["parentAsin"].as_string(), raw["parentAsin"].as_string(), "")
+        children = tuple(display_asin_fields())
         source_platform = func.coalesce(product["sourcePlatform"].as_string(), raw["sourcePlatform"].as_string(), "amazon")
         source_product_id = func.coalesce(product["sourceProductId"].as_string(), raw["sourceProductId"].as_string(), asin)
         selected_decision = func.coalesce(review["decision"].as_string(), "pending")
@@ -4219,7 +4222,8 @@ class CoordinatorStore(CoordinatorObservability):
             conditions.append(review_stage == stage)
         if search:
             pattern = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-            conditions.append(or_(title.ilike(pattern, escape="\\"), handle.ilike(pattern, escape="\\"), asin.ilike(pattern, escape="\\"), source_product_id.ilike(pattern, escape="\\")))
+            conditions.append(or_(*(field.ilike(pattern, escape="\\")
+                                    for field in (title, handle, asin, source_product_id, *children))))
         if decision:
             conditions.append(sync_status == "failed" if decision == "sync_failed" else selected_decision == decision)
         with self.sessions() as session:
@@ -4234,14 +4238,16 @@ class CoordinatorStore(CoordinatorObservability):
                                                         product["media"][0]["url"].as_string(), raw["media"][0]["url"].as_string(), ""),
                                           product["media"][0]["processedFileToken"].as_string(), archived_at, review_stage, is_busy,
                                           review["publicationOnly"].as_boolean(), review["classification"]["status"].as_string(),
-                                          source_platform, source_product_id, review["syncBlockers"][0].as_string())
+                                          source_platform, source_product_id, review["syncBlockers"][0].as_string(), *children)
                                    .join(CrawlJob).where(*conditions)
                                    .order_by(CrawlProductItem.updated_at.desc(), CrawlProductItem.id.desc())
                                    .offset(offset).limit(limit)).all()
             # Review source selects its catalog/detail/action backend, not the marketplace.
             # Keep Etsy identity separate so the shared Review contract routes to Coordinator.
             items = [{"id": row[0], "recordId": row[0], "source": "crawler", "storeId": row[2],
-                      "title": row[3], "handle": row[4], "asin": row[5], "sourcePlatform": row[16], "sourceProductId": row[17],
+                      "title": row[3], "handle": row[4],
+                      "asin": (display_asin(row[5], *row[19:]) or row[5]) if row[16] == "amazon" else row[5],
+                      "sourcePlatform": row[16], "sourceProductId": row[17],
                       "decision": row[6], "syncStatus": row[7],
                       "syncError": row[8], "thumbnailUrl": row[9], "thumbnailToken": row[10],
                       "archivedAt": row[11] or None, "stage": row[12],

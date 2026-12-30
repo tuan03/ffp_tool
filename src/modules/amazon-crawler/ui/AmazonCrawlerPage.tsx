@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { amazonProductUrl, productAsin } from "../../../shared/amazon-product-link";
 import { AmazonAsinLink, AmazonAsinText } from "../../../shared/components/AmazonAsinLink";
 import { resolveCrawlProfiles } from "./product-profile-selection";
 import type { CrawlProductProfile } from "./product-profile-selection";
@@ -457,6 +458,7 @@ export function AmazonCrawlerPage({
     () => resolveSelectedProduct(resultProducts, selectedProductId),
     [resultProducts, selectedProductId],
   );
+  const selectedAsin = selectedProduct ? productAsin(selectedProduct) : "";
   const firstMediaUrl = firstProductMediaUrl(selectedProduct);
   const activeMediaUrl = firstMediaUrl ? selectedMediaUrl ?? firstMediaUrl : null;
   const connectedClients = filterConnectedCrawlerClients(clients);
@@ -2337,7 +2339,10 @@ export function AmazonCrawlerPage({
                       <span className="min-w-0">
                         <button type="button" className="block w-full truncate text-left text-sm font-semibold text-slate-900 after:absolute after:inset-0 dark:text-slate-100"
                           onClick={() => { setRugReviewFeedback(""); handleSelectProduct(product.id); }}>{product.title}</button>
-                        <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{product.splitContext.attribute && product.splitContext.value ? `${product.splitContext.attribute}: ${product.splitContext.value}` : <span className="relative"><AmazonAsinLink asin={product.parentAsin} /></span>}</span>
+                        <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">
+                          {product.splitContext.attribute && product.splitContext.value && `${product.splitContext.attribute}: ${product.splitContext.value} `}
+                          <span className="relative"><AmazonAsinLink asin={productAsin(product)} amazon /></span>
+                        </span>
                         <span className="mt-1 block text-xs text-slate-600 dark:text-slate-400">{product.sourceVariants.length} biến thể nguồn · {product.variants.length} biến thể cuối · Nhấn để xem ảnh và chi tiết</span>
                         <span className="mt-1 flex flex-wrap gap-1 text-xs">
                           {product.customization ? <span className="rounded bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 text-blue-700 dark:text-blue-300">Customize</span> : null}
@@ -2376,7 +2381,7 @@ export function AmazonCrawlerPage({
 
                     <div className="min-w-0">
                       <h3 className="text-xl font-bold text-slate-900 dark:text-slate-100">{selectedProduct.title}</h3>
-                      <p className="mt-2 font-mono text-xs text-blue-700 dark:text-blue-300">ASIN gốc: <AmazonAsinLink asin={selectedProduct.parentAsin} /></p>
+                      {selectedAsin && <p className="mt-2 font-mono text-xs text-blue-700 dark:text-blue-300">ASIN: <AmazonAsinLink asin={selectedAsin} amazon /></p>}
                       {selectedProduct.pipeline?.needsPreSeoReview && <p className="mt-2 text-sm text-amber-700">
                         {selectedProduct.pipeline.shopify.error}
                       </p>}
@@ -2398,7 +2403,7 @@ export function AmazonCrawlerPage({
                         <div><dt className="text-slate-500 dark:text-slate-400">SEO Queue</dt><dd className={crawlerSeoHandoffState(selectedProduct.pipeline) === "handed_over" ? "text-emerald-700 dark:text-emerald-300" : undefined}>{crawlerSeoHandoffLabel(selectedProduct.pipeline)}</dd></div>
                         <div><dt className="text-slate-500 dark:text-slate-400">Xử lý ảnh</dt><dd>Tiếp tục tự động sau SEO theo profile đã chọn</dd></div>
                       </dl>
-                      <a className="mt-4 inline-block text-sm font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-700 dark:hover:text-blue-300" href={selectedProduct.canonicalUrl} rel="noreferrer" target="_blank">Mở trên Amazon ↗</a>
+                      <a className="mt-4 inline-block text-sm font-semibold text-blue-700 dark:text-blue-300 hover:text-blue-700 dark:hover:text-blue-300" href={amazonProductUrl(selectedAsin) ?? selectedProduct.canonicalUrl} rel="noreferrer" target="_blank">Mở trên {selectedProduct.sourcePlatform === "etsy" ? "Etsy" : "Amazon"} ↗</a>
                       {selectedProduct.sourceVariants.some((variant) => variant.diagnostics?.fetchMode === "failed") ? (
                         <p className="mt-3 rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 p-3 text-sm text-rose-700 dark:text-rose-300">
                           Amazon: Không tải được trang ASIN con {selectedProduct.sourceVariants.filter((variant) => variant.diagnostics?.fetchMode === "failed").map((variant) => variant.asin).join(", ")}. Kiểm tra CAPTCHA hoặc kết nối proxy rồi cào lại.

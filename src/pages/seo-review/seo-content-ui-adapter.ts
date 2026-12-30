@@ -1,3 +1,4 @@
+import { productAsin } from "../../shared/amazon-product-link";
 import type { AmazonCrawlerReviewItem } from "../../modules/amazon-crawler";
 import type { CrawlProduct } from "../../modules/customization-normalizer";
 import type { PodDeliverableItem } from "../../modules/pinterest-pod";
@@ -377,7 +378,7 @@ export function adaptCustomizationItemToViewModel(
     id: uniqueId,
     storeId,
     productId: effectiveProductId,
-    asin: baseAsin,
+    asin: item.sourceProduct.asin || item.asin || baseAsin,
     niche: item.sourceProduct.categories?.[0] || "Custom Product",
     defaultStatus: item.success ? "completed" : "failed",
     isStatusReal: true,
@@ -425,7 +426,7 @@ export function adaptAmazonCrawlerReviewToViewModel(
     reviewArchivedAt: item.archivedAt ?? undefined,
     storeId: item.storeId || product.pipeline?.shopify.storeId,
     productId: syncedProductId,
-    asin: product.parentAsin,
+    asin: productAsin(product),
     sourceNiche: product.categories[0],
     sourceOrigin: "distributed_crawler",
     coordinatorReview: {

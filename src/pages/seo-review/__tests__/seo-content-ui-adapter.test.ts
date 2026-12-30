@@ -67,6 +67,7 @@ test("adaptAmazonCrawlerReviewToViewModel: preserves durable review and sync sta
     },
     product: {
       id: "product-1",
+      asin: "B0CHILD001",
       parentAsin: "B0MOCK0001",
       title: "Reviewed rug",
       descriptionHtml: "<p>Reviewed description</p>",
@@ -88,6 +89,7 @@ test("adaptAmazonCrawlerReviewToViewModel: preserves durable review and sync sta
   );
 
   assert.equal(viewModel.reviewDecision, "approved");
+  assert.equal(viewModel.asin, "B0CHILD001");
   assert.equal(viewModel.shopifySyncStatus, "queued");
   assert.deepEqual(viewModel.salesChannelPublication, review.publication);
   assert.equal(viewModel.isSyncing, true);
@@ -884,6 +886,7 @@ test("adaptCustomizationItemToViewModel: ensures unique IDs for different varian
   const variant1Item: CustomizationSeoItemResult = {
     asin: "B0G1SSY9S7",
     sourceProduct: {
+      asin: "B0CHILD001",
       parentAsin: "B0G1SSY9S7",
       title: "Christian Handbag Set",
       splitContext: { attribute: "Color", value: "Pink Faith" },
@@ -920,6 +923,7 @@ test("adaptCustomizationItemToViewModel: ensures unique IDs for different varian
   };
 
   const vm1 = adaptCustomizationItemToViewModel(variant1Item);
+  assert.equal(vm1.asin, "B0CHILD001");
   const vm2 = adaptCustomizationItemToViewModel(variant2Item);
 
   assert.notEqual(vm1.id, vm2.id);

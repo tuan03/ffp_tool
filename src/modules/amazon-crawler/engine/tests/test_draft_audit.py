@@ -326,6 +326,40 @@ class DraftWorkflowTests(unittest.TestCase):
             )
         self.assertFalse(any("write" in call.args[2] for call in self.service.gateway.request.call_args_list))
 
+    def test_draft_links_follow_the_exact_crawl_item_without_changing_family_identity(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from unittest.mock import AsyncMock
+        from engine.distributed.coordinator_models import CrawlJob, CrawlProductItem
+        from engine.distributed.draft_audit import Draft
+        from engine.distributed.seo_cli_routes import install_seo_cli
+
+        with self.service.sessions.begin() as db:
+            db.add(CrawlJob(id="job", settings={"storeId": self.store}))
+            for number, color in enumerate(("red", "blue"), 1):
+                source = f"amazon:B0PARENT01:color:{color}"
+                key = "color-" + color
+                db.add(Draft(store=self.store, gid=f"gid://shopify/Product/{200 + number}",
+                             item=key, source=source, title=color, synced="2026-01-01"))
+                db.add(CrawlProductItem(
+                    id=key, job_id="job", task_id="task", source_key=source, product_id=key,
+                    client_id="c", lease_id="l", checksum=key, status="completed",
+                    raw_payload={"asin": "B0PARENT01"},
+                    normalized_payload={"asin": "b0child001"} if number == 1 else {
+                        "splitContext": {"sourceAsins": ["B0CHILD002"]}},
+                ))
+        app = FastAPI()
+        install_seo_cli(app, self.service, AsyncMock(), lambda request: "operator")
+        route = "/api/v1/operator/seo-cli/sample/drafts"
+        with TestClient(app) as client:
+            rows = {r["title"]: r for r in client.get(route).json()["rows"]}
+            self.assertEqual(rows["red"]["source"], "amazon:B0PARENT01:color:red")
+            self.assertEqual(rows["red"].get("sourceAsin"), "B0CHILD001")
+            self.assertEqual(rows["blue"].get("sourceAsin"), "B0CHILD002")
+            self.assertNotIn("sourceAsin", rows["Similar bag"])
+            detail = client.get(route + "/detail", params={"gid": rows["red"]["gid"]}).json()
+            self.assertEqual(detail.get("sourceAsin"), "B0CHILD001")
+
     def test_operator_catalog_and_worker_mcp_relay_are_separate(self):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient

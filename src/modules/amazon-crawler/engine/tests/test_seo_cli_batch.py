@@ -133,6 +133,14 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual(self.service.claim_and_report("machine"), (None, batch))
         self.assertEqual(self.service.activity(batch)["reason"], "AGENT_IDENTITY_CHANGED")
 
+    def test_progress_shows_the_design_asin_and_keeps_the_split_label(self):
+        self.product_status["b"] = {"status": "IN_PROGRESS", "repairCount": 0,
+                                    "sourceIdentity": "amazon:B0PARENT01:color:red", "sourceAsin": "B0CHILD001"}
+        self.service.start("store-a", self.body)
+        work = self.service.claim("machine")
+        self.assertEqual(work["productLabel"], "amazon:B0CHILD001:color:red")
+        self.assertEqual(self.service.snapshot("store-a")["batches"][0]["productLabel"], work["productLabel"])
+
     def test_snapshot_survives_disconnect_and_only_counts_review_receipts(self):
         s = self.service
         batch = s.start("store-a", self.body)
