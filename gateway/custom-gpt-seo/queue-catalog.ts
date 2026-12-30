@@ -6,6 +6,8 @@ import { buildQueueDisplay } from "./queue-display";
 export const QUEUE_CATALOG_PAYLOAD_SQL = `((snapshot - ARRAY['original','execution','checkpoints','result','input']) || jsonb_build_object(
   'original',jsonb_build_object('title',snapshot #> '{original,title}',
     'sourceTitle',snapshot #> '{original,sourceTitle}','handle',snapshot #> '{original,handle}') ||
+    CASE WHEN snapshot->>'source'='amazon' AND jsonb_typeof(snapshot #> '{original,asin}')='string'
+      THEN jsonb_build_object('asin',snapshot #> '{original,asin}') ELSE '{}'::jsonb END ||
     CASE WHEN jsonb_typeof(snapshot #> '{original,crawlerConfiguredProductType}')='string'
       THEN jsonb_build_object('crawlerConfiguredProductType',left(snapshot #>> '{original,crawlerConfiguredProductType}',80)) ELSE '{}'::jsonb END,
   'execution',(snapshot->'execution') || jsonb_build_object('originalSnapshot',null),

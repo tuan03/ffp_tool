@@ -13,6 +13,7 @@ export const CLI_CANDIDATES_FROM = `FROM gpt_jobs j JOIN seo_worker_jobs w ON w.
        ($2='attention' AND w.state IN ('RETRY_WAIT','BLOCKED','FAILED_FINAL') AND j.status IN ('PENDING','WAITING_INPUT','NEEDS_CHANGES','FAILED')))
   AND ($3='' OR j.id=$3)
   AND ($4='' OR strpos(lower(concat_ws(' ',j.id,j.payload::jsonb->>'sourceIdentity',
+    CASE WHEN j.payload::jsonb->>'source'='amazon' THEN 'ASIN ' || trim(j.payload::jsonb#>>'{original,asin}') END,
     CASE WHEN j.payload::jsonb->>'source'='auto_seo' THEN 'Shopify #' || replace(j.payload::jsonb->>'sourceIdentity','gid://shopify/Product/','')
       ELSE 'ASIN ' || replace(replace(j.payload::jsonb->>'sourceIdentity','amazon:',''),':',' · ') END,
     coalesce(nullif(trim(j.payload::jsonb#>>'{original,title}'),''),j.payload::jsonb#>>'{original,sourceTitle}'),

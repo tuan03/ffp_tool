@@ -3,6 +3,7 @@ import test from "node:test";
 import { PGlite } from "@electric-sql/pglite";
 
 import { QUEUE_CATALOG_PAYLOAD_SQL, buildQueueCatalogJob } from "../custom-gpt-seo/queue-catalog";
+import { CLI_CANDIDATES_FROM } from "../seo-worker/cli-reservations";
 import { CustomGptQueue } from "../custom-gpt-seo/queue";
 import { PostgresCustomGptQueue } from "../custom-gpt-seo/postgres-queue";
 import { PostgresQueueDatabase, getQueueSchemaSql, translateQueueSql } from "../custom-gpt-seo/postgres-database";
@@ -15,7 +16,9 @@ test("catalog SQL and API keep labels and progress without shipping full snapsho
   try {
     const queue = new CustomGptQueue(sqlite);
     const job = queue.enqueue(createTestEnqueue({
-      original: { title: "Sample rug", handle: "sample-rug", description: "private snapshot".repeat(1000) },
+      source: "amazon", sourceIdentity: "amazon:B000000001:color:blue",
+      original: { title: "Sample rug", handle: "sample-rug", asin: " b000000002 ", parentAsin: "B000000001",
+        description: "private snapshot".repeat(1000) },
       input: { niche: "rug", images: [{ id: "front", url: "https://example.test/front.jpg" }, { id: "back", url: "https://example.test/back.jpg" }] },
     }));
     const source = { ...job, checkpoints: { analysis: { private: "large analysis" }, research: { private: "large research" } }, result: { private: "large result" } };
@@ -27,7 +30,10 @@ test("catalog SQL and API keep labels and progress without shipping full snapsho
     const fromSql = buildQueueCatalogJob(parsed);
     const fromMemory = buildQueueCatalogJob(source);
     assert.deepEqual(JSON.parse(JSON.stringify(fromSql)), JSON.parse(JSON.stringify(fromMemory)));
-    assert.deepEqual(fromSql.queueDisplay, { sourceTitle: "Sample rug", sourceHandle: "sample-rug", checkpointStages: ["analysis", "research"] });
+    assert.deepEqual(fromSql.queueDisplay, { sourceTitle: "Sample rug", sourceHandle: "sample-rug", sourceAsin: "B000000002", checkpointStages: ["analysis", "research"] });
+    assert.equal(fromSql.sourceIdentity, "amazon:B000000001:color:blue");
+    assert.equal(buildQueueCatalogJob({ ...source, original: { asin: "B000000002/bad" } }).queueDisplay?.sourceAsin, undefined);
+    assert.equal(buildQueueCatalogJob({ ...source, source: "etsy" }).queueDisplay?.sourceAsin, undefined);
     assert.equal(fromSql.input.images.length, 1);
     assert.equal(fromSql.original, null);
     assert.equal(fromSql.execution.originalSnapshot, null);
@@ -77,5 +83,12 @@ test("PostgreSQL catalog filters worker states before pagination and preserves a
     await database.query("UPDATE seo_worker_jobs SET state='READY' WHERE job_id='0'");
     assert.equal(await queue.countFiltered("sample", filters), 52);
     assert.equal((await queue.listFiltered("sample", filters))[0].id, "1");
+    await database.query("UPDATE gpt_jobs SET payload=$1 WHERE id='0'", [JSON.stringify({
+      ...seed, source: "amazon", sourceIdentity: "amazon:B000000001:color:blue", original: { asin: "B000000002" },
+    })]);
+    for (const query of ["b000000002", "ASIN B000000002", "B000000001"]) {
+      const candidates = await database.query(`SELECT j.id ${CLI_CANDIDATES_FROM}`, ["sample", "waiting", "", query]);
+      assert.deepEqual(candidates.rows, [{ id: "0" }]);
+    }
   } finally { await queue.close(); await database.close(); sqlite.close(); }
 });

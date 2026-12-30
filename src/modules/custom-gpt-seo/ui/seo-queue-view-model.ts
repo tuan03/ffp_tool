@@ -211,7 +211,9 @@ export function getJobIdentityLabel(job: GptSeoJob): string {
   if (job.source === "auto_seo") return `Shopify #${job.sourceIdentity.replace(/^gid:\/\/shopify\/Product\//, "")}`;
   const identity = job.sourceIdentity.replace(/^amazon:/i, "");
   const match = /^([A-Z0-9]{10})(?::(.+))?$/i.exec(identity);
-  return match ? `ASIN ${match[1]}${match[2] ? ` · ${match[2]}` : ""}` : identity;
+  const child = (job.queueDisplay?.sourceAsin ?? readSourceString(job, ["asin"]))?.trim().toUpperCase();
+  const asin = child && /^[A-Z0-9]{10}$/.test(child) ? child : match?.[1]?.toUpperCase();
+  return asin ? `ASIN ${asin}${match?.[2] ? ` · ${match[2]}` : ""}` : identity;
 }
 
 export function getJobProgressPresentation(job: GptSeoJob, hasDetails = true): {

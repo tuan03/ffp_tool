@@ -6,7 +6,29 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { mockJobs } from "../mocks/data";
 import { QueueJobsTable } from "../ui/components/QueueJobsTable";
 import { applyConfirmedQueueRemoval } from "../ui/queue-retry";
-import { canDeleteQueueJob, canProcessCliJob } from "../ui/seo-queue-view-model";
+import { canDeleteQueueJob, canProcessCliJob, filterQueueJobs, getJobIdentityLabel } from "../ui/seo-queue-view-model";
+
+test("Amazon siblings display and open their own ASIN in the catalog and full job", () => {
+  const seed = { ...mockJobs[0], source: "amazon" as const, original: null };
+  const jobs = ["B000000002", "B000000003"].map((sourceAsin, index) => ({
+    ...seed, id: sourceAsin, sourceIdentity: "amazon:B000000001:color:v" + index,
+    queueDisplay: { sourceAsin, sourceTitle: null, sourceHandle: null, checkpointStages: [] },
+  }));
+  const html = renderToStaticMarkup(createElement(QueueJobsTable, {
+    jobs, isBusy: false, onOpenJob: () => undefined, onRetryJob: () => undefined,
+  }));
+  assert.doesNotMatch(html, /amazon\.com\/dp\/B000000001/);
+  for (const job of jobs) {
+    const asin = job.queueDisplay.sourceAsin;
+    assert.ok(html.includes('href="https://www.amazon.com/dp/' + asin + '" target="_blank"'));
+    assert.ok(html.includes(">" + asin + "</a>"));
+    const detail = { ...job, queueDisplay: undefined, original: { asin: asin.toLowerCase() } };
+    assert.equal(getJobIdentityLabel(detail), getJobIdentityLabel(job));
+    assert.ok(getJobIdentityLabel(detail).includes(" · color:v"));
+    assert.deepEqual(filterQueueJobs(jobs, { query: asin, group: "all", provider: "all" }), [job]);
+  }
+  assert.equal(filterQueueJobs(jobs, { query: "B000000001", group: "all", provider: "all" }).length, 2);
+});
 
 test("Etsy cards link only listing IDs and keep numeric Amazon and Shopify identities separate", () => {
   const seed = mockJobs[0];

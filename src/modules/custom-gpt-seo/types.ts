@@ -144,6 +144,8 @@ export interface GptSeoEnqueue {
 export interface GptSeoJob extends GptSeoEnqueue {
   /** Read-only catalog metadata; absent on older gateways and full job responses. */
   readonly queueDisplay?: {
+    /** Representative Amazon child for this design. The job identity can refer to its parent. */
+    readonly sourceAsin?: string;
     readonly sourceTitle: string | null;
     readonly sourceHandle: string | null;
     readonly checkpointStages: readonly GptStage[];
