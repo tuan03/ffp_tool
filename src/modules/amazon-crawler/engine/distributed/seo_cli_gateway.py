@@ -1,6 +1,7 @@
 """Coordinator-to-gateway transport v2. Long-lived machine credentials stay on the server."""
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -77,12 +78,12 @@ class SeoGateway:
             try:
                 detail = json.load(error).get("error", {})
                 code = detail.get("code") if isinstance(detail, dict) else ""
-            except (ValueError, OSError):
+            except (ValueError, OSError, http.client.HTTPException):
                 code = ""
             raise GatewayError(
                 code if isinstance(code, str) and code.isupper() else "GATEWAY_HTTP_" + str(error.code)
             ) from None
-        except (ValueError, OSError):
+        except (ValueError, OSError, http.client.HTTPException):
             raise GatewayError("GATEWAY_UNAVAILABLE") from None
 
     def admin(self, action, store, body=None, **filters):
@@ -193,12 +194,22 @@ def scoped_rpc(gateway, token, lease, message):
     return response
 
 
+def _argument_error(message):
+    # SDK validation can be either a JSON-RPC error or a tool result. Keep field paths,
+    # never echo rejected arguments or truncate the message before finding later fields.
+    fields = re.findall(r"\bat ([a-zA-Z][\w.\[\]-]{0,99})", message)
+    paths = ", ".join(sorted(set(fields)))[:220]
+    return "MCP_INVALID_ARGUMENTS", "Dữ liệu MCP thiếu hoặc sai định dạng" + (": " + paths if paths else ".")
+
+
 def extract_mcp_error(response):
     """Return (code, summary) when an MCP JSON-RPC reply reports an error; otherwise None."""
     if not isinstance(response, dict):
         return None
     if isinstance(response.get("error"), dict):
         err = response["error"]
+        if str(err.get("code")) == "-32602" and "Invalid arguments for tool" in str(err.get("message")):
+            return _argument_error(str(err["message"]))
         return str(err.get("code", "RPC_ERROR"))[:80], str(err.get("message", ""))[:300]
     result = response.get("result")
     if not isinstance(result, dict) or not result.get("isError"):
@@ -207,6 +218,8 @@ def extract_mcp_error(response):
     content = result.get("content")
     if isinstance(content, list) and content and isinstance(content[0], dict):
         text = str(content[0].get("text") or "")
+    if text.startswith("MCP error -32602:") and "Invalid arguments for tool" in text:
+        return _argument_error(text)
     try:
         parsed = json.loads(text)
     except (ValueError, TypeError):

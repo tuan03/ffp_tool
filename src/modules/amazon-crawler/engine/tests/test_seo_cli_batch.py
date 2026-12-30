@@ -407,7 +407,7 @@ class DurableBatchTests(unittest.TestCase):
         with s.sessions() as db:
             self.assertNotIn("lastToolError", db.get(SeoCliBatch, batch).state)
 
-    def test_isolated_no_progress_fails_single_product_and_pauses_after_three_consecutive(self):
+    def test_distinct_product_errors_continue_without_tripping_the_system_limit(self):
         s = self.service
         self.service.gateway.admin.side_effect = None
         self.service.gateway.admin.return_value = {"jobIds": ["p1", "p2", "p3", "p4"]}
@@ -436,22 +436,139 @@ class DurableBatchTests(unittest.TestCase):
         self.assertEqual(snap2["outcomes"][1]["reason"], "CLI_NO_PROGRESS")
         self.assertIn("CLASSIFICATION_RULES_NOT_MET", snap2["outcomes"][1]["detail"])
 
-        # Product 3: 3rd consecutive CLI_NO_PROGRESS -> circuit breaker pauses the batch and exposes lastToolError
+        # Three unrelated product issues must not stop the batch.
         w3 = s.claim("machine")
         self.assertEqual(w3["jobId"], "p3")
         s.record_tool_error(batch, w3["ticket"], "job_submit_draft", "PREAUREUM_OPTIONAL_WALLET_CONTENT", "draft.intro")
         s.receive("machine", {**w3, "reason": "CLI_NO_PROGRESS"})
         snap3 = s.snapshot("store-a")["batches"][0]
-        self.assertEqual(snap3["status"], "paused")
-        self.assertEqual(snap3["reason"], "CLI_NO_PROGRESS")
-        self.assertEqual(snap3["lastToolError"]["code"], "PREAUREUM_OPTIONAL_WALLET_CONTENT")
-        self.assertEqual(snap3["current"], "p3")
+        self.assertEqual(snap3["status"], "queued")
+        self.assertEqual(snap3["current"], "p4")
+        self.assertEqual(len(snap3["outcomes"]), 3)
+
+    def test_repeated_schema_failure_pauses_third_product_and_resume_resets_budget(self):
+        s = self.service
+        self.jobs[:] = ["p1", "p2", "p3", "p4"]
+        batch = s.start("store-a", self.body)
+        for name in self.jobs[:3]:
+            work = s.claim("machine")
+            self.assertEqual(work["jobId"], name)
+            for i in range(3):
+                s.record_tool_error(batch, work["ticket"], "job_analyze_and_research", "MCP_INVALID_ARGUMENTS",
+                                    "analysis.sceneContext")
+                self.assertEqual(s.repair_exhausted(batch, work["ticket"]), i == 2)
+            s.receive("machine", {**work, "reason": "CLI_NO_PROGRESS"})
+        row = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((row["status"], row["reason"], row["current"]), ("paused", "CLI_REPEATED_SCHEMA_ERROR", "p3"))
+        self.assertEqual(len(row["outcomes"]), 2)
 
         # Operator resumes -> resets consecutive counter and conversation
         s.action("store-a", batch, "resume")
         w3_retry = s.claim("machine")
         self.assertEqual(w3_retry["jobId"], "p3")
         self.assertTrue(w3_retry.get("resetConversation"))
+        self.assertFalse(s.repair_exhausted(batch, w3_retry["ticket"]))
+
+    def test_progress_retries_are_ticket_scoped_and_resolved_tool_errors_are_removed(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        w = s.claim("machine")
+        def snapshot():
+            return s.snapshot("store-a")["batches"][0]
+        s.record_progress_retry(batch, "stale", 1)
+        self.assertFalse(snapshot().get("progressRetry"))
+        s.record_progress_retry(batch, w["ticket"], 2)
+        self.assertEqual(snapshot()["progressRetry"], 2)
+        s.record_progress_retry(batch, w["ticket"], 0)
+        for code in ("MCP_INVALID_ARGUMENTS", "TOOL_ERROR", "INVALID_ANALYSIS"):
+            s.record_tool_error(batch, w["ticket"], "job_analyze_and_research", code, "sceneContext")
+            s.record_tool_activity(batch, w["ticket"], "job_begin")
+            self.assertTrue(snapshot()["lastToolError"])
+            s.record_tool_activity(batch, w["ticket"], "job_analyze_and_research")
+            self.assertIsNone(snapshot()["lastToolError"])
+        s.receive("machine", {**w, "reason": "LEASE_RECOVERY_PENDING"})
+        self.assertTrue(snapshot()["autoResume"])
+        self.assertEqual(snapshot()["outcomes"], [])
+        self.assertFalse(snapshot().get("progressRetry"))
+
+    def test_only_repeat_system_faults_stop_a_batch_and_known_blockers_still_advance(self):
+        self.jobs[:] = [str(i) for i in range(11)]
+        s = self.service
+        batch = s.start("store-a", self.body)
+        for i in range(10):
+            w = s.claim("machine")
+            s.record_tool_error(batch, w["ticket"], "job_submit_draft", "CLASSIFICATION_RULES_NOT_MET", "Missing tag")
+            s.receive("machine", {**w, "reason": "CLI_NO_PROGRESS"})
+        self.assertEqual(s.claim("machine")["jobId"], "10")
+
+    def test_repeated_receipt_outages_never_dispatch_the_product_again(self):
+        s = self.service
+        self.product_status["b"] = {"status": "IN_PROGRESS", "sourceIdentity": "etsy:123456789"}
+        batch = s.start("store-a", self.body)
+        w = s.claim("machine")
+        s.record_tool_error(batch, w["ticket"], "job_analyze_and_research", "MCP_INVALID_ARGUMENTS", "sceneContext")
+        def unavailable(token, name, **args):
+            if name == "job_report_failure":
+                raise GatewayError("GATEWAY_UNAVAILABLE")
+            return self.tool(token, name, **args)
+        s.gateway.tool.side_effect = unavailable
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=2000000000) as clock:
+            s.receive("machine", {**w, "reason": "CLI_NO_PROGRESS"})
+            for retry in (1, 2):
+                self.assertEqual(s.snapshot("store-a")["batches"][0]["progressRetry"], retry)
+                clock.return_value += 100
+                if retry == 2:
+                    s.gateway.tool.side_effect = self.tool
+                self.assertIsNone(s.claim("machine"))
+        outcome = s.snapshot("store-a")["batches"][0]["outcomes"][0]
+        self.assertEqual((outcome["reason"], outcome.get("productLabel")), ("MCP_INVALID_ARGUMENTS", "etsy:123456789"))
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+        self.assertEqual(self.claimed, ["b", "c"])
+
+    def test_outage_is_bounded_and_preserves_the_current_product(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        w = s.claim("machine")
+        s.record_tool_error(batch, w["ticket"], "job_analyze_and_research", "INVALID_ANALYSIS", "missing evidence")
+        s.gateway.tool.side_effect = GatewayError("GATEWAY_UNAVAILABLE")
+        with patch("engine.distributed.seo_cli_batch.time.time", return_value=2000000000) as clock:
+            s.receive("machine", {**w, "reason": "CLI_NO_PROGRESS"})
+            for retry in (1, 2, 3):
+                self.assertEqual(s.snapshot("store-a")["batches"][0]["progressRetry"], retry)
+                clock.return_value += 100
+                self.assertIsNone(s.claim("machine"))
+        snap = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((snap["reason"], snap["current"], snap["outcomes"], snap["autoResume"]),
+                         ("CLI_PROGRESS_UNAVAILABLE", "b", [], False))
+        s.gateway.tool.side_effect = self.tool
+        s.action("store-a", batch, "resume")
+        self.assertIsNone(s.claim("machine"))
+        self.assertEqual(s.snapshot("store-a")["batches"][0]["outcomes"][0]["reason"], "INVALID_ANALYSIS")
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+
+    def test_empty_checkpoint_digest_or_machine_error_is_not_a_failed_product(self):
+        s = self.service
+        self.product_status["b"] = {"status": "IN_PROGRESS", "checkpoint": "digest", "hasCheckpoint": False}
+        batch = s.start("store-a", self.body)
+        w = s.claim("machine")
+        self.assertIsNone(s.turn_progress(batch, w["ticket"], self.product_status["b"])["checkpoint"])
+        s.receive("machine", {**w, "reason": "CLI_NO_PROGRESS"})
+        self.assertEqual(s.snapshot("store-a")["batches"][0]["outcomes"], [])
+        s.action("store-a", batch, "resume")
+        w = s.claim("machine")
+        s.record_tool_error(batch, w["ticket"], "job_begin", "STALE_LEASE", "expired")
+        s.receive("machine", {**w, "reason": "CLI_NO_PROGRESS"})
+        snap = s.snapshot("store-a")["batches"][0]
+        self.assertEqual((snap["reason"], snap["outcomes"]), ("LEASE_RECOVERY_PENDING", []))
+
+    def test_missing_progress_response_does_not_consume_another_job_or_repeat_delivery(self):
+        s = self.service
+        batch = s.start("store-a", self.body)
+        w = s.claim("machine")
+        self.confirmed.add(s.access(batch, w["ticket"])[1]["runId"])
+        s.receive("machine", {**w, "reason": "CLI_PROGRESS_UNAVAILABLE"})
+        self.assertEqual(s.claim("machine")["jobId"], "c")
+        self.assertEqual(self.claimed, ["b", "c"])
 
     def test_no_progress_without_mcp_tool_calls_pauses_immediately_and_preserves_diagnostic(self):
         s = self.service

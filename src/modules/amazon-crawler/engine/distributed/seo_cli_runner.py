@@ -1,6 +1,7 @@
 """Run one leased product in a batch-scoped CLI conversation."""
 import asyncio
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -66,6 +67,58 @@ def prompt_for(work, first_turn):
 def progress_request(url, ticket, completed_turn=None):
     suffix = "?" + urllib.parse.urlencode({"completedTurn": completed_turn}) if completed_turn else ""
     return urllib.request.Request(url + "/progress" + suffix, data=b"", headers={"Authorization": "Bearer " + ticket, "User-Agent": USER_AGENT})
+
+
+PROGRESS_DELAYS = (3, 10, 30)
+
+
+def read_progress(url, ticket, completed=None):
+    try:
+        with credential_request(progress_request(url, ticket, completed)) as reply:
+            value = json.load(reply)
+    except urllib.error.HTTPError as error:
+        if error.code in (401, 403):
+            raise CliError(http_reason(error)) from error
+        detail = ""
+        if error.code == 409:
+            try:
+                body = json.loads(error.read(1024))
+                detail = body.get("detail") if isinstance(body, dict) else ""
+            except (ValueError, OSError, http.client.HTTPException):
+                pass
+        if detail in ("STALE_LEASE", "JOB_NOT_FOUND"):
+            raise CliError("LEASE_RECOVERY_PENDING") from error
+        if detail in ("CHECK_DELIVERY", "WORKER_STORE_DISABLED"):
+            raise CliError(detail) from error
+        if detail in ("GATEWAY_UNAVAILABLE", "GATEWAY_HTTP_408", "GATEWAY_HTTP_429",
+                      "GATEWAY_HTTP_500", "GATEWAY_HTTP_502", "GATEWAY_HTTP_503", "GATEWAY_HTTP_504"):
+            raise CliError("CLI_PROGRESS_UNAVAILABLE", diagnostic=detail) from error
+        reason = "CLI_PROGRESS_UNAVAILABLE" if error.code in (408, 429, 500, 502, 503, 504) else "CLI_PROGRESS_REJECTED"
+        raise CliError(reason, diagnostic=f"HTTP {error.code}") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise CliError("CLI_PROGRESS_UNAVAILABLE", diagnostic="CLI_SERVER_UNREACHABLE") from error
+    except ValueError as error:
+        raise CliError("CLI_PROGRESS_INVALID") from error
+    if not isinstance(value, dict) or type(value.get("delivered")) is not bool:
+        raise CliError("CLI_PROGRESS_INVALID")
+    return value
+
+
+async def read_with_retry(read_progress, completed, notify=None):
+    # completedTurn is the idempotency key. Never repeat a model turn to retry this receipt.
+    for attempt in range(len(PROGRESS_DELAYS) + 1):
+        try:
+            result = await asyncio.to_thread(read_progress, completed)
+        except CliError as error:
+            if str(error) not in ("CLI_PROGRESS_UNAVAILABLE", "CLI_PROGRESS_INVALID") or attempt == len(PROGRESS_DELAYS):
+                raise
+            if notify:
+                await notify(attempt + 1)
+            await asyncio.sleep(PROGRESS_DELAYS[attempt])
+        else:
+            if attempt and notify:
+                await notify(0)
+            return result
 
 
 async def codex_turn(work, directory, thread, url, prompt):
@@ -143,13 +196,16 @@ def _clear_thread(thread):
 
 async def run_product(work, directory, thread, url, read_progress, run_turn):
     async def read(completed=None):
-        return await asyncio.to_thread(read_progress, completed)
+        return await read_with_retry(read_progress, completed, work.get("_progressRetry"))
 
     async def monitor():
         while True:
             await asyncio.sleep(30)
-            if (await read())["delivered"]:
+            status = await read()
+            if status["delivered"]:
                 return "delivered"
+            if status.get("repairExhausted") and status.get("status") not in ("VALIDATING", "REVIEW_READY"):
+                return "CLI_NO_PROGRESS"
 
     _prepare_thread(thread, work["id"] if work.get("audit") else work["jobId"], bool(work.get("resetConversation")))
     status = await read()
@@ -167,7 +223,7 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         if status.get("blocker") or status.get("status") == "NEEDS_CHANGES" and status.get("repairCount", 0) >= 2:
             _clear_thread(thread)
             return "PRODUCT_FAILED"
-        if not status.get("canContinue", True) or local_stalls >= 2:
+        if status.get("repairExhausted") or not status.get("canContinue", True) or local_stalls >= 2:
             _clear_thread(thread)
             return "CLI_NO_PROGRESS"
         stalled_count = int(status.get("stalled") or 0) if "stalled" in status else local_stalls
@@ -176,7 +232,7 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         resuming_thread = followup and thread.exists()
         prompt = (AUDIT_PROMPT + work["jobId"] if work.get("audit")
                   else prompt_for(work, not thread.exists()))
-        if followup and not work.get("audit"):
+        if (followup or status.get("lastToolError")) and not work.get("audit"):
             checkpoint_name = status.get("checkpoint") or "none"
             prompt += (
                 "\nContinue this same product from its saved checkpoints via job_begin "
@@ -191,7 +247,9 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
                 tool_name = str(last_tool_error.get("tool") or "mcp")
                 err_code = str(last_tool_error.get("code") or "")
                 err_summary = str(last_tool_error.get("summary") or "")
-                prompt += f"\nPrevious MCP tool error to fix or report as blocker: {tool_name} -> {err_code}" + (
+                if err_code == "MCP_INVALID_ARGUMENTS":
+                    prompt += "\nCorrect only invalid fields using saved evidence. Resubmit the complete arguments requested by nextAction. Never invent missing observations."
+                prompt += f"\nPrevious MCP tool error: {tool_name} -> {err_code}" + (
                     f" ({err_summary})" if err_summary else ""
                 ) + "."
         turn = asyncio.create_task(run_turn({**work, "_resumingProduct": resuming_thread}, directory, thread, url, prompt))
@@ -200,9 +258,10 @@ async def run_product(work, directory, thread, url, read_progress, run_turn):
         try:
             done, _ = await asyncio.wait((turn, heartbeat), return_when=asyncio.FIRST_COMPLETED)
             if heartbeat in done:
+                result = await heartbeat
                 if not work.get("audit"):
                     _clear_thread(thread)
-                return await heartbeat
+                return result
             try:
                 turn_reply = await turn or ""
             except CliError as error:
@@ -243,16 +302,7 @@ async def perform(work, config):
     directory.mkdir(exist_ok=True)
     thread = root / "conversation"
     def progress(completed=None):
-        try:
-            with credential_request(progress_request(url, work["ticket"], completed)) as reply:
-                value = json.load(reply)
-            if isinstance(value, dict) and type(value.get("delivered")) is bool:
-                return value
-        except (urllib.error.URLError, OSError) as error:
-            raise CliError(http_reason(error)) from error
-        except ValueError:
-            pass
-        raise CliError("CLI_PROTOCOL_ERROR")
+        return read_progress(url, work["ticket"], completed)
     goal = ("Finish only FFP SEO job " + work["jobId"] + " using its current MCP evidence and saved checkpoints. "
             "Stop at REVIEW_READY or after recording a supported product blocker. The host confirms delivery.")
     if work.get("audit"):

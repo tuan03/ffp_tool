@@ -12,8 +12,9 @@ const snapshot = z.object({
     current: z.string().nullable(), productLabel: z.string().optional(),
     lastToolError: z.object({ tool: z.string(), code: z.string(), summary: z.string(), at: z.number().optional() }).nullish(),
     diagnostic: z.string().nullish(),
+    progressRetry: z.number().int().min(0).max(3).optional(),
     reservedJobIds: z.array(z.string()), pausing: z.boolean(), autoResume: z.boolean().optional(), total: z.number(), reason: z.string(), outcomes: z.array(z.object({
-      jobId: z.string(), status: z.string(), reason: z.string(), detail: z.string().optional() })) })),
+      jobId: z.string(), productLabel: z.string().optional(), status: z.string(), reason: z.string(), detail: z.string().optional() })) })),
 });
 
 export type CliQueueSnapshot = z.infer<typeof snapshot>;
@@ -69,7 +70,14 @@ const explanations: Record<string, string> = {
   CLI_MCP_TOOLS_FAILED: "Codex chưa tải được danh sách công cụ SEO qua MCP. Xem nhật ký Windows Agent.",
   CLI_MCP_PROBE_UNSUPPORTED: "Cần cập nhật server để kiểm tra MCP bằng tiến trình Codex.",
   CLI_SERVER_UNREACHABLE: "Agent chưa kết nối được API FFP.",
-  CLI_PROTOCOL_ERROR: "API FFP chưa trả đúng phản hồi. Kiểm tra phiên bản server và agent.",
+  CLI_PROTOCOL_ERROR: "Agent chưa xác nhận được tiến độ. Bấm Tiếp tục để đối chiếu sản phẩm hiện tại.",
+  CLI_PROGRESS_UNAVAILABLE: "Không đọc được tiến độ sau 3 lần thử lại. Kiểm tra kết nối rồi bấm Tiếp tục.",
+  CLI_PROGRESS_INVALID: "API tiến độ trả dữ liệu sai định dạng sau 3 lần thử lại. Kiểm tra server và proxy.",
+  CLI_PROGRESS_REJECTED: "Server từ chối yêu cầu kiểm tra tiến độ. Kiểm tra mã HTTP bên dưới.",
+  CLI_GATEWAY_RETRY: "Đang kết nối lại để đối chiếu kết quả với server.",
+  CLI_REPEATED_SCHEMA_ERROR: "3 sản phẩm liên tiếp gặp cùng lỗi dữ liệu MCP. Đã giữ lại sản phẩm hiện tại để kiểm tra.",
+  MCP_INVALID_ARGUMENTS: "AI gửi thiếu hoặc sai định dạng dữ liệu MCP. Hãy xem các trường cần sửa.",
+  INVALID_ANALYSIS: "Phân tích ảnh chưa đủ dữ liệu hợp lệ cho từng ảnh.",
   CLI_CONFIG_CHANGED: "Cấu hình CLI trên máy đã thay đổi. Kiểm tra cấu hình của lô trước khi tiếp tục.",
   CLI_PROBE_PENDING: "Đang chờ Windows Agent kiểm tra CLI.",
   CLI_AUTH: "Cần đăng nhập CLI trên Windows Agent.",

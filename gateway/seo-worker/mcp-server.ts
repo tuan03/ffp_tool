@@ -25,8 +25,8 @@ const shortTexts = z.array(shortText).max(20);
 
 export const workerAnalysisSchema = z.object({
   physicalProductIdentity: shortText,
-  visualEntities: shortText,
-  sceneContext: shortText,
+  visualEntities: shortText.describe("Required nonempty description of visible design elements and motifs."),
+  sceneContext: shortText.describe("Required nonempty description of the actual background and setting, even if plain."),
   identityCandidates: shortTexts,
   excludedSceneEntities: shortTexts,
   confidence: z.number().min(0).max(1),
@@ -203,7 +203,7 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   CLIENT_UPGRADE_REQUIRED: "Connect directly via standard Streamable HTTP MCP or upgrade the Windows Agent to protocol v2.",
   CLIENT_BRIDGE_RETIRED: "FFP Python STDIO bridge is retired; connect Codex or Antigravity directly via Streamable HTTP.",
   IMAGE_VIEW_REQUIRED: "Call job_read_images until remainingImageIds is empty before calling job_analyze_and_research.",
-  INVALID_ANALYSIS: "Ensure analysis covers every supplied imageId and satisfies all required fields.",
+  INVALID_ANALYSIS: "Match evidence to every supplied imageId exactly once. Use nonempty visualEntities, sceneContext, physicalProductIdentity and typography.styleSummary. Include all required arrays. Correct the payload from saved image evidence.",
   GALLERY_CHECK_REQUIRED: "Provide exactly one analysis.evidence entry per imageId including overlays. For clean images set overlays to {tiled:false,regions:[]}.",
   PRODUCT_IDENTITY_AMBIGUOUS: "Inspect error.reasons. Correct grounded fields only from pixels, or report PRODUCT_IDENTITY_AMBIGUOUS via job_patch_draft blocker.",
   PRODUCT_PROFILE_REQUIRED: "Include productProfileDecision classifying the product from original images (with leafBreadcrumb as secondary hint) against workspace.productProfileCatalog.",

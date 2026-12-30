@@ -721,7 +721,7 @@ export class SeoWorkerRepository {
     });
   }
 
-  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; sourceAsin?: string; checkpoint: string; repairCount: number; error?: string }> {
+  async jobResult(token: string, jobId: string): Promise<{ jobId: string; status: string; sourceIdentity: string; sourceAsin?: string; checkpoint: string; hasCheckpoint: boolean; repairCount: number; error?: string }> {
     return this.database.transaction(async sql => {
       const principal = await this.authenticate(sql, token);
       const row = (await sql.query(`SELECT j.status,j.payload,w.repair_count FROM gpt_jobs j JOIN seo_worker_jobs w ON w.job_id=j.id
@@ -737,6 +737,7 @@ export class SeoWorkerRepository {
         status: String(row.status),
         sourceIdentity: job.sourceIdentity,
         ...(sourceAsin ? { sourceAsin } : {}),
+        hasCheckpoint: Object.keys(job.checkpoints ?? {}).length > 0,
         checkpoint: digest(job.checkpoints ?? {}),
         repairCount: Number(row.repair_count ?? 0),
         ...(job.error

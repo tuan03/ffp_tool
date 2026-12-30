@@ -223,6 +223,11 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
           </div>
         </div>
         {batch.reason && <p role="status" className="text-xs text-slate-700 dark:text-slate-300">{describeCliReason(batch.reason)}</p>}
+        {Boolean(batch.progressRetry) && (
+          <p role="status" className="text-xs text-amber-700 dark:text-amber-300">
+            Đang thử lại kết nối để kiểm tra tiến độ · lần {batch.progressRetry}/3
+          </p>
+        )}
         {batch.status === "paused" && batch.diagnostic && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
             Chi tiết CLI: {batch.diagnostic}
@@ -230,7 +235,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
         )}
         {batch.status === "paused" && batch.lastToolError && (
           <p className="text-xs text-amber-700 dark:text-amber-300">
-            Lỗi MCP gần nhất: {batch.lastToolError.tool} · {batch.lastToolError.code}
+            {batch.lastToolError.tool} · {describeCliReason(batch.lastToolError.code)}
             {batch.lastToolError.summary ? ` — ${batch.lastToolError.summary}` : ""}
           </p>
         )}
@@ -239,7 +244,7 @@ export function CliQueuePanel({ store, query, selected, selectionCount, mode, is
             <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300">Chi tiết sản phẩm lỗi hoặc bỏ qua ({failed + skipped})</summary>
             <div className="mt-1 space-y-0.5 pl-3">
               {batch.outcomes.filter(o => o.status !== "delivered").map(o => (
-                <p key={o.jobId}>{o.jobId} · {describeCliReason(o.reason)}{o.detail ? ` (${o.detail})` : ""}</p>
+                <p key={o.jobId}><QueueSourceText text={o.productLabel || o.jobId} /> · {describeCliReason(o.reason)}{o.detail ? ` (${o.detail})` : ""}</p>
               ))}
             </div>
           </details>

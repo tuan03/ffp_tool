@@ -201,6 +201,10 @@ def install_seo_cli(app, service, notify, require_actor):
         blocker_payload = None
         blocker_tool = None
         if message.get("method") == "tools/call":
+            if await asyncio.to_thread(service.repair_exhausted, str(batch_id), auth[7:]):
+                return {"jsonrpc": "2.0", "id": message["id"], "result": {
+                    "isError": True, "content": [{"type": "text", "text":
+                        "Two corrections failed validation. End this turn now. FFP will reconcile the job."}]}}
             if params.get("name") == "job_report_blocker":
                 blocker_tool = "job_report_blocker"
                 blocker_payload = params.get("arguments", {})
@@ -269,6 +273,13 @@ def install_seo_cli(app, service, notify, require_actor):
                                "Selected keywords require revision" if mcp_error[0] == "KEYWORD_CONFLICT" else mcp_error[1])
                 await asyncio.to_thread(service.record_tool_error, str(batch_id), auth[7:],
                                         tool_name, mcp_error[0], mcp_error[1])
+                if mcp_error[0] == "MCP_INVALID_ARGUMENTS":
+                    hint = ("Correct the listed fields and resend complete arguments using saved evidence. "
+                            "Include required arrays, using [] only when no values apply. Never fabricate values.")
+                    if tool_name == "job_analyze_and_research":
+                        hint += " Include nonempty visualEntities and sceneContext, and one observation per imageId."
+                    return {"jsonrpc": "2.0", "id": message["id"], "result": {
+                        "isError": True, "content": [{"type": "text", "text": mcp_error[1] + " " + hint}]}}
             else:
                 await asyncio.to_thread(service.record_tool_activity, str(batch_id), auth[7:], params.get("name"))
         return reply

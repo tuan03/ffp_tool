@@ -2662,6 +2662,12 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     await websocket.send_json({"type": "sales_ack", "id": message.get("id"),
                         "ticket": message.get("ticket"), "index": message.get("index"), "accepted": accepted})
                     continue
+                if message_type == "seo_cli_retry":
+                    batch_id = message.get("id")
+                    tracked = seo_assignments.get(batch_id) if isinstance(batch_id, str) else None
+                    if tracked and tracked["ticket"] == message.get("ticket"):
+                        await asyncio.to_thread(seo_cli.record_progress_retry, batch_id, tracked["ticket"], message.get("attempt"))
+                    continue
                 if message_type == "seo_cli_result":
                     batch_id = message.get("id")
                     tracked = seo_assignments.get(batch_id)

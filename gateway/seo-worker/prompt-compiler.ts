@@ -97,6 +97,8 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Inspect every provided product image carefully. Identify the actual sold physical product, visual motifs, and scene exclusions solely from pixels (use niche only to disambiguate the sold object).",
       "Record every literal word, phrase and number visible on artwork in analysis.typography.visibleTexts (combine spatially arranged letters into complete words). Record buyer-editable mockup placeholders (sample names, initials, dates, player numbers) in analysis.typography.customizationSampleTexts. Describe independent artwork motifs in analysis.visualEntities so legitimate occasion themes are verified separately from literal text.",
       "Set reviewRequired=true or confidence<0.6 if product identity is ambiguous or conflicts with store scope.",
+      "Before job_analyze_and_research, check that physicalProductIdentity, visualEntities, sceneContext and typography.styleSummary are nonempty descriptions grounded in the images. Describe the actual background even when plain. Never use filler text.",
+      "Include arrays identityCandidates, excludedSceneEntities, typography.visibleTexts, typography.customizationSampleTexts and shoppingContext.{targetAudience,suitableOccasions,useCases,buyerIntentKeywords}. Use [] only when no values apply. Include confidence, reviewRequired and evidence for every supplied imageId. Correct invalid arguments using saved evidence, without repeating completed stages.",
       "Provide 1-5 grounded English keywordSeeds and 1-3 concise physical-product taxonomyQueries, then call job_analyze_and_research.",
     ];
     if (context.source === "amazon" || context.source === "etsy") {

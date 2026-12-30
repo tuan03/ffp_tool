@@ -1537,10 +1537,16 @@ class DistributedCrawlerAgent:
     async def _run_seo_cli(self, work):
         diagnostics = {}
         token_usage = {}
+        async def report_retry(attempt):
+            if work.get("supportsProgressRetry"):
+                await self.outbound_queue.put({"type": "seo_cli_retry", "id": work["id"],
+                                               "ticket": work["ticket"], "attempt": attempt})
+
         try:
             self._dashboard_update("cli_activity", {**work, "kind": "seo", "status": "running"})
             reason = await perform_seo_cli(
-                {**self._local_cli_work(work, "seo"), "_diagnostics": diagnostics, "_tokenUsage": token_usage},
+                {**self._local_cli_work(work, "seo"), "_diagnostics": diagnostics, "_tokenUsage": token_usage,
+                 "_progressRetry": report_retry},
                 self.config,
             )
         except CliError as error:

@@ -419,6 +419,8 @@ test("PromptCompiler emits stage-scoped instructions without cross-stage bloat",
     remainingImagesCount: 0,
   });
   assert.match(stage1, /job_analyze_and_research/);
+  assert.match(stage1, /sceneContext/);
+  assert.match(stage1, /excludedSceneEntities/);
   assert.doesNotMatch(stage1, /aeo_quick_summary/);
 
   const stage2 = compileStageInstructions({

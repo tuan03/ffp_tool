@@ -18,7 +18,12 @@ from .machine_cli import REASONS, RUNNERS
 from .seo_cli_models import SeoCliBatch as Batch, SeoCliCredential, SeoCliGrant as Grant, SeoCliReservation, active_slot_key
 
 
-AUTO_RECHECK = {"AGENT_DISCONNECTED", "LEASE_RECOVERY_PENDING", "CHECK_DELIVERY"}
+AUTO_RECHECK = {"AGENT_DISCONNECTED", "LEASE_RECOVERY_PENDING", "CHECK_DELIVERY", "CLI_GATEWAY_RETRY"}
+GATEWAY_DELAYS = (3, 10, 30)
+TRANSIENT_GATEWAY_ERRORS = {"GATEWAY_UNAVAILABLE", "GATEWAY_HTTP_408", "GATEWAY_HTTP_429",
+                            "GATEWAY_HTTP_500", "GATEWAY_HTTP_502", "GATEWAY_HTTP_503", "GATEWAY_HTTP_504"}
+ARGUMENT_FAILURE_LIMIT = 3  # Initial validation and two corrections.
+SCHEMA_ERRORS = {"MCP_INVALID_ARGUMENTS", "INVALID_ANALYSIS"}
 AWAITING_DELIVERY = {"VALIDATING", "REVIEW_READY"}
 CONSECUTIVE_NO_PROGRESS_LIMIT = 3
 CLASSIFICATION_CANDIDATE_CODES = frozenset((
@@ -34,6 +39,7 @@ def public_batch(batch):
     return {"audit": state.get("mode") == "audit", "id": batch.id, "agent": batch.agent, "status": batch.status,
             "agentName": state.get("agentName", ""), "total": len(state["jobIds"]), "current": state["jobIds"][state["cursor"]] if state["cursor"] < len(state["jobIds"]) else None,
             "productLabel": state.get("productLabel", ""),
+            "progressRetry": state.get("progressRetry", 0),
             "lastToolError": last_tool_error if isinstance(last_tool_error, dict) else None,
             "diagnostic": str(state.get("diagnostic") or ""),
             "pausing": bool(state.get("pauseRequested")) and batch.status == "running",
@@ -42,9 +48,10 @@ def public_batch(batch):
             **{key: state[key] for key in ("runner", "model", "effort")}}
 
 
-def apply_outcome(batch, outcome, reason, db=None, detail=None):
+def apply_outcome(batch, outcome, reason, db=None, detail=None, *, stall_signature=None):
     state = dict(batch.state)
     state.pop("ticketHash", None)
+    state.pop("progressRetry", None)
     state["reason"] = reason
     if outcome == "pause":
         batch.status = "paused"
@@ -61,12 +68,20 @@ def apply_outcome(batch, outcome, reason, db=None, detail=None):
         if db is not None:
             db.execute(delete(SeoCliReservation).where(SeoCliReservation.batch_id == batch.id, SeoCliReservation.job_id == job))
         entry = {"jobId": job, "status": outcome, "reason": reason}
+        if outcome != "delivered" and state.get("productLabel") and state["productLabel"] != job:
+            entry["productLabel"] = state["productLabel"]
         if isinstance(detail, str) and detail.strip():
             entry["detail"] = detail.strip()[:300]
         state["outcomes"] = [*state["outcomes"], entry]
         state["cursor"] += 1
-        if outcome == "delivered":
+        if stall_signature:
+            previous = state.get("consecutiveNoProgress", 0) if state.get("stallSignature") == stall_signature else 0
+            state.update(stallSignature=stall_signature, consecutiveNoProgress=previous + 1)
+        else:
             state["consecutiveNoProgress"] = 0
+            state.pop("stallSignature", None)
+        for key in ("argumentFailures", "gatewayAttempts", "pendingResult"):
+            state.pop(key, None)
         for key in ("submitted", "contextRead", "seen", "run", "lease", "claimKey", "blocker", "blockerCollectionIds", "productLabel", "recheckAfter", "turnProgress", "deadline", "secondsLeft", "resetConversation", "lastToolError", "diagnostic", "mcpActive"):
             state.pop(key, None)
         if state["cursor"] == len(state["jobIds"]):
@@ -276,8 +291,14 @@ class SeoCli:
                 if batch.agent in self.fleet.machines:
                     self.fleet.choose(db, "seo", runner=batch.state["runner"], agent=batch.agent, expected=batch.state, exclude=batch.id)
                 batch.status = "queued"
-                reset_conversation = batch.state.get("reason") == "CLI_NO_PROGRESS"
+                reset_conversation = batch.state.get("reason") in ("CLI_NO_PROGRESS", "CLI_REPEATED_SCHEMA_ERROR")
                 state = {**batch.state, "pauseRequested": False, "reason": ""}
+                if state.get("pendingResult", {}).get("reason") in ("CLI_NO_PROGRESS", "PRODUCT_FAILED"):
+                    # Resume the outstanding receipt first, including evidence for the failure code.
+                    for key in ("gatewayAttempts", "progressRetry", "diagnostic"):
+                        state.pop(key, None)
+                    batch.state = state
+                    return
                 if reset_conversation:
                     state["resetConversation"] = True
                 state.pop("turnProgress", None)
@@ -287,6 +308,8 @@ class SeoCli:
                 state.pop("diagnostic", None)
                 state.pop("mcpActive", None)
                 state["consecutiveNoProgress"] = 0
+                for key in ("argumentFailures", "stallSignature", "gatewayAttempts", "pendingResult", "progressRetry"):
+                    state.pop(key, None)
                 batch.state = state
             elif action == "stop" and batch.status in ("paused", "queued"):
                 if batch.state.get("run"):
@@ -379,8 +402,15 @@ class SeoCli:
         reason = str(error)
         if batch.state.get("lease") and reason in ("STALE_LEASE", "JOB_NOT_FOUND"):
             reason = "LEASE_RECOVERY_PENDING"
-        elif batch.state.get("blocker") and reason in ("GATEWAY_UNAVAILABLE", "GATEWAY_HTTP_502", "GATEWAY_HTTP_503", "GATEWAY_HTTP_504"):
-            reason = "CHECK_DELIVERY"
+        elif reason in TRANSIENT_GATEWAY_ERRORS and batch.state.get("mode") != "audit":
+            attempts = batch.state.get("gatewayAttempts", 0)
+            if attempts < len(GATEWAY_DELAYS):
+                apply_outcome(batch, "pause", "CLI_GATEWAY_RETRY", detail=reason)
+                batch.state = {**batch.state, "gatewayAttempts": attempts + 1, "progressRetry": attempts + 1,
+                               "recheckAfter": time.time() + GATEWAY_DELAYS[attempts]}
+                return
+            apply_outcome(batch, "pause", "CLI_PROGRESS_UNAVAILABLE", detail=reason)
+            return
         apply_outcome(batch, "pause", reason)
 
     def _settle_product_blocker(self, db, batch, token, product, *, reported_failure=False):
@@ -495,8 +525,18 @@ class SeoCli:
             batch.state = dict(state)
         product_status = call("job_status", jobId=job)
         job_status = product_status["status"]
+        pending = state.get("pendingResult")
+        if pending and pending["leaseId"] == state["lease"]["leaseId"]:
+            # Settlement may itself lose its response. Keep the receipt until it returns.
+            self._settle_result(db, batch, token, product_status, pending["reason"], pending["diagnostic"])
+            batch.state = {k: v for k, v in batch.state.items() if k not in ("pendingResult", "gatewayAttempts")}
+            return
+        state.pop("pendingResult", None)
         if self._settle_product_blocker(db, batch, token, product_status):
             return
+        state.pop("gatewayAttempts", None)
+        state.pop("progressRetry", None)
+        state.pop("diagnostic", None)
         label = str(product_status.get("sourceIdentity") or job)
         child = product_status.get("sourceAsin")
         if isinstance(child, str) and re.fullmatch(r"[A-Z0-9]{10}", child):
@@ -511,7 +551,7 @@ class SeoCli:
         reset_conversation = bool(state.pop("resetConversation", False))
         state["reason"] = ""
         batch.state, batch.status = state, "running"
-        return {"type": "seo_cli_assignment", "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
+        return {"type": "seo_cli_assignment", "supportsProgressRetry": True, "id": batch.id, "ticket": ticket, "jobId": job, "store": batch.store,
                 "productLabel": state["productLabel"], "processed": state["cursor"], "total": len(state["jobIds"]),
                 "awaitDelivery": job_status in AWAITING_DELIVERY, "secondsLeft": max(1, int(deadline - time.time())),
                 **({"bootstrapPrompt": bootstrap_prompt} if bootstrap_prompt else {}),
@@ -554,6 +594,21 @@ class SeoCli:
                 raise HTTPException(422, "Keyword reuse is allowed for Amazon and Etsy. Submit grounded keywords. Only report KEYWORD_CONFLICT after a server rejection.")
             batch.state = {**batch.state, "blocker": code, "blockerCollectionIds": distinct_ids}
 
+    def record_progress_retry(self, batch_id, ticket, attempt):
+        if type(attempt) is not int or not 0 <= attempt <= 3:
+            return
+        with self.sessions.begin() as db:
+            batch = db.get(Batch, batch_id, with_for_update=True)
+            if self.authorized(batch, ticket):
+                batch.state = {**batch.state, "progressRetry": attempt}
+
+    def repair_exhausted(self, batch_id, ticket):
+        with self.sessions() as db:
+            batch = db.get(Batch, batch_id)
+            if not self.authorized(batch, ticket):
+                raise HTTPException(403)
+            return any(n >= ARGUMENT_FAILURE_LIMIT for n in batch.state.get("argumentFailures", {}).values())
+
     def record_tool_activity(self, batch_id, ticket, tool=None):
         with self.sessions.begin() as db:
             batch = db.get(Batch, batch_id, with_for_update=True)
@@ -561,9 +616,13 @@ class SeoCli:
                 return
             state = batch.state
             last_error = state.get("lastToolError") or {}
-            resolved = last_error.get("code") in SEO_DIAGNOSTIC_CODES and last_error.get("tool") == tool
-            if resolved or not state.get("mcpActive"):
+            resolved = tool and last_error.get("tool") == tool
+            failures = dict(state.get("argumentFailures", {}))
+            repaired = failures.pop(tool, None) if isinstance(tool, str) else None
+            if resolved or repaired or not state.get("mcpActive"):
                 next_state = {**state, "mcpActive": True}
+                if repaired:
+                    next_state["argumentFailures"] = failures
                 if resolved:
                     next_state.pop("lastToolError", None)
                 batch.state = next_state
@@ -576,7 +635,10 @@ class SeoCli:
             previous = batch.state.get("lastToolError") or {}
             if previous.get("code") in SEO_DIAGNOSTIC_CODES and code in ("INVALID_BLOCKER", "TOOL_ERROR", "CHECKPOINT_REQUIRED"):
                 return
-            batch.state = {**batch.state, "mcpActive": True, "lastToolError": {
+            failures = dict(batch.state.get("argumentFailures", {}))
+            if code in SCHEMA_ERRORS and isinstance(tool, str):
+                failures[tool] = min(ARGUMENT_FAILURE_LIMIT, failures.get(tool, 0) + 1)
+            batch.state = {**batch.state, "mcpActive": True, "argumentFailures": failures, "lastToolError": {
                 "tool": str(tool)[:80],
                 "code": str(code)[:80],
                 "summary": str(summary)[:300],
@@ -598,25 +660,39 @@ class SeoCli:
                 stalled = turns["stalled"] + 1 if turns.get("lastTurn") and turns["marker"] == marker else 0
                 turns = {"marker": marker, "stalled": stalled, "lastTurn": completed_turn}
                 batch.state = {**state, "turnProgress": turns}
+            exhausted = any(n >= ARGUMENT_FAILURE_LIMIT for n in state.get("argumentFailures", {}).values())
             return {"delivered": False, "status": status["status"], "blocker": state.get("blocker"),
-                    "checkpoint": status.get("checkpoint"), "stalled": turns["stalled"],
+                    "repairExhausted": exhausted,
+                    "checkpoint": status.get("checkpoint") if status.get("hasCheckpoint", True) else None,
+                    "stalled": turns["stalled"],
                     "mcpActive": bool(state.get("mcpActive")),
                     "lastToolError": state.get("lastToolError"),
-                    "repairCount": status.get("repairCount", 0), "canContinue": turns["stalled"] < 2}
+                    "repairCount": status.get("repairCount", 0), "canContinue": not exhausted and turns["stalled"] < 2}
 
     def _settle_isolated_no_progress(self, db, batch, token, product):
         state = batch.state
         if product["status"] in AWAITING_DELIVERY:
             raise GatewayError("CHECK_DELIVERY")
-        mcp_alive = bool(state.get("mcpActive") or state.get("lastToolError") or product.get("checkpoint"))
+        mcp_alive = bool(state.get("mcpActive") or state.get("lastToolError") or product.get("hasCheckpoint", product.get("checkpoint")))
         if not mcp_alive:
-            return False
-        consecutive = int(state.get("consecutiveNoProgress") or 0) + 1
-        if consecutive >= CONSECUTIVE_NO_PROGRESS_LIMIT:
-            batch.state = {**state, "consecutiveNoProgress": consecutive}
             return False
         last_error = state.get("lastToolError") if isinstance(state.get("lastToolError"), dict) else None
         raw_code = str(last_error.get("code") or "").strip() if last_error else ""
+        if raw_code in ("STALE_LEASE", "JOB_NOT_FOUND", "CHECK_DELIVERY"):
+            raise GatewayError(raw_code)
+        if raw_code != "CLI_NO_PROGRESS" and (raw_code.startswith(("GATEWAY_", "WORKER_", "TOKEN_", "AUTH_")) or raw_code in REASONS):
+            apply_outcome(batch, "pause", raw_code)
+            return True
+        # A run of unrelated catalog problems is not evidence that the CLI is broken.
+        signature = None
+        if raw_code in SCHEMA_ERRORS or raw_code in ("TOOL_ERROR", "CLI_NO_PROGRESS", ""):
+            signature = [str((last_error or {}).get("tool") or ""), raw_code]
+            if raw_code == "MCP_INVALID_ARGUMENTS":
+                signature.append(last_error.get("summary", ""))
+            if state.get("stallSignature") == signature and state.get("consecutiveNoProgress", 0) + 1 >= CONSECUTIVE_NO_PROGRESS_LIMIT:
+                reason = "CLI_REPEATED_SCHEMA_ERROR" if raw_code in SCHEMA_ERRORS else "CLI_NO_PROGRESS"
+                apply_outcome(batch, "pause", reason)
+                return True
         report_code = (
             raw_code
             if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", raw_code) and raw_code not in CLASSIFICATION_CANDIDATE_CODES
@@ -636,9 +712,22 @@ class SeoCli:
         if run.get("successful") == 1:
             apply_outcome(batch, "delivered", "", db)
         else:
-            batch.state = {**batch.state, "consecutiveNoProgress": consecutive}
-            apply_outcome(batch, "failed", report_code, db, detail=detail)
+            apply_outcome(batch, "failed", report_code, db, detail=detail, stall_signature=signature)
         return True
+
+    def _settle_result(self, db, batch, token, product, reason, diagnostic):
+        if product["status"] in AWAITING_DELIVERY:
+            reason = "CHECK_DELIVERY"
+        elif self._settle_product_blocker(db, batch, token, product, reported_failure=reason == "PRODUCT_FAILED"):
+            return
+        elif reason == "CLI_NO_PROGRESS" and self._settle_isolated_no_progress(db, batch, token, product):
+            return
+        elif reason == "PRODUCT_FAILED":
+            reason = "CLI_NO_DRAFT"
+        allowed = ("CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE",
+                   "CLI_NO_DRAFT", "AGENT_BUSY", "LEASE_RECOVERY_PENDING", "WORKER_STORE_DISABLED")
+        apply_outcome(batch, "pause", reason if reason in REASONS or reason in allowed else "CHECK_DELIVERY",
+                      detail=diagnostic)
 
     def receive(self, agent, body):
         with self.sessions.begin() as db:
@@ -659,24 +748,18 @@ class SeoCli:
                     self.gateway.tool(token, "job_record_usage", lease=state["lease"], tokenUsage=token_usage)
                 except GatewayError:
                     pass
+            reason = body.get("reason") if isinstance(body.get("reason"), str) else ""
+            diagnostic = body["diagnostic"][:300] if isinstance(body.get("diagnostic"), str) else None
             try:
                 status = self.gateway.tool(token, "run_status", runId=state["run"])
                 if status["successful"] == 1:
                     apply_outcome(batch, "delivered", "", db)
                     return
-                reason = body.get("reason")
-                diagnostic = body.get("diagnostic") if isinstance(body.get("diagnostic"), str) else None
                 product = self.gateway.tool(token, "job_status", jobId=state["lease"]["jobId"])
-                if product["status"] in AWAITING_DELIVERY:
-                    reason = "CHECK_DELIVERY"
-                elif self._settle_product_blocker(db, batch, token, product, reported_failure=reason == "PRODUCT_FAILED"):
-                    return
-                elif reason == "CLI_NO_PROGRESS" and self._settle_isolated_no_progress(db, batch, token, product):
-                    return
-                elif reason == "PRODUCT_FAILED":
-                    reason = "CLI_NO_DRAFT"
-                apply_outcome(batch, "pause", reason if isinstance(reason, str) and (reason in REASONS or reason in ("CLI_AUTH", "CLI_QUOTA", "CLI_UNAVAILABLE",
-                    "CLI_TIMEOUT", "CLI_SESSION_UNAVAILABLE", "CLI_IMAGE_UNAVAILABLE", "CLI_PROMPT_UNAVAILABLE", "CLI_NO_DRAFT", "CLI_NO_PROGRESS", "AGENT_BUSY")) else "CHECK_DELIVERY",
-                    detail=diagnostic)
+                self._settle_result(db, batch, token, product, reason, diagnostic)
             except GatewayError as error:
+                if str(error) in TRANSIENT_GATEWAY_ERRORS:
+                    # Retry the receipt for this lease before ever dispatching the model again.
+                    batch.state = {**batch.state, "pendingResult": {
+                        "leaseId": state["lease"]["leaseId"], "reason": reason[:64], "diagnostic": diagnostic}}
                 self._pause_gateway_error(batch, error)
