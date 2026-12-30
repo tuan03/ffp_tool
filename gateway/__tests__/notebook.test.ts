@@ -47,7 +47,33 @@ test("fixed notebook tables survive a Shopify dry run for Amazon and Etsy withou
       { title: "Christian Designs", handle: "christian" }, { title: "Wallets", handle: "wallets" }];
     assert.deepEqual(profileCollections(collections, profile.salesPolicy), [collections[0], collections[2]]);
     assert.throws(() => profileCollections(collections.slice(1), profile.salesPolicy), /PROFILE_COLLECTION_REQUIRED/);
-    const description = applyProfileTemplate("<p>Floral Notebook</p>", profile.descriptionTemplate);
+    const uses = "<ul>\n  <li><strong>Study:</strong> Take scripture notes.</li>\n"
+      + "  <li><strong>Reflection:</strong> Record daily prayers.</li>\n"
+      + "  <li><strong>Gratitude:</strong> Write about faith &amp; family.</li>\n</ul>";
+    const description = applyProfileTemplate("<p>Floral Notebook</p>\n\n" + uses + "\n\n<p>Closing.</p>", profile.descriptionTemplate);
+    assert.ok(description.startsWith("<p>Floral Notebook</p>\n\n<p>Closing.</p>\n<h3>Product Specifications</h3>"));
+    assert.equal(description.match(/<table>/g)?.length, 1);
+    assert.match(description, /Sheet Size<\/th><td>5\.8″ × 8\.5″ \(14\.7 × 21\.6 cm\)/);
+    assert.match(description, /Size Reference<\/th><td>Approximately A5/);
+    assert.match(description, /Page Count<\/th><td>200 pages/);
+    assert.match(description, /Paper Type<\/th><td>Lined paper/);
+    assert.match(description, /Cover Material<\/th><td>Vegan PU Leather/);
+    assert.match(description, /Bookmark<\/th><td>Built-in Ribbon Bookmark/);
+    assert.match(description, /Closure<\/th><td>Elastic Band Closure/);
+    assert.ok(description.includes("</table><h3>Key Features</h3>"));
+    assert.ok(description.includes("<h3>Perfect For</h3>" + uses));
+    assert.equal(description.match(/<ul>/g)?.length, 1);
+    assert.doesNotMatch(description, /<!--|fade-resistant|marker/i);
+    assert.ok(!hasSet || description.indexOf("Set Options") > description.indexOf("Perfect For"));
+    const noList = applyProfileTemplate("<p>Floral Notebook</p>", profile.descriptionTemplate);
+    assert.doesNotMatch(noList, /Perfect For|<!--/);
+    assert.equal(applyProfileTemplate(noList, profile.descriptionTemplate), noList);
+    assert.match(profile.descriptionTemplate.aiCopyRules.join(" "), /3 to 5.*Perfect For/);
+    assert.match(description, /Print Options<\/th><td>One-sided or double-sided printing/);
+    assert.equal(description.includes("Notebook + Pen Set"), hasSet);
+    assert.equal(description.includes("Set Options"), hasSet);
+    assert.equal(applyProfileTemplate(description, profile.descriptionTemplate), description);
+    assert.match(profile.descriptionTemplate.aiCopyRules.join(" "), /do not repeat/i);
     assert.equal(/\bpen\b/i.test(description), hasSet);
     assert.doesNotMatch(description, /handbag|wallet|bible cover/i);
     for (const sourcePlatform of ["amazon", "etsy"]) {

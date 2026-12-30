@@ -139,6 +139,24 @@ export function buildEngravedBibleProfile(): StoreProductProfileInput {
   };
 }
 
+const notebookSpecifications = [
+  ["Sheet Size", "5.8″ × 8.5″ (14.7 × 21.6 cm)"],
+  ["Size Reference", "Approximately A5"],
+  ["Page Count", "200 pages"],
+  ["Paper Type", "Lined paper"],
+  ["Cover Material", "Vegan PU Leather"],
+  ["Print Options", "One-sided or double-sided printing"],
+  ["Bookmark", "Built-in Ribbon Bookmark"],
+  ["Closure", "Elastic Band Closure"],
+] as const;
+
+export const PERFECT_FOR_SLOT = "<!--ffp:perfect-for-->";
+
+const notebookTable = "<h3>Product Specifications</h3>"
+  + "<table><thead><tr><th>Feature</th><th>Details</th></tr></thead><tbody>"
+  + notebookSpecifications.map(([label, value]) => `<tr><th scope="row">${label}</th><td>${value}</td></tr>`).join("")
+  + "</tbody></table>";
+
 export function buildNotebookProfiles(): StoreProductProfileInput[] {
   const setOption = "Select Book Set Option";
   const printOption = "Select Print Side";
@@ -170,11 +188,15 @@ export function buildNotebookProfiles(): StoreProductProfileInput[] {
       },
       descriptionTemplate: {
         prefixHtml: "",
-        suffixHtml: "<p>Choose one-sided or double-sided printing.</p>"
-          + (hasSet ? "<p>The base price is for the notebook alone. Select Notebook + Pen Set to add the pen and box for an extra charge.</p>" : ""),
+        suffixHtml: notebookTable
+          + "<h3>Key Features</h3><p>The smooth vegan PU leather cover feels comfortable in hand, and lined pages keep your notes organized. A built-in ribbon bookmark helps you find your place, while the elastic band keeps the notebook closed in your bag.</p>"
+          + PERFECT_FOR_SLOT + (hasSet
+          ? "<h3>Set Options</h3><p>The base price includes the notebook only. Choose Notebook + Pen Set to add a pen and gift box for an extra charge.</p>"
+          : ""),
         aiCopyRules: [
           "Use Notebook in both titles. Focus on the design. Omit accessories from titles. Do not infer paper, materials, dimensions or page counts.",
-          "The server appends print options. Do not duplicate them. Choose only relevant theme collections alongside Notebook.",
+          "Use intro and closing for the design. Do not repeat Product Specifications, Key Features, print options or set details. Leave guidance empty. Choose only relevant theme collections alongside Notebook.",
+          "Write 3 to 5 distinct English draft.bullets for Perfect For. Each short label and sentence should suggest a concrete use, occasion or recipient suited to the visible artwork and theme. Use natural journal activities if the theme is ambiguous. Do not add headings, feature lists or unsupported claims.",
           hasSet ? "The pen and box are available only in the paid set. Never imply they are included with the notebook. The server appends the set explanation."
             : "Sell only the notebook. Do not offer or promise a pen, gift box or set.",
         ],
@@ -185,8 +207,8 @@ export function buildNotebookProfiles(): StoreProductProfileInput[] {
 
 export function buildBibleCoverProfile(): StoreProductProfileInput {
   const sizes = [
-    ["M", "9.2 × 6.3 × 1.7", 0], ["L", "10.2 × 7 × 1.9", 499],
-    ["XL", "11.2 × 8 × 2.4", 899], ["2XL", "12 × 9.1 × 2.48", 1199],
+    ["M", [9.2, 6.3, 1.7], 0], ["L", [10.2, 7, 1.9], 499],
+    ["XL", [11.2, 8, 2.4], 899], ["2XL", [12, 9.1, 2.48], 1199],
   ] as const;
   const strapOption = "Add Leather Strap?";
   const notebookOption = "Would you like to add a matching Leather Notebook?";
@@ -198,7 +220,7 @@ export function buildBibleCoverProfile(): StoreProductProfileInput {
           code: ["BC", size, strap ? "S" : "NS", notebook ? "N" : "NN"].join("-"),
           options: {
             [strapOption]: strap ? "Yes" : "No",
-            Size: size + " – " + dimensions + " (inch)",
+            Size: size + " – " + dimensions.join(" × ") + " (inch)",
             [notebookOption]: notebook ? "YES (SIZE 5.5X5.8 INCH)" : "NO",
           },
           price: (3894 + extra + (strap ? 399 : 0) + (notebook ? 1699 : 0)) / 100,
@@ -207,8 +229,11 @@ export function buildBibleCoverProfile(): StoreProductProfileInput {
       }
     }
   }
-  const rows = sizes.map(([size, dimensions]) =>
-    "<tr><th scope=\"row\">" + size + "</th><td>" + dimensions + "</td></tr>").join("");
+  const rows = sizes.map(([size, dimensions]) => {
+    const cells = dimensions.map(inches =>
+      `<td>${inches}″<br>${(inches * 2.54).toFixed(1)} cm</td>`).join("");
+    return `<tr><th scope="row">${size}</th>${cells}</tr>`;
+  }).join("");
   return {
     profileKey: COVER_KEY, displayName: "Bible Cover", shopifyProductType: "Bible Cover",
     visualRecognitionGuide: "A dedicated, fitted Bible cover or carrying case, often book-shaped with a perimeter zipper, spine, sleeves or open-book interior. A handle is possible. Religious artwork alone on a handbag is not evidence. Exclude standalone books, notebooks and accessories.",
@@ -220,12 +245,24 @@ export function buildBibleCoverProfile(): StoreProductProfileInput {
     },
     descriptionTemplate: {
       prefixHtml: "",
-      suffixHtml: "<h3>Bible Cover Size Guide</h3><table><thead><tr><th>Size</th><th>Dimensions (inches)</th></tr></thead><tbody>"
-        + rows + "</tbody></table><p>Measure your Bible before choosing a size.</p>"
-        + "<h3>Optional Accessories</h3><p>The base price covers the Bible cover alone. A leather strap and a matching leather notebook (5.5 × 5.8 inches) are available separately. Choose either, both or neither.</p>",
+      suffixHtml: "<h3>Product Specifications</h3><table><tbody>"
+        + '<tr><th scope="row">Cover Material</th><td>Vegan PU Leather</td></tr>'
+        + '<tr><th scope="row">Print Method</th><td>UV Printing</td></tr>'
+        + '<tr><th scope="row">Closure</th><td>Zipper</td></tr>'
+        + '<tr><th scope="row">Carrying Strap</th><td>Optional, sold separately</td></tr></tbody></table>'
+        + "<h3>Key Features</h3><p>The lightweight cover helps protect the corners and edges of your Bible. Zip it closed to keep loose pages from catching on other items in your bag.</p>"
+        + "<h3>Bible Cover Size Guide</h3><table><thead><tr><th>Size</th><th>Height</th><th>Width</th><th>Spine</th></tr></thead><tbody>"
+        + rows + "</tbody></table>"
+        + "<h3>How to Choose the Right Size</h3><p>The chart shows the size of the cover. With your Bible closed, measure its height from top to bottom, width from the spine to the outer edge, and thickness at the spine. Include any protruding tabs. Compare all three measurements and allow room for the zipper to close comfortably.</p>"
+        + "<h3>What's Included &amp; Optional Accessories</h3><p>The base price includes one Bible cover in your chosen size. The Bible is not included.</p>"
+        + "<p>You can add the optional leather strap, a matching leather notebook (5.5 × 5.8 inches), or both for an additional charge.</p>"
+        + PERFECT_FOR_SLOT
+        + "<h3>Care Instructions</h3><p>Wipe the cover with a soft, slightly damp cloth and let it air dry away from direct heat. Avoid soaking or machine washing.</p>",
       aiCopyRules: [
-        "Use Bible Cover in both titles. Describe the cover and the observed artwork. Do not claim the Bible itself is included or infer the cover material.",
-        "Omit accessories from titles. The strap and notebook are optional paid extras. Never present them as included. The server appends sizes and accessories.",
+        "Use Bible Cover in both titles. Describe the visible artwork in the intro. Mention personalization only when confirmed by the product's actual form. Describe only supported inputs. Never assume a sample name, verse or back design is editable.",
+        "The cover is Vegan PU Leather with UV printing and a zipper. Do not claim waterproofing, water resistance or fade resistance. Omit accessories from titles. Never imply a Bible, handle, strap or notebook is included. The carrying strap and matching notebook are optional paid extras.",
+        "Use the closing for the design or verified customization guidance. Leave guidance and style options empty. The server adds specifications, features, sizing, accessories and care. Do not repeat them or suggest numeric fit allowances.",
+        "Write 3 to 5 distinct English draft.bullets for Perfect For. Each short label and sentence should suggest a use, occasion or recipient that fits this artwork. Do not add headings, specifications or feature lists.",
         "Use only matching visual theme collections in addition to Bible Covers. Never assign a handbag, notebook or Bible book collection.",
       ],
     },

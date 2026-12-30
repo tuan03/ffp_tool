@@ -5,7 +5,7 @@ import { canonicalizeJson } from "../canonical-json";
 import type { SeoContentInput } from "../../src/modules/seo-content";
 import type { ProductProfileDescriptionTemplate } from "./types";
 
-import { isFixedPreaureumProfile } from "./store-presets";
+import { isFixedPreaureumProfile, PERFECT_FOR_SLOT } from "./store-presets";
 import { productProfileDescriptionTemplateSchema, productProfileKeySchema, salesPolicySchema } from "./types";
 
 interface ProfileCopy {
@@ -84,9 +84,22 @@ export function summarizeProfileSpecText(profile: ProfileCopy): string {
 }
 
 export function applyProfileTemplate(html: string, template: ProductProfileDescriptionTemplate): string {
-  const body = html.trim();
+  let body = html.trim();
   const prefix = template.prefixHtml.trim();
-  const suffix = template.suffixHtml.trim();
+  let suffix = template.suffixHtml.trim();
+  if (suffix.includes(PERFECT_FOR_SLOT)) {
+    const before = suffix.slice(0, suffix.indexOf(PERFECT_FOR_SLOT));
+    const after = suffix.slice(before.length + PERFECT_FOR_SLOT.length);
+    if (before && body.includes(before) && body.endsWith(after)) return body;
+    // The SEO formatter emits the escaped bullet list last, after any style list.
+    const start = body.lastIndexOf("<ul>");
+    const end = body.indexOf("</ul>", start);
+    const bullets = start >= 0 && end > start ? body.slice(start, end + 5) : "";
+    if (bullets) {
+      body = [body.slice(0, start).trim(), body.slice(end + 5).trim()].filter(Boolean).join("\n\n");
+    }
+    suffix = before + (bullets ? "<h3>Perfect For</h3>" + bullets : "") + after;
+  }
   return [
     body.startsWith(prefix) ? "" : prefix,
     body,

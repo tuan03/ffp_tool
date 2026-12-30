@@ -34,6 +34,40 @@ test("the Preaureum cover is a 2 x 4 x 2 fixed USD matrix with unique SKUs and a
   assert.deepEqual(profileAdjustments(undefined, 12, 25), {priceAddition: 12, discountPercent: 25});
 });
 
+test("Bible Cover copy explains fit and optional extras without assuming a strap or personalization", () => {
+  const template = storeProductProfileInputSchema.parse(source).descriptionTemplate;
+  const bullets = "<ul><li>Sunday study</li><li>Prayer &amp; reflection</li><li>Father's Day</li></ul>";
+  const body = applyProfileTemplate("<p>Lion motif</p>" + bullets, template);
+  assert.deepEqual([...body.matchAll(/<h3>(.*?)<\/h3>/g)].map(match => match[1]), [
+    "Product Specifications", "Key Features", "Bible Cover Size Guide", "How to Choose the Right Size",
+    "What's Included &amp; Optional Accessories", "Perfect For", "Care Instructions",
+  ]);
+  assert.match(body, /Vegan PU Leather/);
+  assert.match(body, /UV Printing/);
+  assert.match(body, /Zipper/);
+  assert.match(body, /<th>Height<\/th><th>Width<\/th><th>Spine<\/th>/);
+  for (const variant of source?.variants ?? []) {
+    const [size, dims] = variant.options.Size.replace(" (inch)", "").split(" – ");
+    const row = body.split('scope="row">' + size + "</th>")[1]?.split("</tr>")[0];
+    assert.ok(row);
+    for (const dim of dims.split(" × ")) assert.ok(row.includes(dim + "″"));
+  }
+  assert.match(body, /23\.4 cm/);
+  assert.match(body, /6\.3 cm/);
+  assert.match(body, /closed/i);
+  assert.match(body, /optional leather strap/i);
+  assert.match(body, /5\.5 × 5\.8 inches/);
+  assert.match(body, /Bible is not included/);
+  assert.doesNotMatch(body, /waterproof|water.resistant|built.in handle|1 inch of extra|0\.3 inch|personaliz|<!--/i);
+  assert.ok(body.includes("<h3>Perfect For</h3>" + bullets));
+  assert.equal(applyProfileTemplate(body, template), body);
+  const plain = applyProfileTemplate("<p>Cover</p>", template);
+  assert.doesNotMatch(plain, /Perfect For|<!--/);
+  assert.match(plain, /Care Instructions/);
+  assert.match(template.aiCopyRules.join(" "), /3 to 5.*Perfect For/);
+  assert.match(template.aiCopyRules.join(" "), /personalization.*form/i);
+});
+
 test("wallet evidence only refines the handbag family, never changes a cover", () => {
   const seen = { evidence: [{ imageId: "main", matchingWallet: "visible", observation: "separate long wallet" }] };
   for (const source of ["amazon", "etsy"]) {

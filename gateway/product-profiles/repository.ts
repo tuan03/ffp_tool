@@ -1,7 +1,8 @@
+import { canonicalizeJson } from "../canonical-json";
 import type { WorkerDatabase } from "../seo-worker/database";
 
 import { buildDefaultProfilesForStore } from "./seed";
-import { COVER_KEY, isFixedPreaureumProfile } from "./store-presets";
+import { COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NOTEBOOK_SET_KEY } from "./store-presets";
 import { salesPolicySchema, storeProductProfileInputSchema } from "./types";
 import type {
   AiProductProfileCatalogEntry,
@@ -112,6 +113,48 @@ export function compileProfileVariants(
   });
 }
 
+// Match the original JSONB exactly so operator-edited copy is never replaced.
+const originalBibleCoverTemplate: StoreProductProfileInput["descriptionTemplate"] = {
+  prefixHtml: "",
+  suffixHtml: "<h3>Bible Cover Size Guide</h3><table><thead><tr><th>Size</th><th>Dimensions (inches)</th></tr></thead><tbody>"
+    + "<tr><th scope=\"row\">M</th><td>9.2 × 6.3 × 1.7</td></tr>"
+    + "<tr><th scope=\"row\">L</th><td>10.2 × 7 × 1.9</td></tr>"
+    + "<tr><th scope=\"row\">XL</th><td>11.2 × 8 × 2.4</td></tr>"
+    + "<tr><th scope=\"row\">2XL</th><td>12 × 9.1 × 2.48</td></tr>"
+    + "</tbody></table><p>Measure your Bible before choosing a size.</p>"
+    + "<h3>Optional Accessories</h3><p>The base price covers the Bible cover alone. A leather strap and a matching leather notebook (5.5 × 5.8 inches) are available separately. Choose either, both or neither.</p>",
+  aiCopyRules: [
+    "Use Bible Cover in both titles. Describe the cover and the observed artwork. Do not claim the Bible itself is included or infer the cover material.",
+    "Omit accessories from titles. The strap and notebook are optional paid extras. Never present them as included. The server appends sizes and accessories.",
+    "Use only matching visual theme collections in addition to Bible Covers. Never assign a handbag, notebook or Bible book collection.",
+  ],
+};
+
+function originalNotebookTemplate(hasSet: boolean, withTable: boolean): StoreProductProfileInput["descriptionTemplate"] {
+  const table = "<h3>Product Specifications</h3><table><thead><tr><th>Feature</th><th>Details</th></tr></thead><tbody>"
+    + '<tr><th scope="row">Sheet Size</th><td>5.8″ × 8.5″ (14.7 × 21.6 cm)</td></tr>'
+    + '<tr><th scope="row">Size Reference</th><td>Approximately A5</td></tr>'
+    + '<tr><th scope="row">Page Count</th><td>200 pages</td></tr>'
+    + '<tr><th scope="row">Paper Type</th><td>Lined paper</td></tr>'
+    + '<tr><th scope="row">Cover Material</th><td>PU leather</td></tr>'
+    + '<tr><th scope="row">Print Options</th><td>One-sided or double-sided printing</td></tr></tbody></table>';
+  return {
+    prefixHtml: "",
+    suffixHtml: withTable
+      ? table + (hasSet ? "<h3>Set Options</h3><p>The base price includes the notebook only. Choose Notebook + Pen Set to add a pen and gift box for an extra charge.</p>" : "")
+      : "<p>Choose one-sided or double-sided printing.</p>"
+        + (hasSet ? "<p>The base price is for the notebook alone. Select Notebook + Pen Set to add the pen and box for an extra charge.</p>" : ""),
+    aiCopyRules: [
+      "Use Notebook in both titles. Focus on the design. Omit accessories from titles. Do not infer paper, materials, dimensions or page counts.",
+      withTable
+        ? "The server appends a Product Specifications table. Do not repeat the table, dimensions, page count, paper type, cover material or print options in the description. Choose only relevant theme collections alongside Notebook."
+        : "The server appends print options. Do not duplicate them. Choose only relevant theme collections alongside Notebook.",
+      hasSet ? "The pen and box are available only in the paid set. Never imply they are included with the notebook. The server appends the set explanation."
+        : "Sell only the notebook. Do not offer or promise a pen, gift box or set.",
+    ],
+  };
+}
+
 export class ProductProfileRepository {
   constructor(
     private readonly database: WorkerDatabase,
@@ -219,8 +262,30 @@ export class ProductProfileRepository {
     const additions = defaults.filter(p => isFixedPreaureumProfile(p.profileKey));
     if (!additions.length) return existing.length ? existing : this.importProfiles(normalized, defaults);
     const missing = additions.filter(p => !existing.some(saved => saved.profileKey === p.profileKey));
-    if (!missing.length) return existing;
+    const upgrades = additions.flatMap(profile => {
+      const isCover = profile.profileKey === COVER_KEY;
+      if (!isCover && !isNotebookProfile(profile.profileKey)) return [];
+      const prior = existing.find(saved => saved.profileKey === profile.profileKey)?.descriptionTemplate;
+      if (typeof prior?.suffixHtml !== "string" || prior.suffixHtml === profile.descriptionTemplate.suffixHtml) return [];
+      const original = isCover ? originalBibleCoverTemplate
+        : originalNotebookTemplate(profile.profileKey === NOTEBOOK_SET_KEY, prior.suffixHtml.startsWith("<h3>"));
+      const rollout = isCover ? ":bible_cover_features_v1" : ":notebook_features_v1";
+      return canonicalizeJson(prior) === canonicalizeJson(original) ? [{ profile, prior, rollout }] : [];
+    });
+    if (!missing.length && !upgrades.length) return existing;
     await this.database.transaction(async sql => {
+      for (const { profile, prior, rollout } of upgrades) {
+        const marker = await sql.query(
+          "INSERT INTO store_product_profile_rollouts(store_id, profile_key) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING store_id",
+          [normalized, profile.profileKey + rollout],
+        );
+        if (!marker.rows.length) continue;
+        await sql.query(
+          "UPDATE store_product_profiles SET description_template=$3::jsonb, version=version+1, updated_at=$4 "
+          + "WHERE store_id=$1 AND profile_key=$2 AND description_template=$5::jsonb",
+          [normalized, profile.profileKey, JSON.stringify(profile.descriptionTemplate), this.now(), JSON.stringify(prior)],
+        );
+      }
       const pending: StoreProductProfileInput[] = [];
       for (const profile of missing) {
         const marker = await sql.query(

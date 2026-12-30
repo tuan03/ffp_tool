@@ -26,6 +26,106 @@ function createPgliteDb(pg: PGlite) {
   };
 }
 
+test("only the untouched Preaureum Bible Cover template upgrades once, keeping all sales settings", async () => {
+  const legacy = {
+    prefixHtml: "",
+    suffixHtml: "<h3>Bible Cover Size Guide</h3><table><thead><tr><th>Size</th><th>Dimensions (inches)</th></tr></thead><tbody>"
+      + "<tr><th scope=\"row\">M</th><td>9.2 × 6.3 × 1.7</td></tr>"
+      + "<tr><th scope=\"row\">L</th><td>10.2 × 7 × 1.9</td></tr>"
+      + "<tr><th scope=\"row\">XL</th><td>11.2 × 8 × 2.4</td></tr>"
+      + "<tr><th scope=\"row\">2XL</th><td>12 × 9.1 × 2.48</td></tr>"
+      + "</tbody></table><p>Measure your Bible before choosing a size.</p>"
+      + "<h3>Optional Accessories</h3><p>The base price covers the Bible cover alone. A leather strap and a matching leather notebook (5.5 × 5.8 inches) are available separately. Choose either, both or neither.</p>",
+    aiCopyRules: [
+      "Use Bible Cover in both titles. Describe the cover and the observed artwork. Do not claim the Bible itself is included or infer the cover material.",
+      "Omit accessories from titles. The strap and notebook are optional paid extras. Never present them as included. The server appends sizes and accessories.",
+      "Use only matching visual theme collections in addition to Bible Covers. Never assign a handbag, notebook or Bible book collection.",
+    ],
+  };
+  const pg = await PGlite.create();
+  try {
+    await pg.exec(getQueueSchemaSql("public"));
+    const repo = new ProductProfileRepository(createPgliteDb(pg));
+    const store = "preaureum-real";
+    const cover = buildDefaultProfilesForStore(store).find(p => p.shopifyProductType === "Bible Cover");
+    assert.ok(cover);
+    const original = await repo.upsertProfile(store, { ...cover, isActive: false, descriptionTemplate: legacy });
+    const saved = (await repo.ensureStoreDefaultsSeeded(store)).find(p => p.profileKey === cover.profileKey);
+    assert.equal(saved?.version, original.version + 1);
+    assert.equal(saved.isActive, false);
+    assert.deepEqual(saved.descriptionTemplate, cover.descriptionTemplate);
+    assert.deepEqual(saved.variants, original.variants);
+    assert.deepEqual(saved.salesPolicy, original.salesPolicy);
+    assert.deepEqual((await repo.ensureStoreDefaultsSeeded(store)).find(p => p.profileKey === cover.profileKey), saved);
+    const edited = await repo.upsertProfile("preaureum", { ...cover, descriptionTemplate: { ...legacy, prefixHtml: "<p>My store</p>" } });
+    assert.deepEqual((await repo.ensureStoreDefaultsSeeded("preaureum")).find(p => p.profileKey === cover.profileKey), edited);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("Preaureum upgrades original Notebook descriptions once and preserves operator edits", async () => {
+  const pg = await PGlite.create();
+  try {
+    await pg.exec(getQueueSchemaSql("public"));
+    const repo = new ProductProfileRepository(createPgliteDb(pg));
+    const store = "preaureum_real";
+    const profiles = buildDefaultProfilesForStore(store).filter(p => p.shopifyProductType === "Notebook");
+    assert.equal(profiles.length, 2);
+    for (const profile of profiles) {
+      const set = profile.profileKey === "preaureum_notebook_set_v1";
+      const legacy = {
+        prefixHtml: "",
+        suffixHtml: "<p>Choose one-sided or double-sided printing.</p>"
+          + (set ? "<p>The base price is for the notebook alone. Select Notebook + Pen Set to add the pen and box for an extra charge.</p>" : ""),
+        aiCopyRules: [
+          "Use Notebook in both titles. Focus on the design. Omit accessories from titles. Do not infer paper, materials, dimensions or page counts.",
+          "The server appends print options. Do not duplicate them. Choose only relevant theme collections alongside Notebook.",
+          set ? "The pen and box are available only in the paid set. Never imply they are included with the notebook. The server appends the set explanation."
+            : "Sell only the notebook. Do not offer or promise a pen, gift box or set.",
+        ],
+      };
+      await repo.upsertProfile(store, { ...profile, isActive: !set, descriptionTemplate: legacy });
+      const prior = {
+        prefixHtml: "",
+        suffixHtml: "<h3>Product Specifications</h3><table><thead><tr><th>Feature</th><th>Details</th></tr></thead><tbody>"
+          + '<tr><th scope="row">Sheet Size</th><td>5.8″ × 8.5″ (14.7 × 21.6 cm)</td></tr>'
+          + '<tr><th scope="row">Size Reference</th><td>Approximately A5</td></tr>'
+          + '<tr><th scope="row">Page Count</th><td>200 pages</td></tr>'
+          + '<tr><th scope="row">Paper Type</th><td>Lined paper</td></tr>'
+          + '<tr><th scope="row">Cover Material</th><td>PU leather</td></tr>'
+          + '<tr><th scope="row">Print Options</th><td>One-sided or double-sided printing</td></tr></tbody></table>'
+          + (set ? "<h3>Set Options</h3><p>The base price includes the notebook only. Choose Notebook + Pen Set to add a pen and gift box for an extra charge.</p>" : ""),
+        aiCopyRules: [legacy.aiCopyRules[0],
+          "The server appends a Product Specifications table. Do not repeat the table, dimensions, page count, paper type, cover material or print options in the description. Choose only relevant theme collections alongside Notebook.",
+          legacy.aiCopyRules[2]],
+      };
+      await repo.upsertProfile("preaureum-real", { ...profile, descriptionTemplate: prior });
+      await repo.upsertProfile("preaureum-test", { ...profile, descriptionTemplate: { ...prior, aiCopyRules: ["My copy rules"] } });
+      const custom = { ...legacy, suffixHtml: "<p>My own specifications</p>" };
+      await repo.upsertProfile("preaureum", { ...profile, descriptionTemplate: custom });
+    }
+    const upgraded = await repo.ensureStoreDefaultsSeeded(store);
+    assert.deepEqual(await repo.ensureStoreDefaultsSeeded(store), upgraded);
+    const custom = await repo.ensureStoreDefaultsSeeded("preaureum");
+    const prior = await repo.ensureStoreDefaultsSeeded("preaureum-real");
+    const edited = await repo.ensureStoreDefaultsSeeded("preaureum-test");
+    for (const profile of profiles) {
+      const saved = upgraded.find(p => p.profileKey === profile.profileKey);
+      assert.equal(saved?.version, 2);
+      assert.equal(saved.isActive, profile.profileKey !== "preaureum_notebook_set_v1");
+      assert.deepEqual(saved.variants, profile.variants);
+      assert.deepEqual(saved.descriptionTemplate, profile.descriptionTemplate);
+      assert.match(saved.descriptionTemplate.suffixHtml, /Product Specifications/);
+      assert.deepEqual(prior.find(p => p.profileKey === profile.profileKey)?.descriptionTemplate, profile.descriptionTemplate);
+      assert.deepEqual(edited.find(p => p.profileKey === profile.profileKey)?.descriptionTemplate.aiCopyRules, ["My copy rules"]);
+      assert.equal(custom.find(p => p.profileKey === profile.profileKey)?.descriptionTemplate.suffixHtml, "<p>My own specifications</p>");
+    }
+  } finally {
+    await pg.close();
+  }
+});
+
 test("starter profiles preserve store pricing and Etsy wallet evidence is scoped to viewed images", () => {
   const bags = buildDefaultProfilesForStore("preaureum_real").map(profile => storeProductProfileInputSchema.parse(profile));
   assert.deepEqual(bags.map(p => p.variants.length), [3, 6, 16, 2, 4, 2]);
@@ -395,6 +495,8 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     };
     assert.equal(authoring.resolvedProductProfile.variantCount, 16);
     assert.equal(authoring.resolvedProductProfile.requiredCollectionHandle, "bible-covers");
+    assert.match(JSON.stringify(authoring.resolvedProductProfile), /Vegan PU Leather/);
+    assert.match(JSON.stringify(authoring.resolvedProductProfile), /Perfect For/);
     assert.equal(authoring.classificationContext.fixedProductType, "Bible Cover");
     assert.deepEqual(authoring.classificationContext.eligibleCollections.map(c => c.title), ["Bible Covers", "Christian Designs"]);
     assert.deepEqual(authoring.leafCategories.map(c => c.id), [bookCoverCategory.id]);
@@ -516,6 +618,8 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
       assert.equal(response.envelope.authoringContext?.personalizationVerdict, "verified_custom");
       assert.equal(notebook.resolvedProductProfile.variantCount, count);
       assert.equal(notebook.resolvedProductProfile.requiredCollectionHandle, "notebooks");
+      assert.match(JSON.stringify(notebook.resolvedProductProfile), /Perfect For/);
+      assert.match(JSON.stringify(notebook.resolvedProductProfile), /Vegan PU Leather/);
       assert.equal(notebook.classificationContext.fixedProductType, "Notebook");
       assert.deepEqual(notebook.classificationContext.eligibleCollections.map(c => c.title), ["Notebook", "Christian Designs"]);
       assert.deepEqual(notebook.leafCategories.map(c => c.id), ["gid://shopify/TaxonomyCategory/os-4-9-9-3"]);
