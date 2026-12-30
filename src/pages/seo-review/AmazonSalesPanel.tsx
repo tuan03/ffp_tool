@@ -9,6 +9,8 @@ import type { SalesHistory, SalesMachine, SalesRun, SalesSummary } from "../../m
 
 import { matchesSalesFilters, proposedCount, salesTargets, selectTop } from "./amazon-sales";
 import type { SalesCard, SalesMode, SalesScope } from "./amazon-sales";
+import { RankedSelection } from "./RankedSelection";
+import { useSalesSelection } from "./useSalesSelection";
 import { CopyProductId } from "./CopyProductId";
 import { SalesLedger } from "./SalesLedger";
 import { SalesExport, SalesImport } from "./SalesReportTools";
@@ -70,8 +72,8 @@ export function AmazonSalesPanel({
   const [tab, setTab] = useState("all");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [selection, setSelection] = useState(new Set<string>());
-  const [manual, setManual] = useState(new Map<string, boolean>());
+  const { selection, setSelection, manual, setManual, restore, change } =
+    useSalesSelection(store + ":amazon", run?.id);
   const lock = useRef(false);
   const [machines, setMachines] = useState<SalesMachine[]>();
   const [machineError, setMachineError] = useState(false);
@@ -190,8 +192,7 @@ export function AmazonSalesPanel({
   }
 
   function openRun(next: SalesRun) {
-    setSelection(new Set());
-    setManual(new Map());
+    restore(next.id);
     setRun(next);
     onViewChange("results");
     setTab("all");
@@ -233,8 +234,6 @@ export function AmazonSalesPanel({
       { action, agent: target?.agent ?? "", profile: target?.profile ?? "" });
     setRun(next);
     setHistory(undefined);
-    setSelection(new Set());
-    setManual(new Map());
     setPage(1);
     setTab("all");
   }
@@ -463,6 +462,8 @@ export function AmazonSalesPanel({
               {manual.size ? "Chọn Top giữ những thay đổi thủ công. Bỏ chọn tất cả để đặt lại." : "Chọn Top áp dụng cho toàn lô, kể cả các trang khác."}
             </p>
           </div>
+          <RankedSelection key={run.id} rows={activeRows} filtered={rows} cards={cards} manual={manual} selection={selection}
+            disabled={blocked || running || pending} onTop={setSelection} onChange={change} />
           <div className={panel + " sticky top-0 z-10 flex flex-wrap items-center justify-between gap-3 py-3 shadow-sm"}>
             <div className="flex flex-wrap items-center gap-3">
               <button type="button" aria-pressed={tab === "chosen"} className="min-h-9 font-semibold text-blue-700 dark:text-blue-300"
@@ -481,10 +482,9 @@ export function AmazonSalesPanel({
                 onClick={() => onAssign(chosen.map((row) => row.gid))}>Duyệt AI ({chosen.length})</button>
               <button type="button" className={base + " border border-emerald-200 text-emerald-800 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950"} disabled={blocked || !targets.ids.length}
                 onClick={() => onPublish(targets.ids, (published) => toggle(published, false))}>
-                Đăng bán {targets.ids.length}{targets.remaining ? "/" + chosen.length : ""} mẫu
+                Đăng bán {targets.ids.length} mẫu
               </button>
             </div>
-            {targets.remaining > 0 && <p className={muted}>Mỗi lần xác nhận tối đa 200 mẫu theo thứ hạng. {targets.remaining} mẫu còn lại sẽ giữ lựa chọn.</p>}
           </div>
           <SalesLedger key={run.id} rows={rows} cards={cards} selection={selection} top={top} imported={!!run.imported}
             page={page} onPage={setPage} onToggle={toggle} onInspect={onInspect} />

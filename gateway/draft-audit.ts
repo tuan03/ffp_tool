@@ -5,7 +5,8 @@ import { resolveStoreProfile } from "../src/modules/seo-content";
 import { assignAmazonVariantSkus, assignEtsyVariantSkus, buildAeoMetafieldValues } from "../src/modules/shopify-sync";
 import type { ShopifyVariantInput } from "../src/modules/shopify-sync";
 import type { GatewayDispatcher } from "./dispatcher";
-import { executeProductPublishAll } from "./operations/publications";
+import { listSalesChannels, verifyDraftChannels } from "./operations/publications";
+import type { SalesChannel } from "./operations/publications";
 import type { ShopifyGraphqlClient } from "./shopify-graphql-client";
 import type { StoreConfig } from "./types";
 import {
@@ -14,6 +15,20 @@ import {
 } from "./seo-versioning/shopify-snapshot-reader";
 
 const productId = z.string().regex(/^gid:\/\/shopify\/Product\/\d+$/);
+const channelList = z.array(z.object({ id: z.string().min(1), name: z.string(), shop: z.boolean() })).min(1);
+const channelRequest = z.object({
+  store: z.string(), id: productId, channelAction: z.enum(["check", "repair"]),
+  hasCustomize: z.boolean(), channels: channelList, updatedAt: z.string().min(1),
+}).strict();
+const channelCache = new Map<string, { until: number; channels: SalesChannel[] }>();
+
+async function approvedChannels(store: StoreConfig, client: ShopifyGraphqlClient, expected?: SalesChannel[]) {
+  const cached = channelCache.get(store.storeId);
+  const channels = expected && cached && cached.until > Date.now() ? cached.channels : await listSalesChannels(store, client);
+  if (channels !== cached?.channels) channelCache.set(store.storeId, { until: Date.now() + 60000, channels });
+  if (expected && JSON.stringify(channels) !== JSON.stringify(expected)) throw new Error("CHANNELS_CHANGED");
+  return channels;
+}
 const cardsSchema = z.object({ store: z.string().min(1), ids: z.array(productId).min(1).max(100) }).strict();
 const cardsResponse = z.object({
   nodes: z.array(
@@ -87,7 +102,8 @@ const requestSchema = z
       .strict()
       .optional(),
     publish: z
-      .object({ requestId: z.string().uuid(), updatedAt: z.string().min(1), hash: z.string().min(1) })
+      .object({ requestId: z.string().uuid(), updatedAt: z.string().min(1), hash: z.string().min(1),
+        channels: channelList.optional(), hasCustomize: z.boolean().optional() })
       .strict()
       .optional(),
     write: z
@@ -262,6 +278,37 @@ export async function handleDraftAudit(
       if (body.length > 500000) throw new Error();
     }
     const raw: unknown = JSON.parse(body);
+    const plan = z.object({ store: z.string(), salesPlan: z.literal(true) }).strict().safeParse(raw);
+    if (plan.success) {
+      const store = lookup(plan.data.store);
+      if (!store) throw new Error();
+      error = "SHOPIFY_READ_FAILED";
+      res.end(JSON.stringify({ channels: await approvedChannels(store, client) }));
+      return;
+    }
+    const channelOp = channelRequest.safeParse(raw);
+    if (channelOp.success) {
+      const op = channelOp.data;
+      const store = lookup(op.store);
+      if (!store) throw new Error();
+      error = "CHANNELS_CHANGED";
+      const channels = await approvedChannels(store, client, op.channels);
+      error = "SHOPIFY_READ_FAILED";
+      const current = await client.query<{product: {status:string; updatedAt:string; customizer?: {value:string}|null}|null}>(
+        store, 'query DraftRepair($id:ID!){product(id:$id){status updatedAt customizer:metafield(namespace:"custom",key:"amazon_customizer"){value}}}', {id:op.id});
+      const product = current.product;
+      if (product?.status !== "ACTIVE") {
+        res.end(JSON.stringify({status: product?.status ?? "DELETED", updatedAt: product?.updatedAt}));
+        return;
+      }
+      const repair = op.channelAction === "repair";
+      error = "DRAFT_CHANGED";
+      if (hasProductCustomize(product.customizer?.value) !== op.hasCustomize ||
+        (repair && op.updatedAt !== product.updatedAt)) throw new Error();
+      error = "PUBLISH_UNCERTAIN";
+      res.end(JSON.stringify(await verifyDraftChannels(store,client,op.id,channels,op.hasCustomize,repair,op.updatedAt)));
+      return;
+    }
     const cards = cardsSchema.safeParse(raw);
     if (cards.success) {
       const store = lookup(cards.data.store);
@@ -367,6 +414,11 @@ export async function handleDraftAudit(
       if (!customMeta.success) throw new Error();
       const customizeVal = z.object({ value: z.string().nullable() }).parse(customMeta.data).value;
       const hasCustomize = hasProductCustomize(customizeVal);
+      error = "DRAFT_CHANGED";
+      if (publish.hasCustomize !== undefined && hasCustomize !== publish.hasCustomize) throw new Error();
+      error = "CHANNELS_CHANGED";
+      const targets = await approvedChannels(store, client, publish.channels);
+      if (!targets.some(channel => !hasCustomize || !channel.shop)) throw new Error();
       error = "PUBLISH_UNCERTAIN";
       const activateResult = await dispatcher.dispatch({
         storeId,
@@ -376,25 +428,7 @@ export async function handleDraftAudit(
         payload: { id, expectedUpdatedAt: publish.updatedAt, product: { status: "ACTIVE" } },
       });
       if (!activateResult.success) throw new Error();
-      const pubResult = await executeProductPublishAll(store, client, {
-        productId: id,
-        excludeShopApp: hasCustomize,
-      });
-      const publishedChannels = pubResult.channels.filter((c) => c.published).map((c) => c.name);
-      const failedChannels = pubResult.channels
-        .filter((c) => !c.published)
-        .map((c) => ({ name: c.name, error: c.error ?? "Failed" }));
-      res.end(
-        JSON.stringify({
-          published: true,
-          status: "ACTIVE",
-          hasCustomize,
-          publicationStatus: pubResult.status,
-          publishedChannels,
-          excludedChannels: pubResult.excludedChannels ?? [],
-          failedChannels,
-        }),
-      );
+      res.end(JSON.stringify(await verifyDraftChannels(store, client, id, targets, hasCustomize, true)));
       return;
     }
     const meta = Object.fromEntries(snapshot.aeoMetafields.map((field) => [field.key, field.value]));

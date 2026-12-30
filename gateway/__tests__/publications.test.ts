@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { executeProductPublishAll } from "../operations/publications";
+import { executeProductPublishAll, verifyDraftChannels } from "../operations/publications";
 import type { ShopifyGraphqlClient } from "../shopify-graphql-client";
 import type { StoreConfig } from "../types";
 import { GatewayDispatcher } from "../dispatcher";
 import { InMemoryStoreRegistry } from "../store-registry";
 
 const store = { storeId: "sample", shopDomain: "sample.myshopify.com", apiVersion: "2026-07" } as StoreConfig;
+
+test("draft repair verifies the group, removes forbidden Shop and only adds missing channels", async () => {
+  const channels = ["Online Store", "Shop", "POS"].map((name,i)=>({name,id:"gid://shopify/Publication/"+(i+1),shop:i===1}));
+  const writes: string[] = [];
+  const client = clientWithQuery(async (q, vars) => {
+    if (q.includes("mutation")) {
+      writes.push(String(vars?.publicationId));
+      return {};
+    }
+    return { product: {status:"ACTIVE", updatedAt:"v1", c0:true, c1:!writes.length, c2:writes.length===2} };
+  });
+  const check = await verifyDraftChannels(store,client,"gid://shopify/Product/1",channels,true,false);
+  assert.equal(check.publicationStatus,"partial");
+  assert.equal(writes.length,0);
+  const fixed = await verifyDraftChannels(store,client,"gid://shopify/Product/1",channels,true,true);
+  assert.deepEqual(writes, channels.slice(1).map(c=>c.id));
+  assert.equal(fixed.publicationStatus,"completed");
+  assert.deepEqual(fixed.excludedChannels,["Shop"]);
+});
 
 function clientWithQuery(query: (document: string, variables?: Record<string, unknown>) => Promise<unknown>): ShopifyGraphqlClient {
   return { query: (_store: StoreConfig, document: string, variables?: Record<string, unknown>) => query(document, variables) } as ShopifyGraphqlClient;

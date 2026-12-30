@@ -69,10 +69,10 @@ test("selection works across pages, manual additions and exclusions survive an e
   assert.ok(top.has("74") && top.has("299") && !top.has("0"));
   assert.equal(selectTop(rows, 10, choices).size, 10);
   const next = salesTargets(rows, selectTop(rows, 260, choices), (gid) => gid !== "1" && gid !== "60");
-  assert.equal(next.ids.length, 200);
+  assert.equal(next.ids.length, 258);
   assert.equal(next.ids[0], "2");
   assert.equal(next.blocked, 2);
-  assert.equal(next.remaining, 58);
+  assert.equal(next.remaining, 0);
 });
 
 test("exports unique source ASINs in 500 code groups, zero is not missing", () => {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AmazonAsinLink } from "../../shared/components/AmazonAsinLink";
 import { AppIcon } from "../../shared/components/AppIcon";
@@ -6,6 +6,7 @@ import { AppIcon } from "../../shared/components/AppIcon";
 import type { RankedDraft } from "../../modules/amazon-crawler";
 
 import type { SalesCard } from "./amazon-sales";
+import { selectionSpan } from "./draft-selection";
 import { CopyProductId } from "./CopyProductId";
 
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 });
@@ -67,6 +68,7 @@ function Evidence({ row, top }: { row: RankedDraft; top: number }): React.JSX.El
 }
 
 export function SalesLedger({ rows, cards, selection, top, imported, page, onPage, onToggle, onInspect }: LedgerProps): React.JSX.Element {
+  const anchor = useRef("");
   const [expanded, setExpanded] = useState("");
   const pages = Math.max(1, Math.ceil(rows.length / 40));
   const current = Math.min(page, pages);
@@ -101,7 +103,12 @@ export function SalesLedger({ rows, cards, selection, top, imported, page, onPag
           <div className="border-t border-slate-100 dark:border-slate-800" key={row.gid}>
             <div className={layout + " min-h-20 py-3 tabular-nums " + (selected ? "bg-blue-50/75 dark:bg-blue-950/40" : "hover:bg-slate-50/70 dark:hover:bg-slate-800/50")}>
               <input type="checkbox" aria-label={"Chọn " + title} className="size-4 accent-blue-600" checked={selected}
-                disabled={!selected && !card?.ready} onChange={(event) => onToggle([row.gid], event.target.checked)} />
+                disabled={!selected && !card?.ready} onChange={event => {
+                  const start = (event.nativeEvent as MouseEvent).shiftKey ? anchor.current : "";
+                  const checked = event.target.checked;
+                  onToggle(selectionSpan(rows, start, row.gid, gid => !checked || !!cards.get(gid)?.ready), checked);
+                  anchor.current = row.gid;
+                }} />
               <span className={isTop ? "font-semibold text-blue-700 dark:text-blue-300" : muted}>{row.rank ?? "—"}</span>
               <div className="flex min-w-0 items-center gap-3">
                 {card?.image && <img className="size-9 shrink-0 rounded-md bg-white object-contain sm:size-14" src={card.image} alt="" loading="lazy" />}

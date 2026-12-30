@@ -617,6 +617,7 @@ def public_row(row):
         revision=row.revision,
         report=row.report,
         deleting=row.intent.get("action") == "delete",
+        publishing=row.intent.get("action") == "queued_publish",
     )
 
 
@@ -731,10 +732,10 @@ def settle_write(db, row, live, *, write_confirmed=False):
             event(db, row, "deleted", **intent)
         return
     if intent.get("action") == "publish":
-        if live.get("status") == "ACTIVE":
-            record_snapshot(row, live)
-            row.intent = {}
-            event(db, row, "published", **intent)
+        # ACTIVE alone does not prove that the channel policy was applied.
+        row.status = "uncertain"
+        return
+    if intent.get("action") == "queued_publish":
         return
     if live.get("status") != "DRAFT":
         row.status = "uncertain"
@@ -921,7 +922,7 @@ def publish_draft(service, store, body, actor):
                 return public_row(row)
             settle_write(db, row, shop(service.gateway, row))
             return public_row(row)
-        if resp.get("published"):
+        if resp.get("published") or resp.get("publicationStatus") == "partial":
             has_customize = bool(resp.get("hasCustomize"))
             published_channels = resp.get("publishedChannels") or []
             excluded_channels = resp.get("excludedChannels") or []
@@ -938,7 +939,7 @@ def publish_draft(service, store, body, actor):
             event(
                 db,
                 row,
-                "published",
+                "published" if pub_status == "completed" else "publication_partial",
                 requestId=request_id,
                 actor=actor,
                 hasCustomize=has_customize,
@@ -1015,6 +1016,27 @@ def publish_drafts_batch(service, store, body, actor):
     }
 
 
+def reconcile_legacy_publication(db, gateway, row, actor):
+    # A request from the old synchronous flow might have lost its response after activation.
+    cards = gateway_call(gateway, {"store": row.store, "ids": [row.gid]}).get("products", [])
+    if len(cards) != 1 or cards[0].get("id") != row.gid or cards[0].get("status") != "ACTIVE":
+        return
+    card = cards[0]
+    plan = gateway_call(gateway, {"store": row.store, "salesPlan": True}).get("channels")
+    if not plan or not card.get("updatedAt") or type(card.get("hasCustomize")) is not bool:
+        return
+    verified = gateway_call(gateway, {"store": row.store, "id": row.gid, "channelAction": "check",
+                                      "channels": plan, "hasCustomize": card["hasCustomize"],
+                                      "updatedAt": card["updatedAt"]})
+    if (verified.get("status") != "ACTIVE" or verified.get("publicationStatus") != "completed"
+            or not verified.get("publishedChannels") or verified.get("failedChannels")):
+        return
+    record_snapshot(row, verified)
+    event(db, row, "published", requestId=row.intent.get("requestId"), actor=actor,
+          publishedChannels=verified["publishedChannels"], excludedChannels=verified.get("excludedChannels", []))
+    row.intent = {}
+
+
 def decide(service, store, body, actor):
     gid, action = body.get("gid"), body.get("action")
     with service.sessions.begin() as db:
@@ -1022,7 +1044,10 @@ def decide(service, store, body, actor):
         if not row or row.revision != body.get("revision") or db.get(SeoCliReservation, (store, gid)):
             raise HTTPException(409, "Sản phẩm đang được giao hoặc đã thay đổi. Hãy tải lại.")
         if action == "reconcile" and row.intent:
-            settle_write(db, row, shop(service.gateway, row))
+            if row.intent.get("action") == "publish":
+                reconcile_legacy_publication(db, service.gateway, row, actor)
+            elif row.intent.get("action") != "queued_publish":
+                settle_write(db, row, shop(service.gateway, row))
             return public_row(row)
         if row.intent or row.status in ("excluded", "stale"):
             raise HTTPException(409, "Cần đối chiếu Shopify trước.")

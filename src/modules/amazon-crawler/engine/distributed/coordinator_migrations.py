@@ -32,9 +32,10 @@ from .discovery_models import DiscoveryCandidate, DiscoveryProfile, DiscoveryRun
 from .seo_cli_models import SeoCliBatch, SeoCliCredential, SeoCliGrant, SeoCliReservation, active_slot_key
 
 from .draft_audit import Draft, AuditEvent
+from .publication_queue import PublicationBatch, PublicationItem
 from .amazon_sales_models import EtsySalesRow, SalesAnalysis, SalesCollection, SalesLink, SalesMetric, SalesRanking
 
-MIGRATION_VERSION = 26
+MIGRATION_VERSION = 27
 MIGRATIONS = Table("crawler_schema_migrations", MetaData(), Column("version", Integer, primary_key=True))
 
 
@@ -389,3 +390,7 @@ def _migrate_coordinator_connection(engine, connection) -> None:
     if 26 not in versions:
         EtsySalesRow.__table__.create(connection, checkfirst=True)
         connection.execute(MIGRATIONS.insert().values(version=26))
+    if 27 not in versions:
+        for model in (PublicationBatch, PublicationItem):
+            model.__table__.create(connection, checkfirst=True)
+        connection.execute(MIGRATIONS.insert().values(version=27))

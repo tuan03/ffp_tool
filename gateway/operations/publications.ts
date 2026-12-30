@@ -47,12 +47,13 @@ export function previewProductPublishAll(payload: unknown): { readonly preview: 
 }
 
 /** Discover current app/sales-channel publications, not market/B2B catalogs. */
-export async function executeProductPublishAll(store: StoreConfig, client: ShopifyGraphqlClient, payload: unknown): Promise<ProductPublicationResult> {
-  const productId = requireProductId(payload);
-  const excludeShopApp =
-    typeof payload === "object" && payload !== null && "excludeShopApp" in payload
-      ? Boolean((payload as { readonly excludeShopApp?: unknown }).excludeShopApp)
-      : false;
+export interface SalesChannel {
+  id: string;
+  name: string;
+  shop: boolean;
+}
+
+export async function listSalesChannels(store: StoreConfig, client: ShopifyGraphqlClient): Promise<SalesChannel[]> {
   const channels = new Map<string, PublicationPage["publications"]["nodes"][number]>();
   const cursors = new Set<string>();
   let after: string | undefined;
@@ -67,7 +68,59 @@ export async function executeProductPublishAll(store: StoreConfig, client: Shopi
     cursors.add(cursor);
     after = cursor;
   } while (true);
-  if (channels.size === 0) return { status: "failed", channels: [], error: "No accessible sales channels were found." };
+  return Array.from(channels.values(), ({ id, name }) => ({ id, name, shop: isShopAppPublicationName(name) }))
+    .sort((left, right) => left.id.localeCompare(right.id));
+}
+
+/** A single read checks the whole approved channel set, including negative Shop requirements. */
+export async function verifyDraftChannels(
+  store: StoreConfig, client: ShopifyGraphqlClient, productId: string, channels: readonly SalesChannel[],
+  hasCustomize: boolean, apply: boolean, expectedVersion?: string,
+): Promise<{
+  status: string; updatedAt: string; hasCustomize: boolean; published: boolean;
+  publicationStatus: "completed" | "partial"; publishedChannels: string[]; excludedChannels: string[];
+  failedChannels: { name: string; error: string }[];
+}> {
+  if (!channels.some(c => !hasCustomize || !c.shop)) throw new Error("NO_SALES_CHANNEL");
+  const declarations = channels.map((_, i) => "$p" + i + ":ID!").join(",");
+  const fields = channels.map((_, i) => "c" + i + ":publishedOnPublication(publicationId:$p" + i + ")").join(" ");
+  const document = "query DraftChannelState($id:ID!," + declarations + "){product(id:$id){status updatedAt " + fields + "}}";
+  const variables = { id: productId, ...Object.fromEntries(channels.map((c,i) => ["p" + i, c.id])) };
+  async function read() {
+    const { product } = await client.query<{product: Record<string,unknown> | null}>(store, document, variables);
+    if (product?.status !== "ACTIVE" || typeof product.updatedAt !== "string" ||
+      channels.some((_, i) => typeof product["c" + i] !== "boolean")) throw new Error("CHANNELS_UNVERIFIED");
+    return { updatedAt: product.updatedAt, states: channels.map((channel,i) => ({
+      ...channel, exclude: hasCustomize && channel.shop, live: product["c" + i] === true,
+    })) };
+  }
+  let snapshot = await read();
+  if (apply && expectedVersion && expectedVersion !== snapshot.updatedAt) throw new Error("DRAFT_CHANGED");
+  const changes = snapshot.states.filter(c => c.live === c.exclude).sort((a,b) => Number(b.exclude)-Number(a.exclude));
+  if (apply && changes.length) {
+    for (const channel of changes) {
+      await client.query(store, channel.exclude ? UNPUBLISH : PUBLISH, {
+        id: productId, publicationId: channel.id,
+      }, { isWrite: true });
+    }
+    snapshot = await read();
+  }
+  const failedChannels = snapshot.states.filter(c => c.live === c.exclude).map(c => ({
+    name: c.name, error: c.exclude ? "STILL_PUBLISHED" : "NOT_PUBLISHED",
+  }));
+  return {
+    hasCustomize, updatedAt: snapshot.updatedAt, status: "ACTIVE",
+    published: !failedChannels.length, publicationStatus: failedChannels.length ? "partial" : "completed",
+    publishedChannels: snapshot.states.filter(c => !c.exclude && c.live).map(c => c.name),
+    excludedChannels: snapshot.states.filter(c => c.exclude && !c.live).map(c => c.name), failedChannels,
+  };
+}
+
+export async function executeProductPublishAll(store: StoreConfig, client: ShopifyGraphqlClient, payload: unknown): Promise<ProductPublicationResult> {
+  const productId = requireProductId(payload);
+  const excludeShopApp = typeof payload === "object" && payload !== null && "excludeShopApp" in payload && Boolean(payload.excludeShopApp);
+  const channels = await listSalesChannels(store, client);
+  if (!channels.length) return { status: "failed", channels: [], error: "No accessible sales channels were found." };
   const outcomes: ProductPublicationResult["channels"][number][] = [];
   const excludedChannels: string[] = [];
   for (const channel of channels.values()) {

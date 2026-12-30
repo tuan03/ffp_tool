@@ -36,6 +36,7 @@ from .discovery_routes import install_discovery
 from .seo_cli_batch import SeoCli
 from .seo_cli_identity import verified_key
 from .seo_cli_routes import install_seo_cli
+from .publication_queue import run_publications
 from . import sales_collection
 from .shopify_family_verification import verify_shopify_family, verify_operator_cleared_seo
 from .image_profile_repository import ImageProfileRepository
@@ -471,6 +472,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                     pass
 
         task = asyncio.create_task(reap_loop())
+        publisher = asyncio.create_task(run_publications(seo_cli, stop))
         app.state.maintenance_task = task
         app.state.is_ready = True
         try:
@@ -478,7 +480,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
         finally:
             app.state.is_ready = False
             stop.set()
-            await asyncio.gather(task, return_exceptions=True)
+            await asyncio.gather(task, publisher, return_exceptions=True)
             if discovery_checks:
                 await asyncio.gather(*discovery_checks, return_exceptions=True)
             image_service.close()

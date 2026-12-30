@@ -61,7 +61,7 @@ export function salesTargets(
   ready: (gid: string) => boolean,
 ): { ids: string[]; blocked: number; remaining: number } {
   const available = rows.map((row) => row.gid).filter((gid) => selection.has(gid) && ready(gid));
-  return { ids: available.slice(0, 200), blocked: selection.size - available.length, remaining: Math.max(0, available.length - 200) };
+  return { ids: available, blocked: selection.size - available.length, remaining: 0 };
 }
 
 export function asinGroups(rows: readonly Pick<RankedDraft, "entries">[], missing: boolean): string[][] {

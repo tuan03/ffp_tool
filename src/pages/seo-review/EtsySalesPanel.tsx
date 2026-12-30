@@ -7,6 +7,9 @@ import type { EtsySalesHistory, EtsySalesRun, SalesMachine } from "../../modules
 
 import { proposedCount, salesTargets, selectTop } from "./amazon-sales";
 import type { SalesPanelProps } from "./AmazonSalesPanel";
+import { RankedSelection } from "./RankedSelection";
+import { selectionSpan } from "./draft-selection";
+import { useSalesSelection } from "./useSalesSelection";
 import { CopyProductId } from "./CopyProductId";
 import { SyncDatePicker } from "./SyncDatePicker";
 
@@ -48,9 +51,10 @@ export function EtsySalesPanel({
   const [filter, setFilter] = useState("all");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState(new Set<string>());
-  const [manual, setManual] = useState(new Map<string, boolean>());
+  const { selection: selected, setSelection: setSelected, manual, setManual, restore, change } =
+    useSalesSelection(store + ":etsy", run?.id);
   const lastNotice = useRef("");
+  const anchor = useRef("");
   const lock = useRef(false);
   const job = run?.collection;
   const running = job?.status === "running";
@@ -122,12 +126,12 @@ export function EtsySalesPanel({
   const notices = [
     warnings && warnings + " mẫu chưa đạt kiểm duyệt",
     targets.blocked && targets.blocked + " mẫu không khả dụng",
-    targets.remaining && targets.remaining + " mẫu chờ lượt đăng tiếp theo",
   ].filter(Boolean);
   const valid = /^(?:[1-9]\d?|100)$/.test(percent);
   const top = run && valid ? proposedCount(run.total, run.covered, Number(percent)) : 0;
   const lockedTop = rows.slice(0, top).filter((row) => !ready(row.gid)).length;
   const matches = rows.filter((row) => {
+    if (filter === "chosen" && !selected.has(row.gid)) return false;
     if (filter === "missing" && row.rank !== null) return false;
     if (filter === "top" && (!row.rank || row.rank > top)) return false;
     if (filter === "outside" && (!row.rank || row.rank <= top)) return false;
@@ -165,7 +169,8 @@ export function EtsySalesPanel({
         const next = action === "start"
           ? await client.create({ gids: scope[mode], scope: { ...filters, mode } })
           : await client.details(id ?? "");
-        clearSelection();
+        restore(next.id);
+        anchor.current = "";
         setFilter("all");
         setQuery("");
         setPage(1);
@@ -291,13 +296,16 @@ export function EtsySalesPanel({
         </p>}
         {manual.size > 0 && <p className={muted}>Chọn Top giữ các thay đổi thủ công. Bấm Bỏ chọn để đặt lại.</p>}
       </section>
-      <div className={panel + " flex flex-wrap items-center gap-2"}>
-        <strong>Đã chọn {selected.size}</strong>
-        <button type="button" className={button} onClick={clearSelection}>Bỏ chọn</button>
+      <RankedSelection key={run.id} rows={rows} filtered={matches} cards={cards} manual={manual} selection={selected}
+        disabled={blocked || running || pending} onTop={setSelected} onChange={change} />
+      <div className={panel + " sticky top-0 z-10 flex flex-wrap items-center gap-2"}>
+        <button type="button" className={button} onClick={() => { setFilter(filter === "chosen" ? "all" : "chosen"); setQuery(""); setPage(1); }}>
+          {filter === "chosen" ? "Xem toàn lô" : "Đã chọn"} ({selected.size})</button>
+        <button type="button" className={button} onClick={() => { clearSelection(); setFilter("all"); setPage(1); }}>Bỏ chọn</button>
         <div className="ml-auto">{agentPicker}</div>
         <button type="button" className={button + " text-blue-600"} disabled={blocked || !canAssign || !targets.ids.length}
           onClick={() => onAssign(rows.filter((r) => selected.has(r.gid) && ready(r.gid)).map((r) => r.gid))}>
-          Duyệt AI ({targets.ids.length + targets.remaining})</button>
+          Duyệt AI ({targets.ids.length})</button>
         <button type="button" className={button + " text-emerald-700 dark:text-emerald-300"} disabled={blocked || !targets.ids.length}
           onClick={() => onPublish(targets.ids, (ids) => toggle(ids, false))}>Đăng bán {targets.ids.length} mẫu</button>
         {notices.length > 0 && <p className="w-full text-xs text-amber-700 dark:text-amber-300">{notices.join(" · ")}</p>}
@@ -313,8 +321,13 @@ export function EtsySalesPanel({
             const card = cards.get(row.gid);
             const issue = row.listingId && job?.errors[row.listingId];
             return <tr key={row.gid} className="border-t border-slate-100 dark:border-slate-700">
-              <td><input type="checkbox" aria-label={"Chọn " + row.title} disabled={!card?.ready} checked={selected.has(row.gid)}
-                onChange={(event) => toggle([row.gid], event.target.checked)} /></td>
+              <td><input type="checkbox" aria-label={"Chọn " + row.title} disabled={!card?.ready && !selected.has(row.gid)} checked={selected.has(row.gid)}
+                onChange={event => {
+                  const start = (event.nativeEvent as MouseEvent).shiftKey ? anchor.current : "";
+                  const checked = event.target.checked;
+                  toggle(selectionSpan(matches, start, row.gid, gid => !checked || ready(gid)), checked);
+                  anchor.current = row.gid;
+                }} /></td>
               <td>{row.rank ?? "—"}</td>
               <td className="flex items-center gap-3 py-2 pr-3">
                 {card?.image && <img src={card.image} alt="" loading="lazy" className="size-14 rounded object-contain" />}

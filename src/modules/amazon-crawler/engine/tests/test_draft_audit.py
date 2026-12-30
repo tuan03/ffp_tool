@@ -1049,6 +1049,28 @@ class DraftWorkflowTests(unittest.TestCase):
             self.assertEqual(db.get(Draft, (self.store, self.gid)).status, "excluded")
             self.assertEqual(db.get(Draft, (self.store, gid2)).status, "excluded")
 
+    def test_legacy_publication_reconciliation_reads_channels_before_success(self):
+        from engine.distributed.draft_audit import Draft, decide
+
+        with self.service.sessions.begin() as db:
+            draft = db.get(Draft, (self.store, self.gid))
+            draft.intent = {"action": "publish", "requestId": "legacy"}
+            draft.status = "uncertain"
+            body = {"gid": self.gid, "action": "reconcile", "revision": draft.revision}
+        client = self.service.gateway.request
+        channels = [{"id": "p1", "name": "Online Store", "shop": False}]
+        card = {"id": self.gid, "status": "ACTIVE", "updatedAt": "v2", "hasCustomize": False}
+        client.side_effect = [
+            {"products": [card]}, {"channels": channels},
+            {"status": "ACTIVE", "publicationStatus": "partial", "published": False},
+            {"products": [card]}, {"channels": channels},
+            {"status": "ACTIVE", "publicationStatus": "completed", "published": True,
+             "publishedChannels": ["Online Store"]},
+        ]
+        self.assertEqual(decide(self.service, self.store, body, "op")["status"], "uncertain")
+        self.assertEqual(decide(self.service, self.store, body, "op")["status"], "excluded")
+        self.assertEqual(client.call_args.args[2]["channelAction"], "check")
+
     def test_publish_batch_skips_an_audit_changed_after_confirmation_preview(self):
         from engine.distributed.draft_audit import publish_drafts_batch
 
