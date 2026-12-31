@@ -3850,6 +3850,8 @@ class CoordinatorStore(CoordinatorObservability):
             if item is None or item.claimed_by != worker_id or item.status not in {"normalizing", "seo"}:
                 return False
             pipeline_result = dict(item.shopify_result or {})
+            if item.source_key.startswith("manual:"):
+                return False
             if pipeline_result.get("externalSeo") or pipeline_result.get("review"):
                 return False
             job = session.get(CrawlJob, item.job_id)
@@ -4920,7 +4922,7 @@ class CoordinatorStore(CoordinatorObservability):
                     status="synced",
                     shopify_product_id=str(shopify_result.get("productId") or "").strip() or None,
                 )
-            else:
+            elif not item.source_key.startswith("manual:"):
                 self._upsert_asin_registry(
                     session,
                     store_id=store_id,
@@ -4998,7 +5000,7 @@ class CoordinatorStore(CoordinatorObservability):
                     status="synced",
                     shopify_product_id=product_id or None,
                 )
-            else:
+            elif not item.source_key.startswith("manual:"):
                 self._upsert_asin_registry(
                     session,
                     store_id=store_id,
@@ -5143,6 +5145,7 @@ class CoordinatorStore(CoordinatorObservability):
                 CrawlJob.status.in_(["completed", "partial", "cancelled"]),
                 CrawlJob.completed_at.is_not(None),
                 CrawlJob.completed_at < cutoff,
+                ~CrawlJob.external_request_id.like("manual:%") | CrawlJob.external_request_id.is_(None),
             )).all())
             if job_ids:
                 protected_job_ids = set(session.scalars(select(CrawlProductItem.job_id).where(

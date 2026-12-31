@@ -266,7 +266,7 @@ export function filterEligibleCollections(
 }
 
 export function requiresProductClassification(job: GptSeoJob): boolean {
-  return (job.execution.source === "amazon" || job.execution.source === "etsy") && z.object({
+  return (job.execution.source === "amazon" || job.execution.source === "etsy" || job.execution.source === "manual") && z.object({
     crawlerClassificationMode: z.enum(["automatic", "manual"]),
   }).passthrough().safeParse(job.execution.originalSnapshot).success;
 }

@@ -177,7 +177,7 @@ export function createWorkerWorkflow(repository: SeoWorkerRepository, dependenci
       assertV2WorkerJob(job);
       const image = job.input.images.find(image => image.id === imageId);
       if (!image) throw new SeoWorkerError("IMAGE_NOT_FOUND");
-      const downloaded = await (dependencies.downloadImage ?? downloadProductImage)(image.url);
+      const downloaded = await (dependencies.downloadImage ?? downloadProductImage)(image.url, job.storeId);
       await repository.recordImage(token, lease, imageId, createHash("sha256").update(downloaded.bytes).digest("hex"));
       return downloaded;
     },

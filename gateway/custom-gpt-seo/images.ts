@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
@@ -9,7 +11,14 @@ export function verifyImageSignature(key: string, jobId: string, imageId: string
   return timingSafeEqual(Buffer.from(signImage(key, jobId, imageId, expires)), Buffer.from(signature));
 }
 /** Only established product CDNs are fetched; no arbitrary URL proxy or local file access. */
-export async function downloadProductImage(source: string): Promise<{ bytes: Buffer; contentType: string; extension: string }> {
+export async function downloadProductImage(source: string, storeId?: string): Promise<{ bytes: Buffer; contentType: string; extension: string }> {
+  const match = /^https:\/\/manual\.ffp\.invalid\/([A-Za-z0-9_-]{1,64})\/([a-f0-9]{32})\/([a-f0-9]{64}\.(jpg|png|webp))$/.exec(source);
+  if (match && storeId && match[1] === storeId) {
+    const bytes = await readFile(resolve(".runtime/manual-products", storeId, match[2], match[3]));
+    if (bytes.length > MAX_IMAGE_BYTES) throw new Error("Manual image too large");
+    const extension = match[4];
+    return { bytes, extension, contentType: extension === "jpg" ? "image/jpeg" : "image/" + extension };
+  }
   let url = new URL(source);
   const signal = AbortSignal.timeout(10_000);
   for (let redirect = 0; redirect <= 3; redirect++) {

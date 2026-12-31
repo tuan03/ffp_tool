@@ -13,6 +13,7 @@ export interface GptQueuePage {
 }
 
 export interface GptQueueFilters {
+  readonly manualOnly?: boolean;
   readonly signal?: AbortSignal;
   readonly statuses?: readonly GptSeoJob["status"][];
   readonly provider?: SeoProvider;
@@ -158,7 +159,7 @@ export function createCustomGptClient(fetcher: typeof fetch = fetch) {
     list: (storeId: string, offset = 0, filters: GptQueueFilters = {}) => {
       const statuses = filters.statuses?.length ? `&statuses=${encodeURIComponent(filters.statuses.join(","))}` : "";
       const provider = filters.provider ? `&provider=${encodeURIComponent(filters.provider)}` : "";
-      return request<GptQueuePage>(`jobs?offset=${offset}${statuses}${provider}`, storeId, undefined, filters.signal);
+      return request<GptQueuePage>(`jobs?offset=${offset}${statuses}${provider}${filters.manualOnly ? "&source=manual" : ""}`, storeId, undefined, filters.signal);
     },
     reviews: (storeId: string, offset = 0) => request<GptReviewPage>(`reviews?offset=${offset}`, storeId),
     job: (storeId: string, jobId: string) => request<GptSeoJob>(`job?jobId=${encodeURIComponent(jobId)}`, storeId),

@@ -1,3 +1,4 @@
+import { queueImageUrl } from "../queue-image-url";
 import { Link } from "react-router-dom";
 
 import { AppIcon } from "../../../../shared/components/AppIcon";
@@ -71,7 +72,7 @@ export function QueueJobDetail({ job, storeId, isBusy, canTransfer, onRetry, onT
 
     <details className="rounded-lg border border-slate-200 dark:border-slate-700">
       <summary className="cursor-pointer px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300">Ảnh sản phẩm ({job.input.images.length})</summary>
-      {job.input.images.length ? <div className="grid grid-cols-3 gap-3 border-t border-slate-200 p-4 dark:border-slate-700">{job.input.images.map((image, index) => <a key={image.id} href={image.url} target="_blank" rel="noreferrer" className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700"><img src={image.url} alt={`Ảnh sản phẩm ${index + 1}`} loading="lazy" className="h-32 w-full object-contain p-2" /></a>)}</div> : <p className="px-4 pb-4 text-xs text-slate-500 dark:text-slate-400">Sản phẩm này chưa có ảnh.</p>}
+      {job.input.images.length ? <div className="grid grid-cols-3 gap-3 border-t border-slate-200 p-4 dark:border-slate-700">{job.input.images.map((image, index) => <a key={image.id} href={queueImageUrl(image.url)} target="_blank" rel="noreferrer" className="overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700"><img src={queueImageUrl(image.url)} alt={`Ảnh sản phẩm ${index + 1}`} loading="lazy" className="h-32 w-full object-contain p-2" /></a>)}</div> : <p className="px-4 pb-4 text-xs text-slate-500 dark:text-slate-400">Sản phẩm này chưa có ảnh.</p>}
     </details>
 
     <details className="rounded-lg border border-slate-200 dark:border-slate-700"><summary className="cursor-pointer px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300">Dữ liệu kỹ thuật · checkpoint và kết quả</summary><pre className="max-h-96 overflow-auto border-t border-slate-200 p-4 text-xs leading-5 text-slate-600 dark:border-slate-700 dark:text-slate-400">{JSON.stringify({ checkpoints: job.checkpoints, result: job.result }, null, 2)}</pre></details>

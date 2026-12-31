@@ -119,7 +119,7 @@ export interface ShopifySyncProductInput {
   };
   readonly id?: string;
   readonly sourceKey?: string;
-  readonly sourcePlatform?: "amazon" | "etsy";
+  readonly sourcePlatform?: "amazon" | "etsy" | "manual";
   readonly amazonAsin?: string;
   readonly amazonParentAsin?: string;
   readonly etsyListingId?: string;

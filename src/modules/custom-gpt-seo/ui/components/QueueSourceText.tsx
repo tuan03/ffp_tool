@@ -1,6 +1,8 @@
 import { AmazonAsinText } from "../../../../shared/components/AmazonAsinLink";
 
 export function QueueSourceText({ text }: { readonly text: string }): React.JSX.Element {
+  if (/^manual:[a-f0-9]{32}$/.test(text)) return <button type="button" title="Sao chép mã tải lên"
+    className="text-blue-600" onClick={() => void navigator.clipboard.writeText(text)}>Tải lên · {text.slice(7, 15)}</button>;
   const listingId = /^etsy:(\d{6,20})$/i.exec(text)?.[1];
   if (!listingId) return <AmazonAsinText text={text} />;
 

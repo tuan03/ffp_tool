@@ -8,6 +8,7 @@ import type { ProductClassification } from "../gateway/seo-worker/product-classi
 import { createCategoryMetafieldService } from "../gateway/seo-worker/category-metafield-service";
 import { buildCategoryMetafieldWrites, revalidateCategoryMetafields } from "../gateway/seo-worker/category-metafields";
 import { buildGoogleShoppingMetafields, mergeMetafieldWrites } from "../gateway/seo-worker/google-shopping-metafields";
+import { downloadProductImage } from "../gateway/custom-gpt-seo/images";
 import { syncGoogleShoppingVariantMetafields } from "../gateway/seo-worker/google-shopping-variant-metafields";
 import { applyCustomizerAudit } from "../gateway/seo-worker/customizer-audit";
 import { startReviewImageUploadWorker } from "./review-image-upload-worker";
@@ -409,6 +410,7 @@ async function stageProcessedMedia(
   product: CrawlProduct,
   runner: ReturnType<typeof createModuleApiRunner>,
   proxyStoreId: string,
+  imageStoreId: string,
   requestPrefix: string,
   signal: AbortSignal,
 ): Promise<CrawlProduct> {
@@ -420,15 +422,16 @@ async function stageProcessedMedia(
       stagedMedia.push(media);
       continue;
     }
-    const content = await loadProcessedImage(media.processedFileToken, signal);
+    const uploaded = product.sourcePlatform === "manual" ? await downloadProductImage(media.url, imageStoreId) : undefined;
+    const content = uploaded?.bytes ?? await loadProcessedImage(media.processedFileToken, signal);
     const response = await runner({
       storeId: proxyStoreId,
       operation: "files.stageBinary",
       mode: "apply",
       requestId: `${requestPrefix}-image-${index + 1}-${media.processedFileToken.slice(0, 12)}`,
       payload: {
-        filename: `${media.processedFileToken}.jpg`,
-        mimeType: media.processedContentType || "image/jpeg",
+        filename: `${media.processedFileToken}.${uploaded?.extension ?? "jpg"}`,
+        mimeType: uploaded?.contentType || media.processedContentType || "image/jpeg",
         contentBase64: content.toString("base64"),
       },
     }) as ShopifyFilesStageBinaryResponse;
@@ -574,6 +577,7 @@ async function processClaim(
     if (cancellationController.signal.aborted) throw new PipelineCancelledError();
   };
   const isSyncStage = claim.stage === "sync" || claim.stage === "publish";
+  const isManual = claim.sourceKey.startsWith("manual:") && claim.product.sourcePlatform === "manual";
   const isEtsyClaim = claim.sourceKey.toLowerCase().startsWith("etsy:") || claim.product.sourcePlatform === "etsy";
   const targetStore = typeof claim.settings.storeId === "string" ? claim.settings.storeId : storeId;
   const gptBase = new URL("/api/v1/gpt-seo/admin/", gatewayUrl);
@@ -723,7 +727,7 @@ async function processClaim(
         });
         return;
       }
-      if (!isEtsyClaim) {
+      if (!isManual && !isEtsyClaim) {
         const blockers = productBlockers(claim.product);
         if (blockers.length > 0) {
           await failClaim(claim, workerId, new Error(blockers.join(" ")), {
@@ -762,14 +766,14 @@ async function processClaim(
         if (!storeProfile) throw new Error(`STORE_PROFILE_REQUIRED:${targetStore}`);
         if (claim.existingShopify?.productId) {
           await gptRequest("bind-product", {
-            source: isEtsyClaim ? "etsy" : "amazon",
+            source: isManual ? "manual" : isEtsyClaim ? "etsy" : "amazon",
             sourceIdentity: claim.sourceKey,
             productId: claim.existingShopify.productId,
           });
         }
         const externalJob = await gptRequest<GptSeoJob>("enqueue", {
             provider: "codex_mcp",
-            source: isEtsyClaim ? "etsy" : "amazon",
+            source: isManual ? "manual" : isEtsyClaim ? "etsy" : "amazon",
             sourceIdentity: claim.sourceKey,
             sourceRevision: claim.seoSourceRevision ?? claim.checksum,
             ...(claim.existingShopify?.productId ? { productId: claim.existingShopify.productId } : {}),
@@ -780,9 +784,9 @@ async function processClaim(
               ...baseNormalizedProduct,
               crawlerPipelineItemId: claim.id,
               crawlerUseProductProfiles: true,
-              crawlerGalleryOverlayVersion: 1,
+              ...(!isManual ? { crawlerGalleryOverlayVersion: 1 } : {}),
               crawlerProfileSlug: claim.settings.profileSlug ?? "default",
-              ...(!isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
+              ...(!isManual && !isEtsyClaim ? { crawlerCustomizerAuditVersion: 2 } : {}),
               crawlerClassificationMode: claim.settings.classificationMode ?? (isEtsyClaim ? "automatic" : "manual"),
             },
         });
@@ -1016,7 +1020,7 @@ async function processClaim(
           ? applyEtsyGalleryCatalog(baseNormalizedProduct, galleryJob?.checkpoints.analysis,
               galleryJob?.input.images.map(image => image.id) ?? [])
           : baseNormalizedProduct;
-        const reviewedProduct = isEtsyClaim ? catalogProduct : applyCustomizerAudit(catalogProduct, externalCustomizerAudit);
+        const reviewedProduct = isManual || isEtsyClaim ? catalogProduct : applyCustomizerAudit(catalogProduct, externalCustomizerAudit);
         const auditedProduct = applyPipelineProfile(reviewedProduct, profile);
         customProductType = profile.shopifyProductType;
         seoProduct = applySeoContentToCustomizationProduct(
@@ -1051,7 +1055,7 @@ async function processClaim(
         },
       };
       console.log(JSON.stringify({ taskId: claim.id, step: "seo-performance", ...seoSummary.performance }));
-      const imageProfileSlug = claim.settings.imageProfileSlug || "default";
+      const imageProfileSlug = isManual ? "manual" : claim.settings.imageProfileSlug || "default";
       await postJson(`/api/v1/internal/product-pipeline/${encodeURIComponent(claim.id)}/image-processing`, {
         workerId,
         normalizedProduct: seoProduct,
@@ -1061,7 +1065,13 @@ async function processClaim(
       const imageStartedAt = Date.now();
       let imageResponse: ImageProcessingResponse;
       try {
-        imageResponse = await postJson<ImageProcessingResponse>("/api/v1/internal/image-processing/process", {
+        imageResponse = isManual ? {
+          profile: { slug: "manual", enabled: false, revision: "1" },
+          processed: seoProduct.media?.length ?? 0,
+          product: { ...seoProduct, media: seoProduct.media?.map(media => ({
+            ...media, processedFileToken: media.id, processedUrl: media.url,
+          })) },
+        } : await postJson<ImageProcessingResponse>("/api/v1/internal/image-processing/process", {
           product: seoProduct,
           overlays: collectGalleryOverlays(galleryJob?.checkpoints.analysis, galleryJob?.input.images ?? []),
           profileSlug: imageProfileSlug,
@@ -1152,7 +1162,7 @@ async function processClaim(
       priceAddition,
       discountPercent,
       storeVendor,
-      ...(isEtsyClaim
+      ...(isManual ? { manualSourceKey: claim.sourceKey } : isEtsyClaim
         ? {
             etsyMetafieldSchemaVersion: 1,
             etsyPersonalizationProjection: preflightInput.etsyVariantProjection ?? null,
@@ -1202,6 +1212,7 @@ async function processClaim(
           shopifyProduct,
           runner,
           effectiveProxyStoreId,
+          claimStoreId,
           syncRequestPrefix,
           cancellationController.signal,
         );
@@ -1425,7 +1436,7 @@ async function processClaim(
       await bindExternalSeoProduct(
         {
           storeId: claimStoreId,
-          source: isEtsyClaim ? "etsy" : "amazon",
+          source: isManual ? "manual" : isEtsyClaim ? "etsy" : "amazon",
           sourceIdentity: claim.sourceKey,
           productId: existingProductId,
         },

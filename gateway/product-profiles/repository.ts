@@ -85,7 +85,7 @@ export function compileProfileVariants(
       : undefined;
     return {
       id: `${presetTag}:${variant.code}`,
-      sku: `AMZ-${token}-${suffix}`,
+      sku: sourceId.startsWith("manual:") ? `FFP-${token.slice(7)}-${suffix}` : `AMZ-${token}-${suffix}`,
       sourceAsin: null,
       options: { ...variant.options },
       price: {

@@ -434,7 +434,7 @@ export function createWorkerWorkflowEngine(
     while (cursor < unviewed.length) {
       const current = unviewed[cursor];
       if (!current) break;
-      const downloaded = await downloader(current.url);
+      const downloaded = await downloader(current.url, job.storeId);
       const base64 = downloaded.bytes.toString("base64");
       if (loadedImages.length > 0 && accumulatedBase64Bytes + base64.length > MAX_INLINE_IMAGE_BASE64_BYTES) {
         break;
@@ -569,6 +569,10 @@ export function createWorkerWorkflowEngine(
           firstImageId: job.input.images[0]?.id || "image-1",
           remainingImageIds,
           ...(variantOptions.length > 0 ? { variantOptions } : {}),
+          ...(job.execution.source === "manual" && isRecord(job.execution.originalSnapshot) ? {
+            designBrief: job.execution.originalSnapshot.designBrief,
+            selectedProfile: activeProductProfiles.find(profile => profile.profileKey === presetKey)?.displayName,
+          } : {}),
           ...(productProfileCatalog ? { productProfileCatalog } : {}),
           ...(sourceBreadcrumb ? { sourceBreadcrumb } : {}),
           ...(nivBibleHints ? { nivBibleHints } : {}),
@@ -816,7 +820,7 @@ export function createWorkerWorkflowEngine(
       }
       if (!catalog) throw new SeoWorkerError("CLASSIFICATION_CATALOG_UNAVAILABLE");
 
-      const effectiveAuditStatus = lockedCustomizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
+      const effectiveAuditStatus = job.execution.source === "manual" ? "verified_static" : lockedCustomizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
       const fixedProductType = resolvedProductProfile?.shopifyProductType;
       const isPersonalized = effectiveAuditStatus === "verified_custom";
 
@@ -1123,6 +1127,12 @@ export function createWorkerWorkflowEngine(
 
       const isCover = resolvedProductProfile?.profileKey === COVER_KEY;
       const isNiv = resolvedProductProfile?.profileKey === NIV_KEY;
+      if (isNiv && latestJob.execution.source === "manual") {
+        return stopForProfileProblem(token, lease, latestJob, {
+          code: "PROFILE_PERSONALIZATION_CONFLICT", mutationKey, requestId: effectiveRequestId,
+          instructions: "NIV engraving requires a personalization form. Manual uploads do not yet support it.",
+        });
+      }
       if (isNiv && !supportsEngravedBible(snapshot, preparedAnalysis)) {
         return stopForProfileProblem(token, lease, latestJob, {
           code: "NIV_EDITION_UNCERTAIN", mutationKey, requestId: effectiveRequestId,
@@ -1142,7 +1152,7 @@ export function createWorkerWorkflowEngine(
           && !isRecord(snapshot.customizationAuditSource)) {
           throw new Error("PROFILE_PERSONALIZATION_CONFLICT");
         }
-        customizerAudit = compileCustomizerGraph(latestJob, input.customizerAssessment, resolvedProductProfile ?? false);
+        customizerAudit = latestJob.execution.source === "manual" ? undefined : compileCustomizerGraph(latestJob, input.customizerAssessment, resolvedProductProfile ?? false);
       } catch (error) {
         const code = error instanceof Error ? error.message : "";
         if (code !== "PROFILE_PERSONALIZATION_CONFLICT" && code !== "NIV_ENGRAVING_OPTIONS_UNSUPPORTED") throw error;
@@ -1307,7 +1317,7 @@ export function createWorkerWorkflowEngine(
       const etsySource = latestJob.execution.source === "etsy"
         ? extractEtsySeoContext(latestJob.execution.originalSnapshot)
         : undefined;
-      const personalizationVerdict = customizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
+      const personalizationVerdict = latestJob.execution.source === "manual" ? "verified_static" : customizerAudit?.auditStatus ?? etsySource?.personalization.auditStatus;
       const walletPolicy = walletContext(latestJob, resolvedProductProfile);
 
       const stepResult: StepExecutionResult = {
@@ -1332,6 +1342,7 @@ export function createWorkerWorkflowEngine(
             }),
           },
           authoringContext: {
+            ...(latestJob.execution.source === "manual" && isRecord(snapshot) ? { designBrief: snapshot.designBrief } : {}),
             excludedLiteralTexts,
             ...(personalizationVerdict ? { personalizationVerdict } : {}),
             ...(resolvedProductProfile ? {

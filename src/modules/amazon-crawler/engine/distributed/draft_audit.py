@@ -425,6 +425,8 @@ def _describe_variants(variants):
 
 def _extract_source_identity(row):
     raw_source = str(row.source or "").strip()
+    if raw_source.startswith("manual:"):
+        return "manual", raw_source[7:]
     if raw_source.lower().startswith("etsy:"):
         listing_id = raw_source.split(":", 1)[1].strip()
         if re.fullmatch(r"\d{6,20}", listing_id):
@@ -1347,7 +1349,7 @@ def install_audit(router, service, operator):
             rows = db.execute(draft_sources(store).order_by(Draft.synced.desc(), Draft.gid))
             public = [public_row(*row) for row in rows]
             legacy = {row["gid"]: row for row in public
-                      if not row["source"].lower().startswith(("amazon:", "etsy:"))}
+                      if not row["source"].lower().startswith(("amazon:", "etsy:", "manual:"))}
             if legacy:
                 query = select(Draft.gid, Draft.snapshot["variants"]).where(
                     Draft.store == store, Draft.gid.in_(legacy.keys()))

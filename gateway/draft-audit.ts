@@ -62,7 +62,7 @@ export function hasProductCustomize(customize: string | null | undefined): boole
 const variantSetSchema = z
   .object({
     presetId: z.string().min(1).max(120),
-    sourcePlatform: z.enum(["amazon", "etsy"]),
+    sourcePlatform: z.enum(["amazon", "etsy", "manual"]),
     sourceId: z.string().min(1).max(80),
     productOptions: z
       .array(
@@ -153,8 +153,9 @@ export function buildDraftVariantSetInput(variantSet: z.infer<typeof variantSetS
     })),
   }));
   const cleanSourceId = variantSet.sourceId.trim();
-  const assigned =
-    variantSet.sourcePlatform === "etsy" && /^\d{6,20}$/.test(cleanSourceId)
+  const assigned = variantSet.sourcePlatform === "manual"
+    ? baseVariants.map((variant, index) => ({ ...variant, sku: `FFP-${cleanSourceId.toUpperCase()}-V${index + 1}` }))
+    : variantSet.sourcePlatform === "etsy" && /^\d{6,20}$/.test(cleanSourceId)
       ? assignEtsyVariantSkus(baseVariants.map((variant) => ({ listingId: cleanSourceId, variant })))
       : assignAmazonVariantSkus(
           baseVariants.map((variant) => ({

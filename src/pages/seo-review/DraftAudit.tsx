@@ -338,7 +338,7 @@ export function DraftAudit({
   const [origin, setOrigin] = useState(() => {
     try {
       const saved = localStorage.getItem(sourceKey);
-      return saved === "amazon" || saved === "etsy" ? saved : "";
+      return saved === "manual" || saved === "amazon" || saved === "etsy" ? saved : "";
     } catch { return ""; }
   });
   const [salesSource, setSalesSource] = useState<"amazon" | "etsy">("amazon");
@@ -1469,7 +1469,7 @@ export function DraftAudit({
                       className="text-blue-600 hover:underline">{sourceId}</a>
                     <CopyProductId listingId={sourceId} />
                   </> : missingChild ? <span>Chưa có ASIN mẫu</span> : <>
-                    <AmazonAsinLink asin={sourceId} amazon={isAmazon} />
+                    {row.source.startsWith("manual:") ? "Tải lên · " + sourceId.slice(0, 8) : <AmazonAsinLink asin={sourceId} amazon={isAmazon} />}
                     {isAmazon && <CopyProductId asin={sourceId} />}
                   </>}
                 </span>
@@ -1776,7 +1776,7 @@ export function DraftAudit({
         </fieldset>
       {!isSalesOpen && <>
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Nguồn Draft">
-        {([["", "Tất cả"], ["amazon", "Amazon"], ["etsy", "Etsy"]] as const).map(([key, label]) => (
+        {([["", "Tất cả"], ["amazon", "Amazon"], ["etsy", "Etsy"], ["manual", "Tải lên"]] as const).map(([key, label]) => (
           <button key={label} type="button" aria-pressed={origin === key} disabled={busy}
             onClick={() => { if (origin !== key) changeOrigin(key); }}
             className={"rounded-lg border px-3 py-1.5 text-sm font-medium " + (origin === key

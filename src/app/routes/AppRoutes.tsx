@@ -5,6 +5,7 @@ import { amazonCrawlerCoordinatorUrl, environment } from "../../config/environme
 import { agentInstallServerUrl } from "../../config/agent-install-url";
 import { createSeoPerformanceRoutes, getSeoPerformanceClient } from "../../modules/seo-performance";
 import { createAdsIntelligenceRoutes, getAdsIntelligenceClient } from "../../modules/ads-intelligence";
+import { ManualProductPage } from "../../pages/ManualProductPage";
 import { createCustomGptClient, createCustomGptSeoRoutes, getCustomGptClient } from "../../modules/custom-gpt-seo";
 import { AppLayout } from "../../layouts/AppLayout";
 import { amazonCrawlerRoutes, getShopifyAsinFilter, getEtsyCrawlerClient } from "../../modules/amazon-crawler";
@@ -557,6 +558,7 @@ export function AppRoutes({
           ...distributedCrawlerRoutes,
           ...podRoutes,
           ...autoSeoRoutes,
+          { path: "manual-product", element: <ManualProductPage client={getCustomGptClient(environment)} base={amazonCrawlerCoordinatorUrl} /> },
           ...createCustomGptSeoRoutes(getCustomGptClient(environment)),
           {
             path: "review-studio",

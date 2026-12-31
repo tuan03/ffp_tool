@@ -15,6 +15,7 @@ interface NavigationDestination {
 export const NAVIGATION_GROUPS: readonly { readonly label: string; readonly destinations: readonly NavigationDestination[] }[] = [
   { label: "Thu thập & sản phẩm", destinations: [
     { path: "/amazon-crawler", label: "Distributed Crawler", icon: "crawler" },
+    { path: "/manual-product", label: "Tạo sản phẩm", icon: "image" },
     { path: "/pinterest-pod", label: "Pinterest POD Studio", icon: "image" },
     { path: "/customization", label: "Customizer", icon: "settings" },
   ] },

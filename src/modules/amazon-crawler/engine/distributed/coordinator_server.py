@@ -446,6 +446,7 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
                 loop_time = asyncio.get_running_loop().time()
                 if loop_time >= next_cleanup_at:
                     next_cleanup_at = loop_time + 60
+                    await run_maintenance_step("manual_uploads", clean_manual_uploads)
                     await run_maintenance_step("cleanup_telemetry", store.cleanup_telemetry, timeout=60.0)
                     await run_maintenance_step(
                         "cleanup_history",
@@ -488,6 +489,8 @@ def create_coordinator_app(*, database_url: str | None = None, create_schema: bo
 
     app = FastAPI(title="FFP Amazon Crawler Coordinator", version="1.0.0", lifespan=lifespan)
 
+    from .manual_products import clean_manual_uploads, install_manual_products
+    install_manual_products(app, store)
     app.state.store = store
     app.state.connection_manager = manager
     app.state.image_processing_service = image_service

@@ -9,6 +9,7 @@ import type { QueueRetryOutcome } from "../../src/modules/custom-gpt-seo";
 const LEASE_MS = 30 * 60_000;
 const DEFAULT_SETTINGS: GptSeoSettings = { provider: "gemini", batchSize: 5, version: 1, language: "en-US", instructions: "Use only grounded product facts. Never invent certifications, materials or performance claims." };
 export interface QueueListFilters {
+  readonly manualOnly?: boolean;
   readonly statuses?: readonly GptJobStatus[];
   readonly provider?: SeoProvider;
 }
@@ -131,6 +132,7 @@ export class CustomGptQueue {
     const statuses = [...new Set(filters.statuses ?? [])];
     const conditions = ["store_id=?", "status!='CANCELLED'", "COALESCE(json_extract(payload,'$.queueArchivedAt'),'')=''"];
     const parameters: Array<string | number> = [storeId];
+    if (filters.manualOnly) conditions.push("json_extract(payload,'$.source')='manual'");
     if (filters.provider) {
       conditions.push("provider=?");
       parameters.push(filters.provider);
@@ -147,6 +149,7 @@ export class CustomGptQueue {
     const statuses = [...new Set(filters.statuses ?? [])];
     const conditions = ["store_id=?", "status!='CANCELLED'", "COALESCE(json_extract(payload,'$.queueArchivedAt'),'')=''"];
     const parameters: string[] = [storeId];
+    if (filters.manualOnly) conditions.push("json_extract(payload,'$.source')='manual'");
     if (filters.provider) {
       conditions.push("provider=?");
       parameters.push(filters.provider);

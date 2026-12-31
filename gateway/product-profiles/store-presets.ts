@@ -301,6 +301,7 @@ export function productProfilePresetKey(
   analysis?: unknown,
   viewedIds: readonly string[] = [],
 ): string | undefined {
+  if (source === "manual" && isRecord(snapshot) && typeof snapshot.preset === "string") return snapshot.preset;
   if ((source !== "amazon" && source !== "etsy") || !isRecord(snapshot)) return undefined;
   const preset = snapshot.preset;
   if (typeof preset !== "string") return undefined;

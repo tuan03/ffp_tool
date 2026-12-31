@@ -37,7 +37,7 @@ function required(value: unknown, name: string): string {
 }
 const JOB_STATUSES: readonly GptJobStatus[] = ["PENDING", "IN_PROGRESS", "WAITING_INPUT", "VALIDATING", "NEEDS_CHANGES", "REVIEW_READY", "FAILED", "CANCELLED"];
 const SEO_PROVIDERS: readonly SeoProvider[] = ["gemini", "custom_gpt", "codex_mcp"];
-function parseJobFilters(url: URL): { readonly statuses?: readonly GptJobStatus[]; readonly provider?: SeoProvider } {
+function parseJobFilters(url: URL): { readonly manualOnly?: boolean; readonly statuses?: readonly GptJobStatus[]; readonly provider?: SeoProvider } {
   const rawStatuses = url.searchParams.get("statuses") ?? url.searchParams.get("status");
   const statuses = rawStatuses
     ? [...new Set(rawStatuses.split(",").filter((status): status is GptJobStatus => JOB_STATUSES.includes(status as GptJobStatus)))]
@@ -46,6 +46,7 @@ function parseJobFilters(url: URL): { readonly statuses?: readonly GptJobStatus[
   const rawProvider = url.searchParams.get("provider");
   if (rawProvider && !SEO_PROVIDERS.includes(rawProvider as SeoProvider)) throw new Error("Invalid queue provider filter");
   return {
+    ...(url.searchParams.get("source") === "manual" ? { manualOnly: true } : {}),
     ...(statuses && statuses.length > 0 ? { statuses } : {}),
     ...(rawProvider ? { provider: rawProvider as SeoProvider } : {}),
   };
@@ -215,7 +216,7 @@ export function createCustomGptHandler(options: CustomGptHandlerOptions) {
           if (!image) throw new Error("Image not found");
           isDownloadingImage = true;
           try {
-            const downloaded = await downloadProductImage(image.url);
+            const downloaded = await downloadProductImage(image.url, storeId);
             res.setHeader("Content-Type", downloaded.contentType);
             res.setHeader("Content-Disposition", `${isAdmin ? "attachment" : "inline"}; filename="${job.id}-${String(imageId).replace(/[^a-zA-Z0-9_-]/g, "_")}.${downloaded.extension}"`);
             res.setHeader("Cache-Control", route === "public-image" ? "public, max-age=300" : "private, no-store");
@@ -286,10 +287,10 @@ export function createCustomGptHandler(options: CustomGptHandlerOptions) {
         case "admin/job": result = (await queue.get(storeId, jobId)); break;
         case "admin/enqueue": {
           const source = body.source;
-          if (source !== "amazon" && source !== "etsy" && source !== "auto_seo") throw new Error("Invalid source");
+          if (source !== "manual" && source !== "amazon" && source !== "etsy" && source !== "auto_seo") throw new Error("Invalid source");
           const storeSettings = await queue.settings(storeId);
           const requestedProvider = body.provider;
-          if (requestedProvider !== undefined && ((source !== "amazon" && source !== "etsy") || requestedProvider !== "codex_mcp")) {
+          if (requestedProvider !== undefined && ((source !== "manual" && source !== "amazon" && source !== "etsy") || requestedProvider !== "codex_mcp")) {
             throw new Error("Only Amazon or Etsy crawler jobs may override the provider to codex_mcp");
           }
           const provider = requestedProvider === "codex_mcp" ? requestedProvider : storeSettings.provider;
@@ -346,7 +347,7 @@ export function createCustomGptHandler(options: CustomGptHandlerOptions) {
           break;
         }
         case "admin/bind-product": {
-          const bindSource = body.source === "etsy" ? "etsy" : body.source === "amazon" ? "amazon" : undefined;
+          const bindSource = body.source === "manual" ? "manual" : body.source === "etsy" ? "etsy" : body.source === "amazon" ? "amazon" : undefined;
           await bindExternalSeoProduct({ storeId, sourceIdentity: required(body.sourceIdentity, "sourceIdentity"), productId: required(body.productId, "productId"), ...(bindSource ? { source: bindSource } : {}) });
           result = { bound: true }; break;
         }

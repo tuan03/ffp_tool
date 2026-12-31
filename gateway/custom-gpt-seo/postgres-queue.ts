@@ -313,6 +313,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
     const statuses = [...new Set(filters.statuses ?? [])];
     const conditions = ["j.store_id=?", "j.status!='CANCELLED'", "COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''"];
     const parameters: Array<string | number> = [storeId];
+    if (filters.manualOnly) conditions.push("j.payload::jsonb->>'source'='manual'");
     if (filters.provider) {
       conditions.push("j.provider=?");
       parameters.push(filters.provider);
@@ -336,6 +337,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
     const statuses = [...new Set(filters.statuses ?? [])];
     const conditions = ["j.store_id=?", "j.status!='CANCELLED'", "COALESCE(j.payload::jsonb->>'queueArchivedAt','')=''"];
     const parameters: string[] = [storeId];
+    if (filters.manualOnly) conditions.push("j.payload::jsonb->>'source'='manual'");
     if (filters.provider) {
       conditions.push("j.provider=?");
       parameters.push(filters.provider);
@@ -818,7 +820,7 @@ export class PostgresCustomGptQueue implements SeoQueue {
       // Amazon crawler products are published as a complete product by the
       // Coordinator pipeline. The SEO publisher only updates an existing
       // Shopify product, so its store-wide gate does not apply to this source.
-      const isCrawlerProductSync = job.source === "amazon" || job.source === "etsy";
+      const isCrawlerProductSync = job.source === "amazon" || job.source === "etsy" || job.source === "manual";
       if (!isCrawlerProductSync && (await this.versioning.getStoreFlags(storeId)).writeEnabled) {
         throw new Error("BACKEND_PUBLISH_REQUIRED: versioning-enabled stores cannot use the browser publisher");
       }

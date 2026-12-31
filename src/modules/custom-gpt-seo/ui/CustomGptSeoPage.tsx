@@ -113,6 +113,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
   const [selectedJob, setSelectedJob] = useState<GptSeoJob | null>(null);
   const [query, setQuery] = useState("");
   const [statusGroup, setStatusGroup] = useState<QueueStatusGroup>("all");
+  const [manualOnly, setManualOnly] = useState(searchParams.get("source") === "manual");
   const [providerFilter, setProviderFilter] = useState<QueueProviderFilter>("all");
   const refreshGeneration = useRef(0);
   const viewingStore = useRef(storeId);
@@ -168,7 +169,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     try {
       const nextQueue = await client.list(storeId, offset, {
         signal: controller.signal,
-        statuses: getStatusesForGroup(statusGroup),
+        manualOnly, statuses: getStatusesForGroup(statusGroup),
         ...(providerFilter === "all" ? {} : { provider: providerFilter }),
       });
       if (generation !== refreshGeneration.current) return;
@@ -202,7 +203,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       if (!isBackground && generation === refreshGeneration.current && !controller.signal.aborted) setHasQueueLoadError(true);
       throw error;
     }
-  }, [client, offset, providerFilter, statusGroup, storeId]);
+  }, [client, offset, manualOnly, providerFilter, statusGroup, storeId]);
   const latestRefresh = useRef(refresh);
   latestRefresh.current = refresh;
   const bulkRetry = useQueueBulkRetry({ client, storeId,
@@ -224,7 +225,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
     },
   });
   const isInteractionBusy = isBusy || bulkRetry.isRunning;
-  useEffect(() => { setSelectedRows(new Map()); }, [storeId, providerFilter, statusGroup, query]);
+  useEffect(() => { setSelectedRows(new Map()); }, [storeId, manualOnly, providerFilter, statusGroup, query]);
   useEffect(() => () => { storeGeneration.current += 1; }, []);
 
   useEffect(() => {
@@ -635,7 +636,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
       </div>
 
       <section id="queue-list-title" className="scroll-mt-20 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900" aria-label="Sản phẩm trong hàng đợi">
-        <CliQueuePanel key={storeId} store={storeId} query={query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError} refreshToken={cliRefreshToken}
+        <CliQueuePanel key={storeId} store={storeId} query={manualOnly ? "manual:" : query} selected={selectedCliJobs} selectionCount={selectedRows.size} isQueueBusy={isInteractionBusy || hasQueueLoadError} refreshToken={cliRefreshToken}
           onStarted={handleCliStarted} onAssignments={handleAssignments} onClearSelection={() => setSelectedRows(new Map())}
           onProgress={() => { void refresh(true).catch(() => undefined); }}
           mode={(providerFilter === "all" || providerFilter === "codex_mcp") && (statusGroup === "waiting" || statusGroup === "all") ? "waiting" :
@@ -675,6 +676,10 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                     />
                   </label>
 
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={manualOnly} disabled={bulkRetry.isRunning}
+                      onChange={event => { setOffset(0); setManualOnly(event.target.checked); }} />Chỉ ảnh tải lên
+                  </label>
                   <label>
                     <span className="sr-only">Lọc AI xử lý</span>
                     <select
@@ -726,7 +731,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
                   )}
                   <button
                     type="button"
-                    disabled={isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
+                    disabled={manualOnly || isInteractionBusy || hasQueueLoadError || deletableCountInScope === 0}
                     title={!canClearCurrentView ? "Không thể xóa nhóm trạng thái đang xử lý hoặc đã hủy" : undefined}
                     onClick={() => void handleClearQueue()}
                     className={`shrink-0 ${DANGER_BUTTON_CLASS_NAME}`}
@@ -738,7 +743,7 @@ export function CustomGptSeoPage({ client }: { readonly client: CustomGptClient 
               </div>
 
               {statusGroup === "attention" && <QueueBulkRetryControls selectedCount={selectedRetryJobIds.length} totalCount={queue?.filteredCount === undefined ? undefined : Math.max(0, queue.filteredCount - assignedInFilter)}
-                isDisabled={isBusy || retryingJobIds.size > 0 || deletingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={Boolean(query.trim())}
+                isDisabled={isBusy || retryingJobIds.size > 0 || deletingJobIds.size > 0 || hasQueueLoadError} hasPageSearch={manualOnly || Boolean(query.trim())}
                 isRunning={bulkRetry.isRunning} run={bulkRetry.run} error={bulkRetry.error}
                 onSelected={() => void bulkRetry.start(selectedRetryJobIds)} onAll={() => void bulkRetry.start()}
                 onResume={() => void bulkRetry.resume()} onStop={bulkRetry.stop} />}

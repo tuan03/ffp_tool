@@ -424,7 +424,7 @@ export function fromCustomizationNormalizerProduct(
       : isEtsy && etsyListingId
       ? `etsy:${etsyListingId}`
       : product.id,
-    sourcePlatform: isEtsy ? "etsy" : "amazon",
+    sourcePlatform: product.sourcePlatform === "manual" ? "manual" : isEtsy ? "etsy" : "amazon",
     amazonAsin,
     amazonParentAsin,
     etsyListingId,

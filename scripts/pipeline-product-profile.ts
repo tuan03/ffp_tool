@@ -1,6 +1,6 @@
 import { productProfilePresetKey } from "../gateway/product-profiles";
 import { normalizeProfileForm } from "../gateway/product-profiles/profile-form";
-import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
+import { isNotebookProfile, BAG_KEY, COVER_KEY, isFixedPreaureumProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
 import { salesPolicySchema } from "../gateway/product-profiles/types";
 
 import type { SalesPolicy } from "../gateway/product-profiles/types";
@@ -14,7 +14,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function applyPipelineProfile(
   product: CrawlProduct, profile: ReturnType<typeof readFinalizationProfile>,
 ): CrawlProduct {
-  const source = product.sourcePlatform === "etsy" ? "etsy" : "amazon";
+  const source = product.sourcePlatform === "manual" ? "manual" : product.sourcePlatform === "etsy" ? "etsy" : "amazon";
   const locked = productProfilePresetKey(source, product);
   const selected = productProfilePresetKey(source, { preset: profile.profileKey });
   const pending = product.productProfileResolution === "pending_ai" && !locked;
@@ -22,7 +22,10 @@ export function applyPipelineProfile(
     && product.etsyPriceProfile === "chillgen" && selected?.startsWith("chillgen_");
   const deferredBag = pending && (source !== "etsy" || product.etsyPriceProfile === "preaurem")
     && (selected === BAG_KEY || selected === WALLET_KEY);
-  if (locked !== selected && !deferredBag && !deferredRug) {
+  const related = source === "manual" && locked && selected &&
+    ((isNotebookProfile(locked) && isNotebookProfile(selected)) ||
+      ([BAG_KEY, WALLET_KEY].includes(locked) && [BAG_KEY, WALLET_KEY].includes(selected)));
+  if (!related && locked !== selected && !deferredBag && !deferredRug) {
     throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
   }
   const dimensions = Object.fromEntries(profile.optionOrder.map(name => [
@@ -40,7 +43,7 @@ export function applyPipelineProfile(
         dimensions, complete: true, expectedCount: profile.variants.length, discoveredCount: profile.variants.length,
       },
     } : {}),
-    preset: locked ?? selected ?? profile.variants[0]?.metadata.preset,
+    preset: source === "manual" ? selected : locked ?? selected ?? profile.variants[0]?.metadata.preset,
     profileKey: profile.profileKey, profileSalesPolicy: profile.salesPolicy,
     productProfileResolution: "resolved", productType: profile.shopifyProductType, optionOrder: profile.optionOrder,
   };

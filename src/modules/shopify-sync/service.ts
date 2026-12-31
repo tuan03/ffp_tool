@@ -168,8 +168,14 @@ export function prepareShopifySyncProduct(product: ShopifySyncProductInput): Sho
       etsyListingUrl,
     };
   }
-  requireAmazonAsin(prepared.amazonAsin, "custom.amazon_asin");
-  requireAmazonAsin(prepared.amazonParentAsin, "custom.amazon_parent_asin");
+  if (prepared.sourcePlatform === "manual") {
+    if (!/^manual:[a-f0-9]{32}$/.test(prepared.sourceKey ?? "") || prepared.customization) {
+      throw new Error("Manual uploads require a valid source key and no customization form.");
+    }
+  } else {
+    requireAmazonAsin(prepared.amazonAsin, "custom.amazon_asin");
+    requireAmazonAsin(prepared.amazonParentAsin, "custom.amazon_parent_asin");
+  }
   validateAeoInput(prepared.aeo);
   if (prepared.customizerAuditStatus === "verified_static" && prepared.customization) {
     throw new Error("verified_static products must not retain customization JSON.");
@@ -470,8 +476,8 @@ export async function syncSingleProduct(
       if (!gateway.getVariantLimits) throw new Error("ETSY_PERSONALIZATION_LIMITS_REQUIRED: Cần đọc giới hạn Shopify trước khi sync.");
       validateEtsyVariantLimits(product, await gateway.getVariantLimits());
     }
-    const amazonAsin = isEtsy ? undefined : requireAmazonAsin(product.amazonAsin, "custom.amazon_asin");
-    const amazonParentAsin = isEtsy
+    const amazonAsin = isEtsy || product.sourcePlatform === "manual" ? undefined : requireAmazonAsin(product.amazonAsin, "custom.amazon_asin");
+    const amazonParentAsin = isEtsy || product.sourcePlatform === "manual"
       ? undefined
       : requireAmazonAsin(product.amazonParentAsin, "custom.amazon_parent_asin");
     const etsyListingId = isEtsy ? requireEtsyListingId(product) : undefined;
