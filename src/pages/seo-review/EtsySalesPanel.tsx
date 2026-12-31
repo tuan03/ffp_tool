@@ -5,7 +5,7 @@ import { notifyUser } from "../../shared/utils";
 
 import type { EtsySalesHistory, EtsySalesRun, SalesMachine } from "../../modules/amazon-crawler";
 
-import { proposedCount, salesTargets, selectTop } from "./amazon-sales";
+import { proposedCount, salesTargets, selectTop, shouldRefreshSalesMachines } from "./amazon-sales";
 import type { SalesPanelProps } from "./AmazonSalesPanel";
 import { RankedSelection } from "./RankedSelection";
 import { selectionSpan } from "./draft-selection";
@@ -25,11 +25,11 @@ const messages: Record<string, string> = {
   HEYETSY_MISSING: "Mở Chrome và kiểm tra tiện ích HeyEtsy trên listing Etsy.",
   CHROME_PROFILE: "Mở đúng profile Chrome đã lưu trong Windows Agent.",
   USER_CHECK: "Hoàn tất xác minh Etsy trên máy đã chọn.",
-  WINDOW_NOT_ACTIVE: "Đưa cửa sổ Chrome đã chọn lên trước rồi tiếp tục.",
+  WINDOW_NOT_ACTIVE: "Agent không còn truy cập được tab Etsy. Mở đúng cửa sổ Chrome rồi bấm Tiếp tục.",
   DISCONNECTED: "Agent mất kết nối. Các listing đã nhận được giữ lại.",
   AGENT_BUSY: "Máy đang bận tác vụ Chrome.",
   TIMEOUT: "HeyEtsy chưa tải xong.",
-  NO_DATA: "Chưa xác định được đơn 24h.",
+  NO_DATA: "Chưa đủ dữ liệu xếp hạng.",
 };
 
 export function EtsySalesPanel({
@@ -60,6 +60,7 @@ export function EtsySalesPanel({
   const running = job?.status === "running";
   const visible = view !== "background";
   const runId = run?.id;
+  const machineKey = destination || (view === "results" && job ? job.agent + "/" + job.profile : "");
   const challenge = running && job.waitingCaptcha ? runId + "/" + job.completed : "";
 
   useEffect(() => {
@@ -73,6 +74,21 @@ export function EtsySalesPanel({
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function loadMachines() {
+      try {
+        const list = await client.machines();
+        if (cancelled) return;
+        setMachines(list);
+        setConnectionError("");
+        if (!shouldRefreshSalesMachines(list, machineKey)) return;
+      } catch {
+        if (cancelled) return;
+        setMachines([]);
+        setConnectionError("Không tải được máy HeyEtsy. Đang thử lại…");
+      }
+      timer = setTimeout(loadMachines, 5000);
+    }
     setConnectionError("");
     if (view === "history") {
       setHistory(undefined);
@@ -80,11 +96,10 @@ export function EtsySalesPanel({
         .catch(() => { if (!cancelled) setConnectionError("Không tải được lịch sử Etsy."); });
     } else if (!running || view !== "results") {
       setMachines(undefined);
-      client.machines().then((list) => { if (!cancelled) setMachines(list); })
-        .catch(() => { if (!cancelled) setConnectionError("Không tải được máy HeyEtsy."); });
+      void loadMachines();
     }
-    return () => { cancelled = true; };
-  }, [visible, view, refresh, offset, client, running]);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [visible, view, refresh, offset, client, running, machineKey]);
 
   useEffect(() => {
     if (!running || !runId || pending) return;
@@ -115,8 +130,9 @@ export function EtsySalesPanel({
   const choices = machines?.flatMap((m) => m.profiles.map((p) => ({
     key: m.agent + "/" + p.id, name: m.name + " · " + p.name, agent: m.agent, profile: p.id,
     disabled: m.busy || !m.ready,
+    availability: m.busy ? " · Đang bận" : !m.ready ? " · Chưa sẵn sàng" : "",
   }))) ?? [];
-  const machine = destination ? choices.find((choice) => choice.key === destination) : choices.find((choice) => !choice.disabled);
+  const machine = machineKey ? choices.find(choice => choice.key === machineKey) : choices.find(choice => !choice.disabled);
   const mode = view === "selection" ? "selection" : "filtered";
   const count = scope[mode].length;
   const ready = (gid: string) => Boolean(cards.get(gid)?.ready);
@@ -199,7 +215,7 @@ export function EtsySalesPanel({
       onChange={(event) => setDestination(event.target.value)}>
       <option value="">{machines ? "Chọn máy HeyEtsy" : "Đang tải máy…"}</option>
       {choices.map((choice) => <option key={choice.key} value={choice.key} disabled={choice.disabled}>
-        {choice.name}{choice.disabled ? " · Đang bận" : ""}
+        {choice.name}{choice.availability}
       </option>)}
     </select>
     <button type="button" className={button} onClick={() => setRefresh(refresh + 1)}>Tải lại máy</button>
@@ -260,6 +276,7 @@ export function EtsySalesPanel({
           {job && <span role="status">{job.name} · {running ? "Đang đọc" : job.status === "done" ? "Đã xong" : "Tạm dừng"} {job.completed}/{job.total} listing
             {job.cached > 0 && " · Dùng lại " + job.cached}</span>}
           {running && <button type="button" className={button} disabled={pending} onClick={() => void execute("pause")}>Tạm dừng</button>}
+          {running && !challenge && <span className={muted}>Giữ tab Etsy đang mở. Nếu chuyển tab, hãy quay lại trong 30 giây để Agent tự tiếp tục.</span>}
           {!running && rows.some((row) => row.listingId && !row.rank) && <>
             {picker}
             <button type="button" className={primary} disabled={pending || !machine || machine.disabled}
@@ -290,7 +307,14 @@ export function EtsySalesPanel({
           <input aria-label="Tìm mẫu Etsy" placeholder="Tên hoặc listing ID" className={control + " ml-auto max-w-full"} value={query}
             onChange={(event) => { setQuery(event.target.value); setPage(1); }} />
         </div>
-        <p className={muted}>Xếp toàn lô theo đơn 24h, sau đó TB/ngày và tổng đơn. Dấu — là thiếu dữ liệu.</p>
+        <details className={muted}>
+          <summary className="cursor-pointer">
+            {rows.filter(row => row.orders24h != null).length} mẫu có số đơn 24h · {rows.filter(row => row.fallbackScore != null).length} mẫu xếp theo điểm dự phòng · Cách tính
+          </summary>
+          <p className="mt-1">Ưu tiên số đơn 24h đã xác nhận, kể cả 0. Khi bằng nhau, xét đơn trung bình/ngày rồi tổng đơn.</p>
+          <p>Nhóm thiếu đơn 24h xếp sau, theo thang 100 điểm. Đơn trung bình/ngày 40%, lượt xem 24h 25%, tỷ lệ chuyển đổi 20%, tổng đơn 10%, yêu thích 5%.</p>
+          <p>Mỗi chỉ số tính theo tỷ lệ so với giá trị cao nhất trong nhóm dự phòng của lô. Dấu — là thiếu dữ liệu và không cộng điểm.</p>
+        </details>
         {lockedTop > 0 && <p className="text-xs text-amber-700 dark:text-amber-300">
           {lockedTop} mẫu Top chưa thể chọn. Kiểm tra trạng thái Draft trên Shopify và lô đang xử lý.
         </p>}
@@ -315,7 +339,7 @@ export function EtsySalesPanel({
           <thead><tr className={muted}>
             <th><input type="checkbox" aria-label="Chọn trang" disabled={!onPage.length} checked={!!onPage.length && onPage.every((id) => selected.has(id))}
               onChange={(event) => toggle(onPage, event.target.checked)} /></th>
-            <th>Hạng</th><th>Mẫu sản phẩm</th><th>Đơn 24h</th><th title="Đơn trung bình mỗi ngày từ khi tạo listing. Nếu HeyEtsy thiếu số này, FFP tính từ tổng đơn và ngày tạo.">TB/ngày</th><th>Tổng đơn</th><th>Kiểm duyệt</th>
+            <th>Hạng</th><th>Mẫu sản phẩm</th><th>Đơn 24h</th><th title="Đơn trung bình mỗi ngày từ khi tạo listing. Nếu HeyEtsy thiếu số này, FFP tính từ tổng đơn và ngày tạo.">TB/ngày</th><th>Tổng đơn</th><th>Xem 24h</th><th>Kiểm duyệt</th>
           </tr></thead>
           <tbody>{shown.map((row) => {
             const card = cards.get(row.gid);
@@ -328,7 +352,11 @@ export function EtsySalesPanel({
                   toggle(selectionSpan(matches, start, row.gid, gid => !checked || ready(gid)), checked);
                   anchor.current = row.gid;
                 }} /></td>
-              <td>{row.rank ?? "—"}</td>
+              <td>{row.rank ?? "—"}
+                {row.fallbackScore != null && <div className="whitespace-nowrap text-xs text-violet-700 dark:text-violet-300">
+                  {row.fallbackScore.toLocaleString("vi-VN")} điểm
+                </div>}
+              </td>
               <td className="flex items-center gap-3 py-2 pr-3">
                 {card?.image && <img src={card.image} alt="" loading="lazy" className="size-14 rounded object-contain" />}
                 <div className="max-w-sm">
@@ -338,11 +366,18 @@ export function EtsySalesPanel({
                     className="text-xs text-blue-600 hover:underline">{row.listingId}</a>
                     <CopyProductId listingId={row.listingId} /></> : <span className="text-xs text-amber-700">Thiếu listing ID</span>}
                   {issue && <span className={muted}>{messages[issue] ?? "Thiếu số liệu"}</span>}
+                  {row.measured && <details className={muted}>
+                    <summary className="cursor-pointer">Số liệu HeyEtsy</summary>
+                    <p>Tổng lượt xem {row.totalViews?.toLocaleString("vi-VN") ?? "—"} · Yêu thích {row.favorites ?? "—"}</p>
+                    <p>Chuyển đổi {row.conversionRate == null ? "—" : "~" + row.conversionRate + "%"} · Doanh thu {row.revenueUsd == null ? "—" : row.revenueUsd.toLocaleString("vi-VN") + " USD"}</p>
+                    <p>Ngày tạo {row.createdOn?.split("-").reverse().join("/") ?? "—"}</p>
+                  </details>}
                 </div>
               </td>
               <td title={row.measured ? date(row.measured) : undefined}>{row.orders24h ?? "—"}</td>
               <td>{row.daily?.toLocaleString("vi-VN", {maximumFractionDigits: 3}) ?? "—"}</td>
-              <td>{row.totalOrders ?? "—"}</td><td>{card?.label ?? "Chưa xác minh"}</td>
+              <td>{row.totalOrders ?? "—"}</td><td>{row.views24h?.toLocaleString("vi-VN") ?? "—"}</td>
+              <td>{card?.label ?? "Chưa xác minh"}</td>
             </tr>;
           })}</tbody>
         </table>

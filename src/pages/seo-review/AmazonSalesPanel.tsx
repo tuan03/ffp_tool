@@ -7,7 +7,7 @@ import { notifyUser } from "../../shared/utils";
 
 import type { SalesHistory, SalesMachine, SalesRun, SalesSummary } from "../../modules/amazon-crawler";
 
-import { matchesSalesFilters, proposedCount, salesTargets, selectTop } from "./amazon-sales";
+import { matchesSalesFilters, proposedCount, salesTargets, selectTop, shouldRefreshSalesMachines } from "./amazon-sales";
 import type { SalesCard, SalesMode, SalesScope } from "./amazon-sales";
 import { RankedSelection } from "./RankedSelection";
 import { useSalesSelection } from "./useSalesSelection";
@@ -102,22 +102,28 @@ export function AmazonSalesPanel({
     });
   }, [challenge, job?.name]);
 
+  const machineKey = destination || (job && !creating ? job.agent + "/" + job.profile : "");
   useEffect(() => {
-    if (!visible || (running && !creating)) return;
+    if (!visible || (running && !creating) || view === "history") return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    setMachines(undefined);
+    setMachineError(false);
     async function loadMachines() {
-      setMachineError(false);
-      setMachines(undefined);
       try {
         const online = await createAmazonSalesClient(store, request).machines();
-        if (!cancelled) setMachines(online);
+        if (cancelled) return;
+        setMachines(online);
+        setMachineError(false);
+        if (!shouldRefreshSalesMachines(online, machineKey)) return;
       } catch {
         if (!cancelled) { setMachines([]); setMachineError(true); }
       }
+      if (!cancelled) timer = setTimeout(loadMachines, 5000);
     }
     void loadMachines();
-    return () => { cancelled = true; };
-  }, [store, request, visible, refresh, running, creating]);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [store, request, visible, refresh, running, creating, machineKey, view]);
 
   useEffect(() => {
     setPollFailed(false);
@@ -207,8 +213,7 @@ export function AmazonSalesPanel({
     key: machine.agent + "/" + profile.id, agent: machine.agent, profile: profile.id,
     label: machine.name + " · " + profile.name, ready: machine.ready && !machine.busy,
   })));
-  const targetKey = destination || (job && !creating ? job.agent + "/" + job.profile : "") ||
-    (choices.length === 1 ? choices[0].key : "");
+  const targetKey = machineKey || (choices.length === 1 ? choices[0].key : "");
   const target = choices.find((choice) => choice.key === targetKey);
   const picker = (
     <div className="space-y-1.5">

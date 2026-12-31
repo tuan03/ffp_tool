@@ -1,5 +1,13 @@
 import type { RankedDraft, SalesSummary } from "../../modules/amazon-crawler";
 
+export function shouldRefreshSalesMachines(
+  machines: readonly { agent: string; ready: boolean; busy: boolean; profiles: readonly { id: string }[] }[],
+  target: string,
+): boolean {
+  return !machines.some(machine => machine.ready && !machine.busy &&
+    machine.profiles.some(profile => !target || machine.agent + "/" + profile.id === target));
+}
+
 export interface SalesCard {
   title: string;
   image?: string | null;

@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from .amazon_sales_models import EtsySalesRow, SalesAnalysis, SalesCollection
 from .draft_audit import Draft, legacy_etsy_id
-from .sales_collection import CollectionRequest, SalesRequest, machines, progress
+from .sales_collection import ETSY_WEIGHTS, CollectionRequest, SalesRequest, etsy_rankable, machines, progress
 
 
 def etsy_candidates(db, store, gids):
@@ -44,15 +44,26 @@ def _summary(run):
 
 
 def render_etsy(run, rows, job):
+    fallback = [row for row in rows if "orders24h" not in row.metrics and etsy_rankable(row.metrics)]
+    peaks = {key: max((row.metrics.get(key, 0) for row in fallback), default=0) for key in ETSY_WEIGHTS}
+    scores = {row.gid: round(sum(weight * row.metrics.get(key, 0) / peaks[key]
+                                 for key, weight in ETSY_WEIGHTS.items() if peaks[key]), 2)
+              for row in fallback}
+
     def order(row):
         m = row.metrics
-        return (-m.get("orders24h", -1), -m.get("daily", -1), -m.get("totalOrders", -1),
+        return (-m.get("orders24h", -1), -scores.get(row.gid, -1), -m.get("daily", -1), -m.get("totalOrders", -1),
                 row.listing_id or "", row.gid)
 
     ranked = [dict(gid=row.gid, title=row.title, listingId=row.listing_id, measured=row.measured,
-                   rank=i if "orders24h" in row.metrics else None, **row.metrics)
+                   rank=i if etsy_rankable(row.metrics) else None, fallbackScore=scores.get(row.gid), **row.metrics)
               for i, row in enumerate(sorted(rows, key=order), 1)]
-    return {**_summary(run), "rows": ranked, "collection": progress(job)}
+    collection = progress(job)
+    if collection:
+        valid = {row.listing_id for row in rows if etsy_rankable(row.metrics)}
+        collection["errors"] = {key: error for key, error in collection["errors"].items() if key not in valid}
+    return {**_summary(run), "covered": sum(etsy_rankable(row.metrics) for row in rows),
+            "rows": ranked, "collection": collection}
 
 
 def install_etsy_sales(router, service, operator, dispatch, draft_sources):
@@ -86,7 +97,14 @@ def install_etsy_sales(router, service, operator, dispatch, draft_sources):
             runs = db.scalars(select(SalesAnalysis).where(
                 SalesAnalysis.store == store, SalesAnalysis.marketplace == "ETSY")
                 .order_by(SalesAnalysis.created.desc()).offset(offset).limit(51)).all()
-            return {"runs": [_summary(run) for run in runs[:50]], "more": len(runs) > 50}
+            # Older batches counted only rows with an explicit 24-hour measurement.
+            counts = {run.id: 0 for run in runs[:50] if run.covered < run.total}
+            if counts:
+                for key, metrics in db.execute(select(EtsySalesRow.analysis_id, EtsySalesRow.metrics)
+                                                .where(EtsySalesRow.analysis_id.in_(counts.keys()))):
+                    counts[key] += int(etsy_rankable(metrics))
+            return {"runs": [{**_summary(run), "covered": counts.get(run.id, run.covered)}
+                             for run in runs[:50]], "more": len(runs) > 50}
 
     @router.get(path + "/{run_id}/progress")
     def poll(store: str, run_id: str, actor=Depends(operator)):

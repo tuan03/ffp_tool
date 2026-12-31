@@ -206,13 +206,15 @@ def _download(chrome, destination, before, asin, *, secondary=None):
     raise DriverError("XRAY_SAVE_INCOMPLETE" if saved or dialog_error else "NO_NEW_EXPORT")
 
 
-def export_xray(chrome, asin, multiple, destination, captcha, *, secondary=None):
+def export_xray(chrome, asin, multiple, destination, captcha, *, secondary=None, step=None):
     def product():
         return _product(chrome, asin, captcha)
 
     _check_permission(chrome)
     chrome.open_tab(f"https://www.amazon.com/dp/{asin}?th=1&psc=1")
     _product(chrome, asin, captcha, loading=True)
+    if step:
+        step("PRODUCT")
     time.sleep(3)
     buttons = _export_buttons(chrome, product(), asin)
     if not buttons:
@@ -247,7 +249,10 @@ def export_xray(chrome, asin, multiple, destination, captcha, *, secondary=None)
         if options:
             chrome.ensure_owned()
             before = _snapshot(destination, secondary)
-            chrome.invoke(chrome.parent(one(options, "XRAY_NOT_READY")))
+            option = chrome.parent(one(options, "XRAY_NOT_READY"))
+            if step:
+                step("CSV_REQUESTED")
+            chrome.invoke(option)
             break
     else:
         raise DriverError("XRAY_NOT_READY")

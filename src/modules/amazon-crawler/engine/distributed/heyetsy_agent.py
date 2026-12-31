@@ -23,25 +23,35 @@ def save_etsy_profile(server, profile):
 
 def listing_metrics(raw, today=None):
     metrics = {}
-    for key, label in (("sold", "orders24h"), ("total", "totalOrders")):
+    for key, label in (("sold", "orders24h"), ("total", "totalOrders"), ("views", "totalViews"),
+                       ("views24h", "views24h"), ("favorites", "favorites")):
         value = str(raw.get(key, "")).strip()
         if re.fullmatch(r"[0-9]{1,13}|[0-9]{1,3}(?:,[0-9]{3}){1,3}", value):
             metrics[label] = int(value.replace(",", ""))
     total = metrics.get("totalOrders")
     if total is not None and total < metrics.get("orders24h", 0):
         return metrics
+    rate = re.fullmatch(r"~?\s*(\d{1,3}(?:\.\d+)?)%", str(raw.get("conversion", "")).strip())
+    if rate and float(rate[1]) <= 100:
+        metrics["conversionRate"] = float(rate[1])
+    revenue = re.fullmatch(r"(\d{1,10}|\d{1,3}(?:,\d{3}){1,3})(\.\d+)?([KM]?)\s*USD",
+                           str(raw.get("revenue", "")).strip())
+    if revenue:
+        amount = float(revenue[1].replace(",", "") + (revenue[2] or "")) * {"": 1, "K": 1000, "M": 1000000}[revenue[3]]
+        if amount <= 1e13:
+            metrics["revenueUsd"] = round(amount, 2)
+    try:
+        created = datetime.strptime(str(raw.get("created") or "").split(" ", 1)[0], "%d/%m/%Y").date()
+    except ValueError:
+        created = None
+    age = ((today or date.today()) - created).days if created else -1
+    if created and age >= 0:
+        metrics["createdOn"] = created.isoformat()
     daily = str(raw.get("daily", "")).strip()
     if re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]+)?", daily):
         metrics["daily"] = float(daily)
-    elif total is not None:
-        # The extension uses DD/MM/YYYY even on the US storefront.
-        created = str(raw.get("created") or "").split(" ", 1)[0]
-        try:
-            age = ((today or date.today()) - datetime.strptime(created, "%d/%m/%Y").date()).days
-        except ValueError:
-            return metrics
-        if age > 0:
-            metrics["daily"] = round(total / age, 6)
+    elif total is not None and age > 0:
+        metrics["daily"] = round(total / age, 6)
     return metrics
 
 

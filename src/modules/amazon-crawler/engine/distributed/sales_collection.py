@@ -93,6 +93,13 @@ def _recent(db, run, ids, now):
     return recent
 
 
+ETSY_WEIGHTS = {"daily": 40, "views24h": 25, "conversionRate": 20, "totalOrders": 10, "favorites": 5}
+
+
+def etsy_rankable(metrics):
+    return "orders24h" in metrics or not ETSY_WEIGHTS.keys().isdisjoint(metrics)
+
+
 def _recent_etsy(db, run, ids, now):
     # A cached row keeps the original measurement timestamp across subsequent runs.
     recent = {}
@@ -102,7 +109,7 @@ def _recent_etsy(db, run, ids, now):
             EtsySalesRow.measured.between((now - timedelta(hours=1)).isoformat(), now.isoformat())
         ).order_by(EtsySalesRow.measured.desc())
         for key, metrics, measured in db.execute(query):
-            if "orders24h" in metrics:
+            if etsy_rankable(metrics):
                 recent.setdefault(key, (metrics, measured))
     return recent
 
@@ -136,7 +143,7 @@ def configure(service, db, run, rows, values, body):
         raise HTTPException(409, "Không có phiên đang tạm dừng.")
     if etsy:
         eligible = {row.listing_id: row.listing_id for row in rows if row.listing_id}
-        values = {r.listing_id: r.metrics for r in rows if "orders24h" in r.metrics}
+        values = {r.listing_id: r.metrics for r in rows if etsy_rankable(r.metrics)}
         recent = {}
         if body.cache and body.action == "start":
             recent = _recent_etsy(db, run, eligible.keys() - values.keys(), now)
@@ -144,7 +151,7 @@ def configure(service, db, run, rows, values, body):
                 if row.listing_id in recent:
                     row.metrics, row.measured = recent[row.listing_id]
                     values[row.listing_id] = row.metrics
-            run.covered = sum("orders24h" in row.metrics for row in rows)
+        run.covered = sum(etsy_rankable(row.metrics) for row in rows)
     else:
         eligible = _eligible(rows)
         if len(eligible) > 20000:
@@ -163,7 +170,8 @@ def configure(service, db, run, rows, values, body):
     else:
         families = {}
         for product_id, parent in sorted(eligible.items()):
-            if values.get(product_id, {}).get("orders24h" if etsy else "units") is None:
+            measured = values.get(product_id, {})
+            if not (etsy_rankable(measured) if etsy else measured.get("units") is not None):
                 families.setdefault(parent, []).append(product_id)
         groups, index = list(families.values()), 0
     ticket = str(uuid4())
@@ -179,7 +187,7 @@ def configure(service, db, run, rows, values, body):
     db.flush()
     if not groups:
         return job, None
-    return job, {"type": "sales_assignment", **({"provider": "heyetsy"} if etsy else {"splitMissing": True}),
+    return job, {"type": "sales_assignment", **({"provider": "heyetsy", "sidebarMetrics": True} if etsy else {"splitMissing": True}),
                  "id": run.id, "ticket": ticket,
                  "profile": body.profile, "mode": body.mode, "groups": groups[index:], "index": index}
 
@@ -220,20 +228,31 @@ def _receive_etsy(db, run, job, incoming, listing, reason):
     if not isinstance(incoming, dict) or incoming.keys() - {listing} or (reason and reason not in GROUP_REASONS):
         return False
     metrics = incoming.get(listing, {})
-    if not isinstance(metrics, dict) or metrics.keys() - {"orders24h", "daily", "totalOrders"}:
+    if not isinstance(metrics, dict) or metrics.keys() - ETSY_WEIGHTS.keys() - {"orders24h", "totalViews", "revenueUsd", "createdOn"}:
         return False
     for key, value in metrics.items():
-        if type(value) not in (int, float) or not 0 <= value <= 1e13 or (key != "daily" and type(value) != int):
+        if key == "createdOn":
+            if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                return False
+            try:
+                datetime.fromisoformat(value)
+            except ValueError:
+                return False
+            continue
+        if type(value) not in (int, float) or not 0 <= value <= (100 if key == "conversionRate" else 1e13):
+            return False
+        if key not in ("daily", "conversionRate", "revenueUsd") and type(value) != int:
             return False
     state = job.state
     errors = dict(state["errors"])
     now = datetime.now(timezone.utc).isoformat()
     for row in db.scalars(select(EtsySalesRow).where(
             EtsySalesRow.analysis_id == run.id, EtsySalesRow.listing_id == listing)):
-        if "orders24h" in metrics and "orders24h" not in row.metrics:
-            run.covered += 1
+        run.covered += int(etsy_rankable(metrics)) - int(etsy_rankable(row.metrics))
         row.metrics, row.measured = metrics, now
-    if "orders24h" not in metrics:
+    if etsy_rankable(metrics):
+        errors.pop(listing, None)
+    else:
         errors[listing] = reason or "NO_DATA"
     run.measured = now
     index = state["index"] + 1

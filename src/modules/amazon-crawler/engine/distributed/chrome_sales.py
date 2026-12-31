@@ -35,7 +35,7 @@ def _perform(provider, profile, target, multiple, destination, secondary, send):
         status = helium_status(chrome)
         if not target:
             return DriverResult(status)
-        report = export_xray(chrome, target, multiple, destination, captcha, secondary=secondary)
+        report = export_xray(chrome, target, multiple, destination, captcha, secondary=secondary, step=step)
         return DriverResult("EXPORTED", report=report)
 
 

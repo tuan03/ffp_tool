@@ -15,6 +15,20 @@ CSV = (f"Display Order,ASIN,ASIN Sales,ASIN Revenue,Sponsored\n1.,{A},0.121,11,\
 
 
 class NativeDriverTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lost_access_before_and_after_product_load_have_different_scope(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent, "run_sales") as launch:
+            for steps, reason in [(["UIA"], "CHROME_ACCESS"), (["TOOLBAR", "PRODUCT"], "TIMEOUT")]:
+                launch.return_value = DriverResult("CHROME_ACCESS", steps=steps)
+                with self.assertRaisesRegex(ValueError, reason):
+                    await agent.run_export("Test", A, False, None, folder=Path(folder))
+
+    async def test_csv_click_prevents_duplicate_export_on_driver_failure(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(agent, "run_sales",
+                return_value=DriverResult("CHROME_ACCESS", steps=["CSV_REQUESTED"])) as launch:
+            with self.assertRaisesRegex(ValueError, "CHECK_SAVE_DIALOG"):
+                await agent.run_export("Test", A, False, None, folder=Path(folder))
+            launch.assert_awaited_once()
+
     async def test_missing_directory_pauses_before_using_xray(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(agent, "run_sales") as launch:
             with self.assertRaisesRegex(ValueError, "CHECK_SAVE_DIALOG"):
@@ -213,6 +227,56 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.reply())["reason"], "USER_CHECK")
         await self.worker.task
         self.export.assert_awaited_once()
+
+    async def test_third_group_recovers_without_restarting_five_groups(self):
+        ids = [A, B, C, "B000000004", "B000000005"]
+        async def drive(name, asin, *args, **kwargs):
+            if self.export.await_count == 3:
+                raise ValueError("CHROME_ACCESS")
+            return f"Display Order,ASIN,ASIN Sales\n1.,{asin},5\n".encode()
+        self.export.side_effect = drive
+        with patch.object(agent, "RETRY_DELAYS", (0, 0), create=True):
+            await self.worker.start({**self.work, "groups": [[asin] for asin in ids]})
+            for index, asin in enumerate(ids, 2):
+                reply = await self.reply()
+                self.assertEqual(reply["index"], index)
+                self.assertEqual(reply.get("metrics"), {asin: {"units": 5}})
+                self.worker.ack({**reply, "accepted": True})
+            await self.worker.task
+        self.assertEqual([call.args[1] for call in self.export.await_args_list], ids[:3] + ids[2:])
+
+    async def test_timeout_only_skips_affected_group_after_two_retries(self):
+        self.export.side_effect = [ValueError("XRAY_NOT_READY") for _ in range(3)] + [CSV.replace(b",Sponsored\n", b",\n")]
+        with patch.object(agent, "RETRY_DELAYS", (0, 0)):
+            await self.worker.start(self.work)
+            first = await self.reply()
+            self.assertEqual((first["reason"], first["metrics"]), ("TIMEOUT", {}))
+            self.worker.ack({**first, "accepted": True})
+            last = await self.reply()
+            self.assertIn(C, last["metrics"])
+            self.worker.ack({**last, "accepted": True})
+            await self.worker.task
+        self.assertEqual(self.export.await_count, 4)
+
+    async def test_operator_pause_stops_retries(self):
+        self.export.side_effect = ValueError("WINDOW_NOT_ACTIVE")
+        def pause():
+            return self.export.await_count > 0
+        self.worker.paused = pause
+        with patch.object(agent, "RETRY_DELAYS", (0, 0)):
+            await self.worker.start(self.work)
+            self.assertEqual((await self.reply())["reason"], "AGENT_PAUSED")
+            await self.worker.task
+        self.export.assert_awaited_once()
+
+    async def test_persistent_browser_failure_pauses_same_group_after_bounded_retries(self):
+        self.export.side_effect = ValueError("CHROME_ACCESS")
+        with patch.object(agent, "RETRY_DELAYS", (0, 0)):
+            await self.worker.start(self.work)
+            reply = await self.reply()
+            self.assertEqual((reply["index"], reply["reason"]), (2, "CHROME_ACCESS"))
+            await self.worker.task
+        self.assertEqual([call.args[1] for call in self.export.await_args_list], [A, A, A])
 
     async def test_pause_on_quota_never_consumes_next_group(self):
         self.export.side_effect = ValueError("XRAY_LIMIT")

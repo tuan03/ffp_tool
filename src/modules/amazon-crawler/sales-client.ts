@@ -127,6 +127,13 @@ const etsyRun = etsySummary.extend({
     measured: z.string().nullable(), rank: z.number().int().positive().nullable(),
     orders24h: z.number().int().nonnegative().optional(), daily: z.number().nonnegative().optional(),
     totalOrders: z.number().int().nonnegative().optional(),
+    totalViews: z.number().int().nonnegative().optional(),
+    views24h: z.number().int().nonnegative().optional(),
+    favorites: z.number().int().nonnegative().optional(),
+    revenueUsd: z.number().nonnegative().optional(),
+    conversionRate: z.number().min(0).max(100).optional(),
+    createdOn: z.iso.date().optional(),
+    fallbackScore: z.number().min(0).max(100).nullish(),
   })),
 });
 const etsyHistory = z.object({ runs: z.array(etsySummary), more: z.boolean() });

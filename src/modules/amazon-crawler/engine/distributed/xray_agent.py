@@ -12,7 +12,9 @@ from .sales_export_audit import audit_export
 from .chrome_sales import run_sales
 from .xray_downloads import DOWNLOAD_PAUSES, chrome_downloads, read_report, report_snapshot, usable_folder
 
-PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT", "CHROME_ACCESS", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
+RETRY_DELAYS = (3, 8)
+TRANSIENT = {"CHROME_ACCESS", "WINDOW_NOT_ACTIVE", "XRAY_NOT_READY", "XRAY_ENTRY_MISSING", "TIMEOUT"}
+PAUSES = {"HEYETSY_MISSING", "HEYETSY_LIMIT", "CHROME_ACCESS", "CHROME_CLOSED", "AGENT_BUSY", "CHROME_PROFILE", "AUTH_REQUIRED", "USER_CHECK",
           "XRAY_LIMIT", "DOWNLOAD_PERMISSION", "WINDOW_NOT_ACTIVE", "PIN_HELIUM", "XRAY_NOT_READY",
           "CHECK_SAVE_DIALOG", "NO_NEW_EXPORT", "XRAY_ENTRY_MISSING",
           "AGENT_PAUSED", "WORKER_ERROR"} | DOWNLOAD_PAUSES
@@ -124,7 +126,14 @@ async def run_export(name, asin, multiple, on_captcha, *, folder, secondary=None
     result = await run_sales("xray", name, asin, multiple=multiple, destination=owned,
                              secondary=secondary, on_captcha=on_captcha, timeout=165)
     if result.code != "EXPORTED":
-        raise ValueError(result.code if result.code in PAUSES | {"NO_DATA", "OTHER_ASIN"} else "CHROME_ACCESS")
+        # After invoking CSV, the browser may still write a file even if UIA lost the window.
+        if "CSV_REQUESTED" in result.steps and result.code not in DOWNLOAD_PAUSES | {"NO_NEW_EXPORT", "DOWNLOAD_PERMISSION"}:
+            raise ValueError("CHECK_SAVE_DIALOG")
+        code = {"TARGET_NOT_ACTIVE": "TIMEOUT", "MULTIPLE_WINDOWS": "CHROME_PROFILE",
+                "ACCESS_DENIED": "WORKER_ERROR", "UIA_MISSING": "WORKER_ERROR"}.get(result.code, result.code)
+        if code == "CHROME_ACCESS" and "PRODUCT" in result.steps:
+            code = "TIMEOUT"
+        raise ValueError(code if code in PAUSES | {"NO_DATA", "OTHER_ASIN", "TIMEOUT"} else "CHROME_ACCESS")
     try:
         return await asyncio.to_thread(_collect_report, folder, secondary, before, result.report, asin)
     except (OSError, ValueError) as error:
@@ -186,7 +195,8 @@ class XrayWorker:
         else:
             self.lease = header["id"], header["ticket"]
             self.index = header["index"]
-            self.task = asyncio.create_task(self.run(list(groups), profile, etsy, work.get("splitMissing") is True))
+            self.task = asyncio.create_task(self.run(list(groups), profile, etsy, work.get("splitMissing") is True,
+                                                     work.get("sidebarMetrics") is True))
             return
         await self.queue.put({"type": "sales_result", **header, "reason": reason})
 
@@ -213,7 +223,29 @@ class XrayWorker:
             self.queue.put_nowait({"type": "sales_captcha", "id": run_id, "ticket": ticket,
                                    "index": self.index, "waiting": waiting})
 
-    async def run(self, groups, profile, etsy=False, split_missing=False):
+    async def _export_group(self, profile, group, folder, secondary):
+        for attempt, delay in enumerate((0, *RETRY_DELAYS)):
+            if delay:
+                await asyncio.sleep(delay)
+            if attempt:
+                if self.paused():
+                    raise ValueError("AGENT_PAUSED")
+                if await asyncio.to_thread(selected_profile, self.server) != profile:
+                    raise ValueError("CHROME_PROFILE")
+            try:
+                return await run_export(profile["name"], group[0], len(group) > 1, self._captcha,
+                                        folder=folder, secondary=secondary)
+            except ValueError as error:
+                if str(error) not in TRANSIENT:
+                    raise
+                if self.waiting_captcha:
+                    raise ValueError("USER_CHECK") from error
+                if attempt == len(RETRY_DELAYS):
+                    if str(error) == "XRAY_NOT_READY":
+                        raise ValueError("TIMEOUT") from error
+                    raise
+
+    async def run(self, groups, profile, etsy=False, split_missing=False, sidebar_metrics=False):
         run_id, ticket = self.lease
         for group in groups:
             frame = {"type": "sales_result", "id": run_id, "ticket": ticket, "index": self.index}
@@ -225,6 +257,9 @@ class XrayWorker:
                     raise ValueError("CHROME_PROFILE")
                 if etsy:
                     metrics, reason = await read_listing(profile["name"], group[0], self._captcha)
+                    if not sidebar_metrics and group[0] in metrics:
+                        metrics[group[0]] = {key: value for key, value in metrics[group[0]].items()
+                                             if key in ("orders24h", "daily", "totalOrders")}
                 else:
                     folder = await asyncio.to_thread(export_folder, self.server, profile["id"])
                     secondary = await asyncio.to_thread(chrome_downloads, profile["id"])
@@ -234,8 +269,7 @@ class XrayWorker:
                         self.download_issue = ""
                         self.on_status()
                     try:
-                        raw = await run_export(profile["name"], group[0], len(group) > 1, self._captcha,
-                                               folder=folder, secondary=secondary)
+                        raw = await self._export_group(profile, group, folder, secondary)
                     except ValueError as error:
                         if str(error) in DOWNLOAD_PAUSES | {"CHECK_SAVE_DIALOG", "NO_NEW_EXPORT"}:
                             self.download_issue = str(folder) + (f" và {secondary}" if secondary else "")

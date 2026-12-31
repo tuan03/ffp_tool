@@ -18,10 +18,40 @@ from engine.distributed.seo_cli_models import SeoCliGrant
 
 
 class EtsyTests(unittest.TestCase):
+    def test_sidebar_metrics_preserve_missing_sales_and_parse_compact_values(self):
+        sample = {"sold": "-", "total": "2", "views": "47,269", "views24h": "7", "favorites": "3",
+                  "conversion": "~1%", "revenue": "24.2K USD", "created": "16/11/2026"}
+        self.assertEqual(listing_metrics(sample, date(2026, 12, 31)), {
+            "totalOrders": 2, "daily": round(2/45, 6), "totalViews": 47269,
+            "views24h": 7, "favorites": 3, "conversionRate": 1, "revenueUsd": 24200,
+            "createdOn": "2026-11-16"})
+        self.assertEqual(listing_metrics({"views24h": "-", "conversion": "102%", "revenue": "30 EUR"}), {})
+
+    def test_rank_fallback_separately_and_reuse_only_rankable_metrics(self):
+        path = self.create()
+        self.client.post(path+"/collect", json=self.options)
+        job = self.send.await_args.args[1]
+        self.assertTrue(job["sidebarMetrics"])
+        for index, metrics in enumerate([{"orders24h": 0}, {"daily": 1, "totalOrders": 2},
+                {"views24h": 7, "favorites": 2, "conversionRate": 1, "createdOn": "2026-11-16"},
+                {"daily": 0.1, "totalOrders": 4}, {"totalViews": 15}]):
+            listing = job["groups"][index][0]
+            self.assertTrue(receive_results(self.service, "pc", {**job, "index": index,
+                "reason": "NO_DATA" if index else "", "metrics": {listing: metrics}}))
+        run = self.client.get(path).json()
+        self.assertEqual(run["covered"], 5)
+        self.assertEqual([r["gid"] for r in run["rows"]], list("021347"))
+        self.assertEqual([r.get("fallbackScore") for r in run["rows"]], [None, 50, 45, 14, 14, None])
+        self.assertNotIn("orders24h", run["rows"][1])
+        self.assertIsNone(run["rows"][-1]["rank"])
+        self.assertEqual(run["collection"]["errors"], {"555555":"NO_DATA"})
+        self.client.post(self.create()+"/collect", json=self.options)
+        self.assertEqual(self.send.await_args.args[1]["groups"], [["555555"]])
+
     def test_listing_metrics_are_specific_to_listing_and_period(self):
         sample = {"sold": "2", "total": "175", "created": "04/09/2026 (3 months)", "avgView": "20"}
         self.assertEqual(listing_metrics(sample, date(2026, 12, 28)),
-                         {"orders24h": 2, "totalOrders": 175, "daily": round(175/115, 6)})
+                         {"orders24h": 2, "totalOrders": 175, "daily": round(175/115, 6), "createdOn": "2026-09-04"})
         self.assertEqual(listing_metrics({"sold": "0", "daily": "0.25"}), {"orders24h": 0, "daily": 0.25})
         for missing in ("-", "", "1+", "2.5", "N/A"):
             self.assertEqual(listing_metrics({"sold": missing, "shopSold": "12", "avgView": "5"}), {})

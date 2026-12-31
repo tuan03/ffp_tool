@@ -3,8 +3,24 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets, summarizeSalesScope, xrayPages } from "../amazon-sales";
+import { asinGroups, matchesSalesFilters, proposedCount, selectTop, salesTargets, shouldRefreshSalesMachines, summarizeSalesScope, xrayPages } from "../amazon-sales";
 import { XrayProgress } from "../XrayProgress";
+
+test("HeyEtsy waits for the assigned profile even with another free machine", () => {
+  const offline = { agent: "local", ready: false, busy: false, profiles: [{ id: "Sang" }] };
+  const another = { ...offline, agent: "other", ready: true };
+  assert.equal(shouldRefreshSalesMachines([offline, another], "local/Sang"), true);
+  assert.equal(shouldRefreshSalesMachines([{ ...offline, ready: true }, another], "local/Sang"), false);
+});
+
+test("refreshes stale machine availability until the selected agent is ready", () => {
+  const busy = { agent: "a", ready: false, busy: false, profiles: [{ id: "Default" }] };
+  const ready = { ...busy, agent: "b", ready: true };
+  assert.equal(shouldRefreshSalesMachines([busy, ready], "a/Default"), true);
+  assert.equal(shouldRefreshSalesMachines([busy, ready], "b/Default"), false);
+  assert.equal(shouldRefreshSalesMachines([{ ...ready, busy: true }], ""), true);
+  assert.equal(shouldRefreshSalesMachines([ready], ""), false);
+});
 
 test("paused Xray exports direct operators to the machine-specific CSV folder", () => {
   for (const reason of ["XRAY_DOWNLOAD_PENDING", "XRAY_AMBIGUOUS", "XRAY_INVALID_REPORT", "XRAY_SAVE_INCOMPLETE"]) {

@@ -12,6 +12,13 @@ const run = {
   ],
 };
 
+test("Etsy keeps sidebar evidence and fallback score separate from 24-hour orders", async () => {
+  const row = { gid: "1", title: "Bag", listingId: "123456", measured: null, rank: 1, totalViews: 277,
+    views24h: 7, favorites: 3, conversionRate: 1, revenueUsd: 79.98, createdOn: "2026-11-16", fallbackScore: 72 };
+  const client = createEtsySalesClient(async () => ({ ...run, marketplace: "ETSY", rows: [row] }));
+  assert.deepEqual((await client.details("first")).rows[0], row);
+});
+
 test("Etsy keeps full listing IDs and zero orders, rejecting Amazon responses", async () => {
   const listingId = "12345678901234567890";
   const client = createEtsySalesClient(async (path) => {
