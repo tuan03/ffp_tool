@@ -40,6 +40,23 @@ for (const storeId of ["preaureum_real", "jeminise-real", "chillgen-real", "capo
   });
 }
 
+test("format and bundle choices belong to the store even when the seller labels them like a product", () => {
+  const formats = ["Printed Spiral Notebook", "Leather Notebook", "Leather Full Gift Set"];
+  for (const [label, options] of [["Notebook", formats], ["Choose your journal type", ["Leather Journal", "Journal + Pen Set"]],
+    ["Select Option", ["Handbag Only", "Handbag + Wallet"]]] as const) {
+    const offer = group("offer", label, [...options]);
+    const raw = { textInputs: [name], optionGroups: [color], pricing: { paidOptionGroups: [offer] } };
+    const clean = normalizeProfileForm(raw, { profileKey: "future_profile", roles: [{ id: "offer", role: "personalization" }] });
+    assert.deepEqual(clean?.optionGroups?.map(g => g.id), ["color"]);
+    assert.deepEqual(clean?.textInputs, [name]);
+    assert.equal(clean?.pricing, undefined);
+  }
+  const designs = group("art", "Choose Design", formats);
+  assert.equal(normalizeProfileForm({ pricingGroups: [designs] }, { profileKey: NOTEBOOK_KEY })?.optionGroups?.[0].id, "art");
+  assert.throws(() => normalizeProfileForm({ pricingGroups: [group("x", "Notebook", ["Leather Notebook", "Gold Foil"])] },
+    { profileKey: NOTEBOOK_KEY }), /PROFILE_PERSONALIZATION_CONFLICT/);
+});
+
 test("journal colors are independent of Amazon dimensions and design still controls the name", () => {
   const raw = {
     componentTypes: { design: "OptionChooserComponent", name: "TextComponent" },

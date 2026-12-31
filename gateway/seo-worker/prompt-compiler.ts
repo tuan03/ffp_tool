@@ -141,7 +141,8 @@ export function compileStageInstructions(context: StageInstructionContext): stri
     }
     if (context.hasCustomizerAudit) {
       parts.push(MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS);
-      parts.push("For customizerDigest.unresolvedOptions only, include customizerAssessment.optionRoles [{id, role}] when supported by sourceEvidence with confidence >= 0.9. Use personalization for editable design choices, store_option for a profile variant, service for seller extras like wrapping. Omit uncertain IDs and unsupported physical upgrades. A surcharge alone does not determine the role.");
+      parts.push('Always submit customizerAssessment with a decision object such as {"action":"keep_current"}. On errors, correct just the invalid fields and resubmit the full assessment.');
+      parts.push("For customizerDigest.unresolvedOptions only, include customizerAssessment.optionRoles [{id, role}] when supported by sourceEvidence with confidence >= 0.9. Use personalization for editable design choices, store_option for a profile variant, service for seller extras like wrapping. Omit uncertain IDs and unsupported physical upgrades. Send optionRoles: [] if none can be classified safely. A surcharge alone does not determine the role.");
       parts.push(
         context.hasPurchasedDesignForm
           ? "Compare firstImageId against customizerDigest. Amazon confirms a purchased editable form; verify that controls match the offered design and use keep_current unless authoritative choice/placement data is genuinely missing (mark_error)."

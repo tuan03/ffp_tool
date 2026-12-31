@@ -83,7 +83,8 @@ export const customizerAssessmentSchema = z.object({
       keepControlIds: z.array(z.string().trim().min(1).max(128)).max(100).optional(),
       synthesizedTextInputs: z.array(synthesizedTextControlSchema).max(20).optional(),
     }).strict(),
-  ]),
+  ]).or(z.literal("keep_current").transform(() => ({ action: "keep_current" as const })))
+    .describe('Use an action object, e.g. {"action":"keep_current"}. Preserve the rest of the assessment on retry.'),
 }).strict();
 
 const actionableMetafieldEntrySchema = z.object({
@@ -220,7 +221,8 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   PREAUREUM_BACKGROUND_UNSUPPORTED: "Review unsupported handbag background options.",
   NEW_PRODUCT_PROFILE_REQUIRED: "Product does not match any configured product profile for this store; operator must add the new product type profile before retrying.",
   PRODUCT_PROFILE_AMBIGUOUS: "Visual evidence and breadcrumb could not disambiguate the store product profile; operator review required.",
-  CUSTOMIZER_AUDIT_REQUIRED: "Include customizerAssessment citing firstImageId in job_analyze_and_research.",
+  CUSTOMIZER_AUDIT_REQUIRED: 'Retry job_analyze_and_research with the full customizerAssessment citing firstImageId. Use a decision object such as {"action":"keep_current"} and preserve optionRoles.',
+  CUSTOMIZER_OPTION_ROLES_REQUIRED: "Retry job_analyze_and_research with the complete assessment. Supply optionRoles for the IDs in reasons using the source evidence. If none can be classified safely, submit optionRoles: [].",
   CUSTOMIZER_AUDIT_INVALID: "Verify customizerAssessment confidence, reason, and kept control IDs against customizerDigest.",
   CUSTOMIZER_AUDIT_UNSAFE: "Ensure static designs use remove_customizer and custom designs use valid baseline control IDs or mark_error.",
   CUSTOMIZER_FORM_MISSING: "Neither saved snapshot has editable form controls for this visibly custom design. Report CUSTOMIZER_FORM_MISSING via job_patch_draft blocker.",
@@ -428,7 +430,7 @@ export function createWorkerMcpServer(
   server.registerTool(
     "job_analyze_and_research",
     {
-      description: "Submit grounded visual analysis of all viewed images, optional main-image customizer assessment, 1-5 keywordSeeds, and 1-3 taxonomyQueries. Server runs Google Suggest, corpus screening, and preloads actionable category metafields.",
+      description: "Submit grounded visual analysis of all viewed images, main-image customizer assessment (required when customizerDigest is present), 1-5 keywordSeeds, and 1-3 taxonomyQueries. Server runs Google Suggest, corpus screening, and preloads actionable category metafields.",
       inputSchema: {
         workToken: workTokenSchema,
         analysis: workerAnalysisSchema,

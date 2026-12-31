@@ -36,6 +36,18 @@ function axis(label: string): string {
     .trim().replace(/^(?:please )?(?:(?:select|choose|pick) )?(?:a |the |your )?/, "");
 }
 
+// A product name or generic selector is not enough. Every choice must describe
+// a physical format or bundle, including at least one standalone product.
+function isFormatSelector(label: string, values: readonly string[]): boolean {
+  if (!/^(?:(?:product|book|notebook|journal|bag|handbag|rug|blanket|mat)(?: (?:type|format|options?|style))?|type|format|options?)$/.test(label)) return false;
+  const choices = values.filter(value => value !== "none");
+  if (new Set(choices).size < 2) return false;
+  const single = /^(?:only )?(?:(?:printed|spiral|bound|hardcover|softcover|leather|pu|vegan|lined|plain) )*(?:notebook|book|journal|handbag|bag|rug|mat|blanket)(?: only)?$/;
+  const bundle = /^(?:(?:leather|full|gift|pen|notebook|book|journal|handbag|bag|rug|mat|blanket) )+(?:set|bundle)$|^(?:notebook|book|journal|handbag|bag) (?:\+|with|and) (?:pen|wallet)(?: set)?$/;
+  return choices.some(value => single.test(value))
+    && choices.every(value => single.test(value) || bundle.test(value));
+}
+
 function classify(group: Record<string, unknown>, profile: ProfileFormContext): OptionRole["role"] | "unknown" | "conflict" | "side" {
   const label = axis(String(group.label ?? ""));
   const values = records(group.options).map(option => axis(String(option.label ?? "")));
@@ -57,6 +69,7 @@ function classify(group: Record<string, unknown>, profile: ProfileFormContext): 
   if (/\b(?:sizes?|dimensions?|packs?(?: \d+)?|materials?|fabric|leather type|number of items?|item count)$/.test(label)
     || (profile.profileKey.startsWith("chillgen_") && /\b(?:shape|backing|thickness|pile|set)$/.test(label))
     || /^(?:book|notebook) set(?: options?)?$|^print(?:ing)? sides?$/.test(label)) return "store_option";
+  if (isFormatSelector(label, values)) return "store_option";
   if (isNotebookProfile(profile.profileKey) && values.some(value => /\b(?:only (?:note)?book|(?:note)?book only)\b/.test(value))
     && values.some(value => /\bpen\b/.test(value) && !/\bno pen\b/.test(value))) return "store_option";
   if (profile.profileKey === COVER_KEY && /\b(?:straps?|note ?books?)\b/.test(label)) return "store_option";
@@ -74,7 +87,7 @@ function paidGroups(form: ProductCustomization): Record<string, unknown>[] {
   return [...records(form.pricing?.paidOptionGroups), ...records(form.pricingGroups), ...records(form.optionGroups).filter(charged)];
 }
 
-export function profileOptionEvidence(form: ProductCustomization | null): {
+export function profileOptionEvidence(form: ProductCustomization | null, profile: ProfileFormContext = { profileKey: "" }): {
   personal: CustomizationOptionGroup[]; unresolved: CustomizationOptionGroup[];
 } {
   const personal: CustomizationOptionGroup[] = [];
@@ -82,7 +95,7 @@ export function profileOptionEvidence(form: ProductCustomization | null): {
   if (!form) return { personal, unresolved };
   for (const group of paidGroups(form)) {
     if (!validGroup(group)) continue;
-    const role = classify(group, { profileKey: "" });
+    const role = classify(group, profile);
     if (role === "unknown") unresolved.push(group);
     if (role === "personalization" && !form.optionGroups?.some(current => current.id === group.id)) personal.push(group);
   }

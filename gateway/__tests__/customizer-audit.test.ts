@@ -9,7 +9,7 @@ import { checkExternalSeoDraft, resolveStoreProfile } from "../../src/modules/se
 import { normalizeSeoEnqueue } from "../custom-gpt-seo/input-contract";
 import { applyCustomizerAudit, buildCustomizerControlDigest, compileCustomizerGraph, getCustomizerAuditContext, resolveCustomizerObservation, validateCustomizerAuditSubmission } from "../seo-worker/customizer-audit";
 import { SeoWorkerError } from "../seo-worker/protocol";
-import { createWorkerMcpServer } from "../seo-worker/mcp-server";
+import { createWorkerMcpServer, customizerAssessmentSchema } from "../seo-worker/mcp-server";
 import { encodeWorkToken } from "../seo-worker/protocol-handshake";
 import type { SeoWorkerRepository } from "../seo-worker/repository";
 import { createWorkerWorkflow } from "../seo-worker/workflow";
@@ -452,7 +452,9 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   try {
-    const analyze = (mainId: string) => client.callTool({
+    const tools = await client.listTools();
+    assert.ok(tools.tools.some(tool => tool.name === "job_analyze_and_research"));
+    const analyze = (mainId: string, omitAssessment = false) => client.callTool({
       name: "job_analyze_and_research",
       arguments: {
         workToken: "wk_lease_v1",
@@ -470,7 +472,7 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
         },
         keywordSeeds: ["floral blanket"],
         taxonomyQueries: ["blanket"],
-        customizerAssessment: {
+        customizerAssessment: omitAssessment ? undefined : {
           mainImageId: mainId,
           hasVisibleCustomizationEvidence: true,
           imageObservation: "Visible name panel",
@@ -481,6 +483,10 @@ test("SEO submission requires and checkpoints the customizer audit for versioned
         },
       },
     });
+    const missing = await analyze(mainImageId, true);
+    assert.equal(missing.isError, true);
+    assert.match(JSON.stringify(missing.content), /CUSTOMIZER_AUDIT_REQUIRED/);
+    assert.equal(typeof combinedResearch, "undefined");
     for (const badId of ["", "second"]) {
       assert.equal((await analyze(badId)).isError, true);
       assert.equal(combinedResearch, undefined);
@@ -609,6 +615,27 @@ test("a custom profile exposes priced designs to AI even when those are the only
     sourceEvidence: ["Design"], hasVisibleCustomizationEvidence: true,
   }, { profileKey: "new_type" });
   assert.equal(checked?.normalizedCustomization?.optionGroups?.[0]?.options[0].price?.amount, 0);
+});
+
+test("a missing assessment or option role can be corrected before the profile is blocked", () => {
+  const target = job();
+  const profile = { profileKey: "preaureum_notebook_set_v1" };
+  const capture = (label: string, labels: string[]) => ({ ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customization: source,
+    customizationAuditSource: { ...source, pricingGroups: [{ id: "offer", label,
+      options: labels.map((value, index) => ({ id: String(index), label: value, cost: index })) }] },
+  } } });
+  const saved = capture("Notebook", ["Printed Spiral Notebook", "Leather Notebook", "Leather Full Gift Set"]);
+  assert.equal(buildCustomizerControlDigest(saved)?.unresolvedOptions, undefined);
+  const assessment = customizerAssessmentSchema.parse({ decision: "keep_current", confidence: 0.99,
+    hasVisibleCustomizationEvidence: true, imageObservation: "Name", reason: "Editable name", sourceEvidence: ["Name"] });
+  assert.equal(assessment.decision.action, "keep_current");
+  assert.deepEqual(compileCustomizerGraph(saved, assessment, profile)?.normalizedCustomization?.textInputs, source.textInputs);
+  const ambiguous = capture("Pick yours", ["A", "B"]);
+  assert.throws(() => compileCustomizerGraph(ambiguous, undefined, profile), /CUSTOMIZER_AUDIT_REQUIRED/);
+  assert.throws(() => compileCustomizerGraph(ambiguous, assessment, profile), /CUSTOMIZER_OPTION_ROLES_REQUIRED/);
+  assert.throws(() => compileCustomizerGraph(ambiguous, { ...assessment, optionRoles: [] }, profile), /PROFILE_PERSONALIZATION_CONFLICT/);
+  assert.ok(compileCustomizerGraph(ambiguous, { ...assessment, optionRoles: [{ id: "offer", role: "store_option" }] }, profile));
 });
 
 test("a saved profile restores priced design choices without overwriting a synthesized input", () => {

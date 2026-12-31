@@ -679,8 +679,15 @@ export function compileCustomizerGraph(
     }
     return undefined;
   }
-  const baseline = context ? normalizeProfileForm(audit.source ?? audit.current, context) : null;
   if (!assessment) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
+  // Missing MCP input can be repaired on the same lease. An explicit empty
+  // list means the worker reviewed the options and could not classify them.
+  if (context && assessment.optionRoles === undefined && assessment.decision.action !== "mark_error") {
+    const { unresolved } = profileOptionEvidence(audit.source ?? audit.current, context);
+    if (unresolved.length) throw new SeoWorkerError("CUSTOMIZER_OPTION_ROLES_REQUIRED",
+      unresolved.slice(0, 40).map(group => group.id));
+  }
+  const baseline = context ? normalizeProfileForm(audit.source ?? audit.current, context) : null;
   const firstImageId = audit.imageIds[0] ?? "";
   const action = assessment.decision.action;
   const mappedAction: CustomizerAuditAction = action === "compile_controls" ? "rebuild_customizer" : action;
