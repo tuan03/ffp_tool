@@ -38,6 +38,18 @@ class RelayTests(unittest.TestCase):
             self.assertEqual(reply.json(), {"delivered": True} if delivered else {"detail": "STALE_LEASE"})
         self.service.turn_progress.assert_not_called()
 
+    def test_gallery_errors_show_the_contract_without_echoing_rejected_values(self):
+        self.service.repair_exhausted.return_value = False
+        self.service.gateway.rpc.return_value = {"error": {"code": -32602, "message":
+            "Invalid arguments for tool job_analyze_and_research: Invalid value private-note at analysis.evidence[2].matSurface"}}
+        call = {"jsonrpc": "2.0", "method": "tools/call", "id": 1,
+                "params": {"name": "job_analyze_and_research", "arguments": {}}}
+        hint = self.client.post(self.url + "mcp", json=call).json()["result"]["content"][0]["text"]
+        self.assertIn("analysis.evidence[2].matSurface", hint)
+        self.assertIn("observation", hint)
+        self.assertIn("coir", hint)
+        self.assertNotIn("private-note", hint)
+
     def test_invalid_analysis_is_actionable_and_exhausted_repairs_do_not_reach_the_gateway(self):
         self.service.repair_exhausted.side_effect = [False, True]
         self.service.gateway.rpc.return_value = {"error": {"code": -32602, "message":

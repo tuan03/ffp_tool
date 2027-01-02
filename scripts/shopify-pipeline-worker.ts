@@ -35,6 +35,7 @@ import {
   InMemoryThrottleManager,
 } from "../gateway/index";
 import { getAutoSeoDatabaseUrl } from "../gateway/auto-seo-database-url";
+import { isMat, rugMetafields } from "../gateway/product-profiles/rug-specifications";
 import { profileAdjustments, profileCollections } from "../gateway/product-profiles/selling-policy";
 import { applyPipelineProfile, readPipelinePolicy } from "./pipeline-product-profile";
 import { readFinalizationProfile } from "../gateway/product-profiles/seo-input";
@@ -883,7 +884,7 @@ async function processClaim(
       ?? claimStoreId;
 
     const policy = claim.stage === "sync" ? readPipelinePolicy(claim.product) : undefined;
-    const { priceAddition, discountPercent } = profileAdjustments(
+    const { priceAddition, discountPercent } = isMat(claim.product.profileKey) ? { priceAddition: 0, discountPercent: 0 } : profileAdjustments(
       policy, Number(claim.settings?.priceAddition ?? 0), Number(claim.settings?.discountPercent ?? 0),
     );
     let requiredCollectionId: string | undefined;
@@ -1273,6 +1274,7 @@ async function processClaim(
         classification?.categoryMetafields ? buildCategoryMetafieldWrites(classification.categoryMetafields) : [],
         googleShoppingPlan.fallbackCategoryMetafields,
         googleShoppingPlan.productMetafields,
+        rugMetafields(claim.product.profileKey),
       );
       let syncInput: ShopifySyncProductInput = {
         ...baseInput,

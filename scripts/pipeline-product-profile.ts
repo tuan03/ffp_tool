@@ -1,4 +1,5 @@
 import { productProfilePresetKey } from "../gateway/product-profiles";
+import { isMat } from "../gateway/product-profiles/rug-specifications";
 import { normalizeProfileForm } from "../gateway/product-profiles/profile-form";
 import { isNotebookProfile, BAG_KEY, COVER_KEY, isFixedPreaureumProfile, NIV_CHOICES, NIV_KEY, NIV_SIDE, NOTEBOOK_SET_KEY, WALLET_KEY } from "../gateway/product-profiles/store-presets";
 import { salesPolicySchema } from "../gateway/product-profiles/types";
@@ -25,7 +26,8 @@ export function applyPipelineProfile(
   const related = source === "manual" && locked && selected &&
     ((isNotebookProfile(locked) && isNotebookProfile(selected)) ||
       ([BAG_KEY, WALLET_KEY].includes(locked) && [BAG_KEY, WALLET_KEY].includes(selected)));
-  if (!related && locked !== selected && !deferredBag && !deferredRug) {
+  const refinedMat = source !== "manual" && product.chillgenPresetLocked !== true && isMat(locked) && isMat(selected);
+  if (!related && !refinedMat && locked !== selected && !deferredBag && !deferredRug) {
     throw new Error("PRODUCT_PROFILE_PRESET_MISMATCH");
   }
   const dimensions = Object.fromEntries(profile.optionOrder.map(name => [
@@ -43,7 +45,7 @@ export function applyPipelineProfile(
         dimensions, complete: true, expectedCount: profile.variants.length, discoveredCount: profile.variants.length,
       },
     } : {}),
-    preset: source === "manual" ? selected : locked ?? selected ?? profile.variants[0]?.metadata.preset,
+    preset: source === "manual" || refinedMat ? selected : locked ?? selected ?? profile.variants[0]?.metadata.preset,
     profileKey: profile.profileKey, profileSalesPolicy: profile.salesPolicy,
     productProfileResolution: "resolved", productType: profile.shopifyProductType, optionOrder: profile.optionOrder,
   };

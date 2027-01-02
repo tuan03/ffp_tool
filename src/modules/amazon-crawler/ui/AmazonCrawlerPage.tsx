@@ -134,7 +134,8 @@ const COMMON_PRODUCT_TYPES = [
   { label: "Quilt (Chăn chần bông)", value: "Quilt" },
   { label: "Comforter (Bộ chăn ga)", value: "Comforter" },
   { label: "Pillow (Gối / Vỏ gối)", value: "Pillow" },
-  { label: "Doormat (Thảm cửa)", value: "Doormat" },
+  { label: "Doormat (Thảm cửa thường)", value: "Doormat" },
+  { label: "Coir Doormat (Giả xơ dừa)", value: "Coir Doormat" },
   { label: "Canvas (Tranh Canvas)", value: "Canvas" },
   { label: "T-Shirt (Áo thun)", value: "T-Shirt" },
   { label: "Hoodie (Áo nỉ có mũ)", value: "Hoodie" },
@@ -227,6 +228,7 @@ const chillgenPresetOptions = [
   ["Kitchen Runner", "DES-04A · Thảm bếp Runner ($30.90–$76.90)"],
   ["Hallway Runner", "DES-04B · Thảm hành lang ($54.90–$84.90)"],
   ["Doormat", "DES-05 · Thảm chùi chân ($25.90–$34.90)"],
+  ["Coir Doormat", "DES-05B · Giả xơ dừa ($35.90–$65.90)"],
 ] as const;
 
 function isActiveCrawlJob(job: AmazonCrawlerJobSnapshot): boolean {

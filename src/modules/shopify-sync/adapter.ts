@@ -74,6 +74,7 @@ const CHILLGEN_RUG_PRESETS = new Set([
   "chillgen_kitchen_runner_v1",
   "chillgen_hallway_runner_v1",
   "chillgen_doormat_v1",
+  "chillgen_coir_doormat_v1",
 ]);
 const CHILLGEN_RUG_OPTION_ORDER = ["Choose Your Size"] as const;
 const LEGACY_COMFORTER_SIZES: Readonly<Record<string, string>> = {

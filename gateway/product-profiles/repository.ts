@@ -1,6 +1,7 @@
 import { canonicalizeJson } from "../canonical-json";
 import type { WorkerDatabase } from "../seo-worker/database";
 
+import { isRugKey } from "./rug-specifications";
 import { buildDefaultProfilesForStore } from "./seed";
 import { COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NOTEBOOK_SET_KEY } from "./store-presets";
 import { salesPolicySchema, storeProductProfileInputSchema } from "./types";
@@ -259,10 +260,17 @@ export class ProductProfileRepository {
     const existing = await this.listProfiles(normalized);
     const defaults = buildDefaultProfilesForStore(normalized);
     if (!defaults.length) return existing;
-    const additions = defaults.filter(p => isFixedPreaureumProfile(p.profileKey));
+    const additions = defaults.filter(p => isFixedPreaureumProfile(p.profileKey) || isRugKey(p.profileKey));
     if (!additions.length) return existing.length ? existing : this.importProfiles(normalized, defaults);
     const missing = additions.filter(p => !existing.some(saved => saved.profileKey === p.profileKey));
     const upgrades = additions.flatMap(profile => {
+      if (isRugKey(profile.profileKey)) {
+        const prior = existing.find(saved => saved.profileKey === profile.profileKey)?.descriptionTemplate;
+        if (!prior || prior.suffixHtml.trim()) return [];
+        const descriptionTemplate = { ...profile.descriptionTemplate, prefixHtml: prior.prefixHtml,
+          aiCopyRules: [...new Set([...prior.aiCopyRules, ...profile.descriptionTemplate.aiCopyRules])].slice(0, 20) };
+        return [{ profile: { ...profile, descriptionTemplate }, prior, rollout: ":rug-specs-v1" }];
+      }
       const isCover = profile.profileKey === COVER_KEY;
       if (!isCover && !isNotebookProfile(profile.profileKey)) return [];
       const prior = existing.find(saved => saved.profileKey === profile.profileKey)?.descriptionTemplate;

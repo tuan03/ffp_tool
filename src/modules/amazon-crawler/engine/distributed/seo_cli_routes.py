@@ -278,6 +278,13 @@ def install_seo_cli(app, service, notify, require_actor):
                             "Include required arrays, using [] only when no values apply. Never fabricate values.")
                     if tool_name == "job_analyze_and_research":
                         hint += " Include nonempty visualEntities and sceneContext, and one observation per imageId."
+                        if "analysis.evidence" in mcp_error[1]:
+                            hint += (
+                                " Rebuild each affected entry using the supplied imageId and one nonempty observation string"
+                                " (singular, include all reasons here). Remove other keys except applicable overlays,"
+                                " matchingWallet, notebookSet and matSurface. Only for doormats, matSurface must be"
+                                " coir, regular or uncertain. Preserve the actual overlay findings."
+                            )
                     return {"jsonrpc": "2.0", "id": message["id"], "result": {
                         "isError": True, "content": [{"type": "text", "text": mcp_error[1] + " " + hint}]}}
             else:

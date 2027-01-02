@@ -43,6 +43,10 @@ class EtsyBrowserTests(unittest.TestCase):
                  "options": [{"label": "Script (+$3)"}, {"label": "Serif"}]}]}
             self.assertTrue(can_use_etsy_listing_evidence(base["apiProduct"], slug, use_profiles=True))
             raw = build_ffp_etsy_crawled_product(merge_etsy_browser_verification(base, None, profile_catalog=True))
+            if slug == "chillgen":
+                selected = apply_etsy_profile(raw, slug, "Coir Doormat", use_profiles=True)
+                self.assertEqual(selected["chillgenMatChoice"], "chillgen_coir_doormat_v1")
+                self.assertEqual(selected["variants"], [])
             out = apply_etsy_profile(raw, slug, use_profiles=True)
             self.assertEqual(out["productProfileResolution"], "pending_ai")
             self.assertEqual((out["variants"], out["sourceVariants"], out["preset"], out["syncBlockers"]), ([], [], None, []))

@@ -24,6 +24,7 @@ export interface StageInstructionContext {
   readonly personalizationVerdict?: CustomizerAuditStatus;
   readonly fixedProductType?: string;
   readonly hasProductProfileCatalog?: boolean;
+  readonly hasDoormatProfiles?: boolean;
   readonly hasNotebookProfiles?: boolean;
   readonly hasNivBibleProfile?: boolean;
   readonly hasResolvedProductProfile?: boolean;
@@ -99,6 +100,7 @@ export function compileStageInstructions(context: StageInstructionContext): stri
       "Set reviewRequired=true or confidence<0.6 if product identity is ambiguous or conflicts with store scope.",
       "Before job_analyze_and_research, check that physicalProductIdentity, visualEntities, sceneContext and typography.styleSummary are nonempty descriptions grounded in the images. Describe the actual background even when plain. Never use filler text.",
       "Include arrays identityCandidates, excludedSceneEntities, typography.visibleTexts, typography.customizationSampleTexts and shoppingContext.{targetAudience,suitableOccasions,useCases,buyerIntentKeywords}. Use [] only when no values apply. Include confidence, reviewRequired and evidence for every supplied imageId. Correct invalid arguments using saved evidence, without repeating completed stages.",
+      'Each analysis.evidence entry requires imageId and observation (singular, one nonempty string). Put all visual details and reasons in observation. Use only the extra fields explicitly requested for this product and source.',
       "Provide 1-5 grounded English keywordSeeds and 1-3 concise physical-product taxonomyQueries, then call job_analyze_and_research.",
     ];
     if (context.source === "amazon" || context.source === "etsy") {
@@ -123,6 +125,12 @@ export function compileStageInstructions(context: StageInstructionContext): stri
         parts.push("For each gallery analysis.evidence entry report matchingWallet as visible only for a separate matching long wallet clearly seen in that image, absent if none or uncertain if ambiguous. Cite observations. Never infer it from text, straps, phones, pouches or printed artwork. The server selects the price table.");
       }
     }
+    if (context.hasDoormatProfiles && context.source !== "manual") {
+      parts.push(
+        'Example of one clean doormat image entry: {"imageId":"image-1","observation":"Coarse fibers are visible along the edge.","matSurface":"coir","overlays":{"tiled":false,"regions":[]}}. Use the actual supplied imageId, observed surface and overlay findings for every image.',
+        "Only for a confirmed doormat, report analysis.evidence[].matSurface for each image: coir for a clearly fibrous coconut or faux coir surface, regular for a clear ordinary mat surface, uncertain for unclear views. Describe surface evidence. Brown color, coconut artwork, props and background mats are not evidence. Classify the rug form before material. Ignore coir for all other rug forms. If the same doormat offers Standard/Premium and Coir options, select by the first image alone. Use regular when unclear, regardless of other material examples.",
+      );
+    }
     if (context.hasProductProfileCatalog && context.hasNivBibleProfile) {
       parts.push(
         "For a possible NIV Engraved Bible, first confirm an actual printed Bible from the images. A Personal Bible or Journal Bible with engraved binding can be a book. Exclude empty Bible cases, sleeves and blank journals. A cross alone is insufficient.",
@@ -145,7 +153,8 @@ export function compileStageInstructions(context: StageInstructionContext): stri
     if (context.hasCustomizerAudit) {
       parts.push(MAIN_IMAGE_PERSONALIZATION_INSTRUCTIONS);
       parts.push('Always submit customizerAssessment with a decision object such as {"action":"keep_current"}. On errors, correct just the invalid fields and resubmit the full assessment.');
-      parts.push("For customizerDigest.unresolvedOptions only, include customizerAssessment.optionRoles [{id, role}] when supported by sourceEvidence with confidence >= 0.9. Use personalization for editable design choices, store_option for a profile variant, service for seller extras like wrapping. Omit uncertain IDs and unsupported physical upgrades. Send optionRoles: [] if none can be classified safely. A surcharge alone does not determine the role.");
+      parts.push("Inspect customizerDigest.sizeBranches even when a sold-out default hides the inputs. Compare all available single sizes with the main design. If the same editable fields repeat, approve them via restore_source with confidence >= 0.9 and cite the matching fields and sizes in sourceEvidence. The server merges equivalent size copies, keeps design conditions and removes size, material, seller contact, priority and HD services. Preserve initials, names, text, uploads and pattern choices. Do not synthesize duplicates. Use mark_error if editable fields are incompatible.");
+      parts.push("For profile products judge whether each choice is needed to reproduce the main design. Include one customizerAssessment.optionRoles entry {id, role} for EVERY customizerDigest.unresolvedOptions ID, including free options, with sourceEvidence and confidence >= 0.9. Use personalization for buyer-editable artwork, colors, patterns, names and photos. Use store_option for any manufacturing, physical or variant choice even if the store uses different axes. Use service for seller extras unrelated to the main design. Inspect optionBranches for dependent fields and the choices that expose them. Also review optionalExtras: classify as service only if omitting the whole branch leaves the main design intact, otherwise keep personalization. Never discard a main input just because it is optional or priced. If a required role cannot be determined safely, send optionRoles: []. On CUSTOMIZER_OPTION_ROLES_REQUIRED resubmit the full assessment including missing roles.");
       parts.push(
         context.hasPurchasedDesignForm
           ? "Compare firstImageId against customizerDigest. Amazon confirms a purchased editable form; verify that controls match the offered design and use keep_current unless authoritative choice/placement data is genuinely missing (mark_error)."

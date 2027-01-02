@@ -136,3 +136,45 @@ test("reject lost required branches and unsupported upgrades, allow evidenced ro
   assert.throws(() => normalizeProfileForm(raw, profile), /PROFILE_PERSONALIZATION_CONFLICT/);
   assert.equal(normalizeProfileForm(raw, { ...profile, roles })?.optionGroups?.[0]?.id, "x");
 });
+
+test("equivalent size copies collapse within a design while preserving the upload, placement and design rule", () => {
+  const sizes = group("size", "Mat Sizes", ["16x24", "20x32"]);
+  const form = { pricingGroups: [sizes, design], imageInputs: sizes.options.map(({ id, label }) => ({
+    id: "photo"+id, label: "Picture for "+label+" in Mat", placementId: "p"+id, ancestors: ["panel"], required: true,
+  })), placements: [{ id: "p0" }, { id: "p1" }], controlOrder: [{ id: "photo0" }, { id: "photo1" }],
+  conditionalRules: [rule("design", "panel"), ...sizes.options.map(({ id }) => ({
+    dependentId: "photo"+id, matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "size", choiceIds: [id] },
+  }))] };
+  const profile = { profileKey: "future", reviewedSizes: true };
+  const checked = normalizeProfileForm(form, profile);
+  assert.deepEqual(checked?.imageInputs, [{ ...form.imageInputs[0], label: "Picture" }]);
+  assert.deepEqual(checked?.placements, [{ id: "p0" }]);
+  assert.deepEqual(checked?.conditionalRules, [rule("design", "panel")]);
+  assert.deepEqual(normalizeProfileForm(checked, profile), checked);
+  form.imageInputs[1].label = "Back photo";
+  assert.throws(() => normalizeProfileForm(form, profile), /PROFILE_PERSONALIZATION_CONFLICT/);
+});
+
+test("a future physical selector can release a shared name while an optional seller branch can be dropped", () => {
+  const offer = group("offer", "Choose yours", ["A", "B"]);
+  const extra = { ...group("extra", "Bonus Design", ["None", "Include"]), required: false };
+  const form = { pricingGroups: [offer, extra], textInputs: [name, { id: "extraNote", label: "Related message" }],
+    conditionalRules: [
+      { dependentId: "name", matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "offer", choiceIds: ["0", "1"] } },
+      { dependentId: "extraNote", matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "extra", choiceIds: ["1"] } },
+    ] };
+  const checked = normalizeProfileForm(form, { profileKey: "future", reviewedSizes: true,
+    roles: [{ id: "offer", role: "store_option" }, { id: "extra", role: "service" }] });
+  assert.deepEqual(checked?.textInputs, [name]);
+  assert.deepEqual(checked?.conditionalRules, []);
+});
+
+test("a seller branch cannot discard a photo shared with a main design", () => {
+  const addon = { ...group("addon", "Choose a Back Design", ["None", "Your Photo"]), required: false };
+  const condition = (id: string) => ({ dependentId: "upload",
+    matcher: { matcherType: "ChoiceMatcher", componentIdentifier: id, choiceIds: ["1"] } });
+  assert.throws(() => normalizeProfileForm({
+    pricingGroups: [addon, design], imageInputs: [{ id: "upload", required: true }],
+    conditionalRules: [condition("addon"), condition("design")],
+  }, { profileKey: "throw-blanket" }), /PROFILE_PERSONALIZATION_CONFLICT/);
+});

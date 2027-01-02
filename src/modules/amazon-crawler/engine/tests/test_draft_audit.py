@@ -724,7 +724,7 @@ class DraftWorkflowTests(unittest.TestCase):
         # Store presets are exposed cleanly for all 3 stores
         self.assertEqual(len(store_variant_presets("preaureum_real")["presets"]), 2)
         self.assertEqual(len(store_variant_presets("jeminise-real")["presets"]), 2)
-        self.assertEqual(len(store_variant_presets("chillgen-real")["presets"]), 6)
+        self.assertEqual(len(store_variant_presets("chillgen-real")["presets"]), 7)
 
         # Reject invented or cross-store variant preset values
         with self.assertRaises(ValueError):

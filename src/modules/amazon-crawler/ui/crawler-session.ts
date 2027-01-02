@@ -28,7 +28,8 @@ export type ChillgenProductType =
   | "Shaped Area Rug"
   | "Kitchen Runner"
   | "Hallway Runner"
-  | "Doormat";
+  | "Doormat"
+  | "Coir Doormat";
 
 const VALID_CHILLGEN_PRODUCT_TYPES: ReadonlySet<string> = new Set([
   "Rectangular Area Rug",
@@ -37,6 +38,7 @@ const VALID_CHILLGEN_PRODUCT_TYPES: ReadonlySet<string> = new Set([
   "Kitchen Runner",
   "Hallway Runner",
   "Doormat",
+  "Coir Doormat",
 ]);
 
 function normalizeChillgenProductType(value: unknown): ChillgenProductType {

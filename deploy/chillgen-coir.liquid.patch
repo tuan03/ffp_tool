@@ -1,0 +1,65 @@
+--- a/snippets/amazon-product-specifications-content.liquid
++++ b/snippets/amazon-product-specifications-content.liquid
+@@ -57,6 +57,12 @@
+   assign manual_backing = product.metafields.custom.amazon_backing_material.value | append: '' | strip
+   assign manual_care = product.metafields.custom.amazon_care_instructions.value | append: '' | strip
+   assign rug_form = manual_rug_form | default: rug_form
++  if description_style == 'DES-05' and manual_material == 'Faux Coir'
++    assign item_shape = ''
++    assign weave_type = ''
++    assign pile_height = ''
++    assign backing_material = ''
++  endif
+   assign item_shape = manual_item_shape | default: item_shape
+   assign weave_type = manual_weave | default: weave_type
+   assign pile_height = manual_pile | default: pile_height
+@@ -80,11 +86,19 @@
+ {%- if structured_data_only -%}
+   "material":{{ material_type | json }},
+   "additionalProperty":[
+-    {"@type":"PropertyValue","name":"Rug Form","value":{{ rug_form | json }}},
+-    {"@type":"PropertyValue","name":"Item Shape","value":{{ item_shape | json }}},
+-    {"@type":"PropertyValue","name":"Weave Type","value":{{ weave_type | json }}},
+-    {"@type":"PropertyValue","name":"Pile Height","value":{{ pile_height | json }}},
++    {"@type":"PropertyValue","name":"Rug Form","value":{{ rug_form | json }}}
++    {%- if item_shape != blank -%},
++    {"@type":"PropertyValue","name":"Item Shape","value":{{ item_shape | json }}}
++    {%- endif -%}
++    {%- if weave_type != blank -%},
++    {"@type":"PropertyValue","name":"Weave Type","value":{{ weave_type | json }}}
++    {%- endif -%}
++    {%- if pile_height != blank -%},
++    {"@type":"PropertyValue","name":"Pile Height","value":{{ pile_height | json }}}
++    {%- endif -%}
++    {%- if backing_material != blank -%},
+     {"@type":"PropertyValue","name":"Backing Material","value":{{ backing_material | json }}}
++    {%- endif -%}
+     {%- if care_instructions != blank -%},
+       {"@type":"PropertyValue","name":"Care Instructions","value":{{ care_instructions | json }}}
+     {%- endif -%}
+@@ -100,9 +114,15 @@
+         </thead>
+         <tbody>
+           <tr><th scope="row">Rug Form</th><td>{{ rug_form | escape }}</td></tr>
++          {%- if item_shape != blank -%}
+           <tr><th scope="row">Item Shape</th><td>{{ item_shape | escape }}</td></tr>
++          {%- endif -%}
++          {%- if weave_type != blank -%}
+           <tr><th scope="row">Weave Type</th><td>{{ weave_type | escape }}</td></tr>
++          {%- endif -%}
++          {%- if pile_height != blank -%}
+           <tr><th scope="row">Pile Height</th><td>{{ pile_height | escape }}</td></tr>
++          {%- endif -%}
+         </tbody>
+       </table>
+     </div>
+@@ -115,7 +135,9 @@
+         </thead>
+         <tbody>
+           <tr><th scope="row">Material Type</th><td>{{ material_type | escape }}</td></tr>
++          {%- if backing_material != blank -%}
+           <tr><th scope="row">Backing Material</th><td>{{ backing_material | escape }}</td></tr>
++          {%- endif -%}
+           {%- if care_instructions != blank -%}
+             <tr><th scope="row">Care Instructions</th><td>{{ care_instructions | escape }}</td></tr>
+           {%- endif -%}

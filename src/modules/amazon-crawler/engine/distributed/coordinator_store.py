@@ -25,7 +25,7 @@ from ..crawler_core import CrawlSettings, normalize_amazon_input
 from ..customization_converter import cover_form_evidence, remove_chillgen_variant_option_choosers
 from ..etsy_presets import apply_etsy_profile
 from ..variant_presets import (
-    CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, PREAUREUM_HANDBAG_PRESET_ID, PREAUREUM_HANDBAG_WALLET_PRESET_ID,
+    CHILLGEN_BATH_REVIEW, CHILLGEN_PRESETS, CHILLGEN_COIR_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID, PREAUREUM_HANDBAG_PRESET_ID, PREAUREUM_HANDBAG_WALLET_PRESET_ID,
     build_chillgen_preset_variants, build_chillgen_variants, chillgen_operator_preset,
 )
 from ..customizer_repair import CUSTOMIZER_REPAIR_BLOCKERS, has_handbag_selector_mismatch, repair_handbag_customizer
@@ -1198,9 +1198,10 @@ class CoordinatorStore(CoordinatorObservability):
                     bullet_points=raw.get("bulletPoints"), product_type=job.settings.get("productType") or "",
                 )
                 if preset:
-                    if reasons == [CHILLGEN_BATH_REVIEW] or (chosen and chosen != preset):
+                    same_mat = {chosen, preset} == {CHILLGEN_COIR_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID}
+                    if reasons == [CHILLGEN_BATH_REVIEW] or (chosen and chosen != preset and not same_mat):
                         continue
-                    if reasons and CHILLGEN_PRESETS[preset]["label"] not in reasons:
+                    if reasons and CHILLGEN_PRESETS[CHILLGEN_DOORMAT_PRESET_ID if preset == CHILLGEN_COIR_PRESET_ID else preset]["label"] not in reasons:
                         continue
                     chosen = preset
                 if not chosen:
@@ -1213,7 +1214,7 @@ class CoordinatorStore(CoordinatorObservability):
                 counts["eligible"] += 1
                 if not apply:
                     continue
-                item.normalized_payload = self._apply_saved_rug_preset(raw, chosen)
+                item.normalized_payload = {**self._apply_saved_rug_preset(raw, chosen), "chillgenPresetLocked": bool(preset)}
                 result.pop("review")
                 item.shopify_result = {**result, "recoveredRugPreset": chosen}
                 item.status = "received"
@@ -3670,6 +3671,7 @@ class CoordinatorStore(CoordinatorObservability):
                     product = item.normalized_payload or item.raw_payload
                 elif pipeline_result.get("recoveredRugPreset") in CHILLGEN_PRESETS:
                     product = self._apply_saved_rug_preset(item.raw_payload, pipeline_result["recoveredRugPreset"])
+                    product["chillgenPresetLocked"] = bool((item.normalized_payload or {}).get("chillgenPresetLocked"))
                 else:
                     product = item.raw_payload
                     if task.source_platform == "amazon" and job_settings.get("requiresPreaureumGallery"):

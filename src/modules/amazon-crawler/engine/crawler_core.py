@@ -56,7 +56,7 @@ from .variant_presets import (
     PREAUREUM_HANDBAG_PRESET_ID,
     PREAUREUM_HANDBAG_WALLET_PRESET_ID,
     PRESET_ID,
-    build_chillgen_preset_variants,
+    chillgen_operator_preset, build_chillgen_preset_variants,
     CHILLGEN_BATH_REVIEW,
     build_jeminise_blanket_variants,
     build_jeminise_preset_variants,
@@ -2689,7 +2689,7 @@ class AmazonCrawler:
                     f"{str(split_attribute or 'none').strip().casefold()}:"
                     f"{str(split_value or 'none').strip().casefold()}"
                 ),
-                "preset": preset, "warnings": sorted(set(warnings)), "diagnostics": deepcopy(family["diagnostics"]),
+                "preset": preset, "chillgenPresetLocked": bool(uses_chillgen_preset and chillgen_operator_preset(self.settings.product_type) and preset), "warnings": sorted(set(warnings)), "diagnostics": deepcopy(family["diagnostics"]),
             })
         return products
 

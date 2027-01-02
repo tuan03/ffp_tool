@@ -2,7 +2,8 @@
 import re
 
 from .variant_presets import (
-    build_chillgen_preset_variants, build_jeminise_preset_variants,
+    CHILLGEN_COIR_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID,
+    chillgen_operator_preset, build_chillgen_preset_variants, build_jeminise_preset_variants,
     build_preaureum_handbag_variants, is_wallet_only_option_set,
 )
 
@@ -111,7 +112,11 @@ def apply_etsy_profile(product, profile, product_type="", *, use_profiles=False)
     if not listing_id or product.get("requiresManualIntervention"):
         return product
     if use_profiles and product.get("etsyContext") is not None:
-        return _pending_catalog_profile(product, profile, matrix)
+        pending = _pending_catalog_profile(product, profile, matrix)
+        choice = chillgen_operator_preset(product_type) if profile == "chillgen" else None
+        if choice in (CHILLGEN_COIR_PRESET_ID, CHILLGEN_DOORMAT_PRESET_ID):
+            return {**pending, "chillgenMatChoice": choice}
+        return pending
     if not source:
         return product
     if not (matrix.get("complete") or matrix.get("optionsVerified") is True
@@ -156,7 +161,7 @@ def apply_etsy_profile(product, profile, product_type="", *, use_profiles=False)
     price_gaps = set(product.get("etsyPriceBlockers") or [])
     blockers = [reason for reason in product.get("syncBlockers", []) if reason not in price_gaps]
     projected = {
-        **product, "variants": variants, "preset": preset, "etsyPriceProfile": profile, "etsyCatalogOnly": True,
+        **product, "variants": variants, "preset": preset, "chillgenPresetLocked": bool(profile == "chillgen" and chillgen_operator_preset(product_type)), "etsyPriceProfile": profile, "etsyCatalogOnly": True,
         "syncBlockers": blockers, "warnings": [w for w in product.get("warnings", []) if w not in price_gaps],
         "evidenceComplete": not blockers,
         "variantMatrix": {**matrix, "complete": True, "dimensions": dimensions,

@@ -19,6 +19,8 @@ import {
 } from "../../src/modules/seo-content";
 import { engravedBibleHints, supportsEngravedBible } from "../product-profiles/engraved-bible-evidence";
 import { buildCrawlerKeywordResearch } from "./crawler-keywords";
+import { isMat, withRugSizes } from "../product-profiles/rug-specifications";
+import { resolveMatSurface } from "../product-profiles/mat-surface";
 import { profileCollections, resolvePreaureumChoice } from "../product-profiles/selling-policy";
 import { BAG_KEY, COVER_KEY, isFixedPreaureumProfile, isNotebookProfile, NIV_KEY, WALLET_KEY } from "../product-profiles/store-presets";
 import { buildProfileSeoInput, summarizeProfileSpecText } from "../product-profiles/seo-input";
@@ -556,6 +558,7 @@ export function createWorkerWorkflowEngine(
             hasEtsySource: Boolean(etsySource),
             remainingImagesCount: remainingImageIds.length,
             hasProductProfileCatalog: Boolean(productProfileCatalog),
+            hasDoormatProfiles: activeProductProfiles.some(profile => isMat(profile.profileKey)),
             hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
             hasNivBibleProfile: Boolean(nivBibleHints),
           }),
@@ -964,6 +967,7 @@ export function createWorkerWorkflowEngine(
               remainingImagesCount: remainingImageIds.length,
               hasProductProfileCatalog: activeProductProfiles.length > 0
                 && !productProfilePresetKey(job.execution.source, job.execution.originalSnapshot),
+              hasDoormatProfiles: activeProductProfiles.some(profile => isMat(profile.profileKey)),
               hasNotebookProfiles: activeProductProfiles.some(profile => isNotebookProfile(profile.profileKey)),
               hasNivBibleProfile: activeProductProfiles.some(profile => profile.profileKey === NIV_KEY),
             }),
@@ -1097,7 +1101,12 @@ export function createWorkerWorkflowEngine(
           await repository.recordLastAttemptMutation?.(token, lease, mutationKey, stoppedResult);
           return stoppedResult;
         }
-        const selectedKey = resolvePreaureumChoice(decision.profileKey, latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
+        const surface = resolveMatSurface(decision.profileKey, latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
+        if (!surface) return stopForProfileProblem(token, lease, latestJob, {
+          code: "PRODUCT_PROFILE_AMBIGUOUS", mutationKey, requestId: effectiveRequestId,
+          instructions: "Doormat material conflicts with gallery evidence. Select Regular or Coir Doormat.",
+        });
+        const selectedKey = isMat(decision.profileKey) ? surface : resolvePreaureumChoice(decision.profileKey, latestJob.execution.source, snapshot, preparedAnalysis, imageEvidenceIds);
         if (!selectedKey) return stopForProfileProblem(token, lease, latestJob, {
           code: "NOTEBOOK_SET_UNCERTAIN", mutationKey, requestId: effectiveRequestId,
           instructions: "Check whether the main product image shows a notebook and pen together in a presentation box.",
@@ -1121,7 +1130,7 @@ export function createWorkerWorkflowEngine(
           ...(matchedProfile.salesPolicy ? { salesPolicy: matchedProfile.salesPolicy } : {}),
           optionOrder: matchedProfile.optionOrder,
           variants: compileProfileVariants(matchedProfile, latestJob.execution.sourceIdentity),
-          descriptionTemplate: matchedProfile.descriptionTemplate,
+          descriptionTemplate: withRugSizes(matchedProfile),
         };
       }
 

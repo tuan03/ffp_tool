@@ -87,6 +87,10 @@ export function applyProfileTemplate(html: string, template: ProductProfileDescr
   let body = html.trim();
   const prefix = template.prefixHtml.trim();
   let suffix = template.suffixHtml.trim();
+  if (suffix.includes('class="amazon-product-specifications"')
+      && /amazon-product-specifications|product specifications|technical specifications|about-rug__detail-panel--specifications/i.test(body)) {
+    suffix = "";
+  }
   if (suffix.includes(PERFECT_FOR_SLOT)) {
     const before = suffix.slice(0, suffix.indexOf(PERFECT_FOR_SLOT));
     const after = suffix.slice(before.length + PERFECT_FOR_SLOT.length);

@@ -2683,6 +2683,16 @@ class CoreTests(unittest.TestCase):
             self.assertTrue(all(v["sourceAsin"] is None for v in variants))
             self.assertTrue(all(v["metadata"]["preset"] == preset_id for v in variants))
 
+    def test_chillgen_coir_only_for_door_mats(self) -> None:
+        from engine.variant_presets import build_chillgen_preset_variants
+        for title in ("Jenaai Faux Coir Doormat with Non Slip TPR Backing", "Natural Coconut Fiber Welcome Mat", "Coir Look Door Mat"):
+            rows, preset, _ = build_chillgen_preset_variants("B0HC9QX12C", title=title)
+            self.assertEqual(preset, "chillgen_coir_doormat_v1")
+            self.assertEqual([v["price"]["amount"] for v in rows], [35.9, 50.9, 65.9])
+        for title in ("Coconut Design Doormat", "Brown Welcome Mat", "Coir Brush for Cleaning Doormat"):
+            self.assertEqual(build_chillgen_preset_variants("A", title=title)[1], "chillgen_doormat_v1")
+        self.assertEqual(build_chillgen_preset_variants("A", title="Coir Round Area Rug")[1], "chillgen_round_rug_v1")
+
     def test_chillgen_auto_detection_and_fail_closed_ambiguity(self) -> None:
         from engine.variant_presets import (
             CHILLGEN_DOORMAT_PRESET_ID,

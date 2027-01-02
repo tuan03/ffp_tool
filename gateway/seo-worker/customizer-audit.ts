@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { canonicalizeJson } from "../canonical-json";
 import { isColorGroup, projectFormColors, projectFreeOptions } from "../product-profiles/color-form";
 import { normalizeProfileForm, profileOptionEvidence } from "../product-profiles/profile-form";
+import { describeOptionBranches, describeSizeBranches } from "../product-profiles/size-branches";
 import { COVER_KEY, isNotebookProfile, NIV_KEY, NOTEBOOK_KEY } from "../product-profiles/store-presets";
 import type { OptionRole, ProfileFormContext } from "../product-profiles/profile-form";
 import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
@@ -415,6 +416,9 @@ export interface CustomizerControlDigest {
   readonly hasSourceJson: boolean;
   readonly hasPurchasedDesignForm: boolean;
   readonly currentControls: readonly CustomizerControlSummary[];
+  readonly optionBranches?: ReturnType<typeof describeOptionBranches>;
+  readonly sizeBranches?: ReturnType<typeof describeSizeBranches>;
+  readonly optionalExtras?: readonly CustomizerControlSummary[];
   readonly unresolvedOptions?: readonly CustomizerControlSummary[];
   readonly sourceControls: readonly CustomizerControlSummary[];
 }
@@ -487,7 +491,7 @@ export function buildCustomizerControlDigest(job: GptSeoJob): CustomizerControlD
   const audit = snapshot(job);
   if (!audit) return undefined;
   const original = job.execution.originalSnapshot;
-  const { personal, unresolved } = profileOptionEvidence(isRecord(original) && original.crawlerUseProductProfiles
+  const { personal, unresolved, optionalExtras } = profileOptionEvidence(isRecord(original) && original.crawlerUseProductProfiles
     ? audit.source ?? audit.current : null);
   return {
     version: CUSTOMIZER_AUDIT_VERSION,
@@ -497,7 +501,12 @@ export function buildCustomizerControlDigest(job: GptSeoJob): CustomizerControlD
     hasSourceJson: audit.source !== null,
     hasPurchasedDesignForm: hasPurchasedDesignForm(audit.current),
     currentControls: summarizeControls(audit.current),
+    ...(isRecord(original) && original.crawlerUseProductProfiles ? {
+      sizeBranches: describeSizeBranches(audit.source ?? audit.current),
+      optionBranches: describeOptionBranches(audit.source ?? audit.current),
+    } : {}),
     sourceControls: [...summarizeControls(audit.source), ...summarizeControls({ optionGroups: personal })],
+    ...(optionalExtras.length ? { optionalExtras: summarizeControls({ optionGroups: optionalExtras }) } : {}),
     ...(unresolved.length ? { unresolvedOptions: summarizeControls({ optionGroups: unresolved }) } : {}),
   };
 }
@@ -668,9 +677,11 @@ export function compileCustomizerGraph(
 ): ValidatedCustomizerAudit | undefined {
   const key = typeof profile === "object" ? profile.profileKey
     : profile === true ? COVER_KEY : profile === "notebook" ? NOTEBOOK_KEY : profile === "niv" ? NIV_KEY : undefined;
+  const supported = assessment && assessment.confidence >= 0.9 && assessment.sourceEvidence.some(s => s.trim());
   const context = key ? { profileKey: key, optionOrder: typeof profile === "object" ? profile.optionOrder : undefined,
-    roles: assessment && assessment.confidence >= 0.9 && assessment.sourceEvidence.some(s => s.trim())
-      ? assessment.optionRoles : undefined } : undefined;
+    reviewedSizes: supported
+      && assessment.hasVisibleCustomizationEvidence && ["keep_current", "restore_source", "compile_controls"].includes(assessment.decision.action),
+    roles: supported ? assessment.optionRoles : undefined } : undefined;
   const audit = snapshot(job);
   const original = job.execution.originalSnapshot;
   if (!audit) {
@@ -682,10 +693,13 @@ export function compileCustomizerGraph(
   if (!assessment) throw new SeoWorkerError("CUSTOMIZER_AUDIT_REQUIRED");
   // Missing MCP input can be repaired on the same lease. An explicit empty
   // list means the worker reviewed the options and could not classify them.
-  if (context && assessment.optionRoles === undefined && assessment.decision.action !== "mark_error") {
+  if (context && assessment.decision.action !== "mark_error") {
     const { unresolved } = profileOptionEvidence(audit.source ?? audit.current, context);
-    if (unresolved.length) throw new SeoWorkerError("CUSTOMIZER_OPTION_ROLES_REQUIRED",
-      unresolved.slice(0, 40).map(group => group.id));
+    if (unresolved.length && assessment.optionRoles?.length === 0) throw new Error("PROFILE_PERSONALIZATION_CONFLICT");
+    const missing = unresolved.filter(group => assessment.optionRoles?.filter(role => role.id === group.id).length !== 1);
+    if (missing.length) throw new SeoWorkerError("CUSTOMIZER_OPTION_ROLES_REQUIRED",
+      missing.slice(0, 40).map(group => group.id));
+    if (!supported && unresolved.length) throw new Error("PROFILE_PERSONALIZATION_CONFLICT");
   }
   const baseline = context ? normalizeProfileForm(audit.source ?? audit.current, context) : null;
   const firstImageId = audit.imageIds[0] ?? "";
@@ -722,7 +736,16 @@ export function compileCustomizerGraph(
   const hasBookInputs = isBook && (baseline?.textInputs?.length || baseline?.imageInputs?.length);
   const hasSynthesized = action === "compile_controls" && assessment.decision.synthesizedTextInputs?.length;
   let projected = verified.normalizedCustomization;
-  if (hasBookInputs && !hasSynthesized && (key === NIV_KEY || verified.hasVisibleCustomizationEvidence)) {
+  const reviewedBranches = context.reviewedSizes && describeSizeBranches(audit.source ?? audit.current).length > 0;
+  if (reviewedBranches && baseline && hasSynthesized) throw new SeoWorkerError("CUSTOMIZER_AUDIT_UNSAFE");
+  // A cropped current form can still contain an orphan upload after its paid parent was hidden.
+  const removedBranch = audit.source && describeOptionBranches(audit.source).some(branch =>
+    !baseline?.optionGroups?.some(group => group.id === branch.selectorId));
+  if (action === "keep_current" && removedBranch && key !== NIV_KEY) {
+    projected = baseline;
+  } else if (reviewedBranches && baseline) {
+    projected = baseline;
+  } else if (hasBookInputs && !hasSynthesized && (key === NIV_KEY || verified.hasVisibleCustomizationEvidence)) {
     projected = baseline;
   } else if (action === "restore_source" || (action === "keep_current" && key === COVER_KEY)) {
     projected = baseline;

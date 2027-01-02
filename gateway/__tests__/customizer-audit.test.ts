@@ -804,3 +804,97 @@ test("notebook form preserves independent colors, names and rules while removing
     assert.equal(form.textInputs.length, 3);
   }
 });
+
+test("an assessed size branch restores hidden controls without seller extras or source prices", () => {
+  const target = job();
+  const profile = { profileKey: "chillgen_doormat_v1" };
+  const size = { id: "size", label: "Choose Product Size", options: [
+    { id: "xs", label: "XS", outOfStock: true }, { id: "s", label: "Small" }, { id: "l", label: "Large" },
+  ] };
+  const rule = (dependentId: string, choiceIds: string[]) => ({ dependentId,
+    matcher: { matcherType: "ChoiceMatcher", componentIdentifier: "size", choiceIds } });
+  const form = { pricingGroups: [size], optionGroups: [{ id: "initial", label: "Initial", required: true,
+    options: [{ id: "a", label: "A" }, { id: "b", label: "B" }] }],
+    textInputs: [{ id: "family", label: "Family Name", required: true, maxLength: 20, ancestors: ["panel"] },
+      { id: "contact", label: "Contact us", required: false, ancestors: ["contact-panel"], placementId: "seller" }],
+    placements: [{ id: "seller", surfaceId: "contact-panel" }], surfaces: [{ id: "contact-panel" }],
+    fontGroups: [{ id: "seller-font", groupId: "contact-panel" }],
+    conditionalRules: [rule("initial", ["s", "l"]), rule("panel", ["s", "l"])] };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customization: { textInputs: [] },
+    customizationAuditSource: form,
+  } } };
+  const assessment = { decision: { action: "keep_current" as const }, confidence: 0.99,
+    hasVisibleCustomizationEvidence: true, imageObservation: "Initial and family", reason: "Same fields for both sizes",
+    sourceEvidence: ["family", "initial"] };
+  assert.ok(buildCustomizerControlDigest(saved)?.sizeBranches?.length);
+  const checked = compileCustomizerGraph(saved, assessment, profile)?.normalizedCustomization;
+  assert.deepEqual(checked?.textInputs, [form.textInputs[0]]);
+  assert.deepEqual(checked?.fontGroups, []);
+  assert.deepEqual(checked?.placements, []);
+  assert.deepEqual(checked?.surfaces, []);
+  assert.deepEqual(checked?.optionGroups?.map(group => group.id), ["initial"]);
+  assert.deepEqual(checked?.conditionalRules, []);
+  assert.equal(checked?.pricingGroups, undefined);
+  assert.throws(() => compileCustomizerGraph(saved, { ...assessment, confidence: 0.6 }, profile));
+  form.conditionalRules[1] = rule("panel", ["l"]);
+  assert.throws(() => compileCustomizerGraph(saved, assessment, profile), /PROFILE_PERSONALIZATION_CONFLICT/);
+});
+
+test("profile audit removes physical blanket options and only the optional reverse photo branch", () => {
+  const target = job();
+  const group = (id: string, label: string, choices: string[]) => ({ id, label, required: true,
+    options: choices.map((value, index) => ({ id: id + index, label: value, cost: index * 5 })) });
+  const back = { ...group("back", "Choose a Back Design", ["None", "Same as Front", "Your Photo"]), required: false };
+  const upload = { id: "reverse", label: "Upload for back", required: true, ancestors: ["panel"], placementId: "panel" };
+  const originalForm = {
+    pricing: { paidOptionGroups: [group("dim", "Item Dimensions L x W", ["30 x 40 Inches", "50 x 60 Inches"]),
+      group("weight", "Choose Your Blanket Thickness", ["230gsm", "350gsm"]), back] },
+    textInputs: [{ id: "name", label: "Text", required: true, maxLength: 30 }],
+    optionGroups: [group("bg", "Choose a Background Color", ["Blue", "Red"])],
+    imageInputs: [upload, { id: "front", label: "Front photo", required: true }],
+    placements: [{ id: "panel" }], controlOrder: [{ id: "reverse" }, { id: "name" }],
+    componentParent: { reverse: "panel" },
+    conditionalRules: [{ dependentId: "panel", matcher: {
+      componentIdentifier: "back", matcherType: "ChoiceMatcher", choiceIds: ["back2"] } }],
+  };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customizationAuditSource: originalForm,
+    customization: { ...originalForm, pricing: undefined, conditionalRules: [] },
+  } } };
+  const decision = { decision: { action: "keep_current" as const }, confidence: 0.98, sourceEvidence: ["Text and color"],
+    reason: "Editable front", imageObservation: "Name", hasVisibleCustomizationEvidence: true,
+    optionRoles: [{ id: "dim", role: "store_option" as const }] };
+  const profile = { profileKey: "throw-blanket", optionOrder: ["Material", "Size"] };
+  const branch = buildCustomizerControlDigest(saved)?.optionBranches?.find(b => b.selectorId === "back");
+  assert.deepEqual(branch?.choices, ["Your Photo"]);
+  assert.equal(branch?.controls[0].id, "reverse");
+  const checked = compileCustomizerGraph(saved, decision, profile)?.normalizedCustomization;
+  assert.deepEqual(checked?.textInputs, originalForm.textInputs);
+  assert.deepEqual(checked?.optionGroups?.map(g => g.id), ["bg"]);
+  assert.deepEqual(checked?.imageInputs, [originalForm.imageInputs[1]]);
+  assert.deepEqual(checked?.placements, []);
+  assert.deepEqual(checked?.conditionalRules, []);
+  assert.deepEqual(checked?.controlOrder, [{ id: "name" }]);
+  assert.equal(checked?.pricing, undefined);
+  originalForm.conditionalRules[0].matcher.choiceIds.push("back0");
+  assert.throws(() => compileCustomizerGraph(saved, decision, profile), /PROFILE_PERSONALIZATION_CONFLICT/);
+});
+
+test("a partial AI response requests missing roles including unfamiliar free choices on the same lease", () => {
+  const target = job();
+  const unknown = (id: string) => ({ id, label: "Choose " + id, options: [{ id: id + "1", label: "Alpha" }] });
+  const form = { ...source, pricingGroups: [unknown("finish")], optionGroups: [unknown("handling")] };
+  const saved = { ...target, execution: { ...target.execution, originalSnapshot: {
+    crawlerCustomizerAuditVersion: 2, crawlerUseProductProfiles: true, customizationAuditSource: form, customization: form,
+  } } };
+  const assessment = { decision: { action: "keep_current" as const }, confidence: 1, sourceEvidence: ["Name"],
+    reason: "Editable", imageObservation: "Name", hasVisibleCustomizationEvidence: true,
+    optionRoles: [{ id: "finish", role: "store_option" as const }] };
+  const profile = { profileKey: "future" };
+  assert.deepEqual(buildCustomizerControlDigest(saved)?.unresolvedOptions?.map(o => o.id), ["finish", "handling"]);
+  assert.throws(() => compileCustomizerGraph(saved, assessment, profile), /CUSTOMIZER_OPTION_ROLES_REQUIRED/);
+  const checked = compileCustomizerGraph(saved, { ...assessment,
+    optionRoles: [...assessment.optionRoles, { id: "handling", role: "service" }] }, profile);
+  assert.deepEqual(checked?.normalizedCustomization?.optionGroups, []);
+});

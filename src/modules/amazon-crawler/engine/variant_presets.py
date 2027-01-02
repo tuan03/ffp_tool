@@ -15,6 +15,7 @@ CHILLGEN_ROUND_RUG_PRESET_ID = "chillgen_round_rug_v1"
 CHILLGEN_SHAPED_RUG_PRESET_ID = "chillgen_shaped_rug_v1"
 CHILLGEN_KITCHEN_RUNNER_PRESET_ID = "chillgen_kitchen_runner_v1"
 CHILLGEN_HALLWAY_RUNNER_PRESET_ID = "chillgen_hallway_runner_v1"
+CHILLGEN_COIR_PRESET_ID = "chillgen_coir_doormat_v1"
 CHILLGEN_DOORMAT_PRESET_ID = "chillgen_doormat_v1"
 PRESET_ID = BEDDING_PRESET_ID
 
@@ -78,6 +79,16 @@ CHILLGEN_PRESETS: dict[str, dict[str, Any]] = {
             ("2x6 ft (Runner)", "2X6", Decimal("54.90")),
             ("2x8 ft (Runner)", "2X8", Decimal("69.90")),
             ("2x10 ft (Runner)", "2X10", Decimal("84.90")),
+        ],
+    },
+    CHILLGEN_COIR_PRESET_ID: {
+        "label": "DES-05B Coir Doormat",
+        "code": "CDM",
+        "productType": "Doormat",
+        "sizes": [
+            ('Small: 24"x16"', "SM", Decimal("35.90")),
+            ('Medium: 32"x20"', "MD", Decimal("50.90")),
+            ('Large: 36"x24"', "LG", Decimal("65.90")),
         ],
     },
     CHILLGEN_DOORMAT_PRESET_ID: {
@@ -551,6 +562,8 @@ _CHILLGEN_OPERATOR_TYPE_MAP: dict[str, str] = {
     "long runner": CHILLGEN_HALLWAY_RUNNER_PRESET_ID,
     "des-04b": CHILLGEN_HALLWAY_RUNNER_PRESET_ID,
     "des 04b": CHILLGEN_HALLWAY_RUNNER_PRESET_ID,
+    "coir doormat": CHILLGEN_COIR_PRESET_ID,
+    "des-05b": CHILLGEN_COIR_PRESET_ID,
     "doormat": CHILLGEN_DOORMAT_PRESET_ID,
     "door mat": CHILLGEN_DOORMAT_PRESET_ID,
     "welcome mat": CHILLGEN_DOORMAT_PRESET_ID,
@@ -680,7 +693,7 @@ def _extract_chillgen_size_signals(
 
 
 def build_chillgen_variants(source_id: str, preset_id: str) -> list[dict[str, Any]]:
-    """Build standardized Chillgen rug/doormat variants for one of the 6 DES presets."""
+    """Build standardized Chillgen rug/doormat variants for a DES preset."""
     spec = CHILLGEN_PRESETS.get(preset_id)
     if spec is None:
         raise ValueError(f"Unsupported Chillgen preset: {preset_id}")
@@ -845,4 +858,13 @@ def build_chillgen_preset_variants(
         return [], None, ordered_candidates
 
     chosen = evidence.pop()
+    if chosen == CHILLGEN_DOORMAT_PRESET_ID:
+        details = product_details if isinstance(product_details, dict) else {}
+        materials = [str(value) for key, value in details.items()
+                     if str(key).strip().casefold() in {"material", "material type", "surface material", "fabric type"}]
+        coir = r"\b(?:coir|coconut[- ]+fib(?:er|re)s?)\b"
+        if (any(re.search(coir, value, re.I) for value in materials)
+                or re.search(coir + r"(?![- ]+(?:brush|cleaner|accessor|design|motif|print|pattern))", title_text, re.I)
+                or re.search(r"\b(?:made (?:from|of|with)|material:|faux|natural|imitation)\s+" + coir, bullets, re.I)):
+            chosen = CHILLGEN_COIR_PRESET_ID
     return build_chillgen_variants(source_id, chosen), chosen, []

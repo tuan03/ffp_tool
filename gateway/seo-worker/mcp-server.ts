@@ -23,6 +23,22 @@ const identifier = z.string().min(1).max(200);
 const shortText = z.string().trim().min(1).max(4000);
 const shortTexts = z.array(shortText).max(20);
 
+// Some CLI clients repeat visual notes under extra names. Normalize only those
+// aliases before strict validation so a misspelled control field still fails.
+function normalizeImageEvidence(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const entry: Record<string, unknown> = { ...value };
+  if (typeof entry.observations === "string" &&
+      (entry.observation === undefined || entry.observation === entry.observations)) {
+    entry.observation = entry.observations;
+    delete entry.observations;
+  }
+  for (const key of ["matSurfaceEvidence", "matSurfaceReason", "visibleDetails", "summary", "description"]) {
+    delete entry[key];
+  }
+  return entry;
+}
+
 export const workerAnalysisSchema = z.object({
   physicalProductIdentity: shortText,
   visualEntities: shortText.describe("Required nonempty description of visible design elements and motifs."),
@@ -42,13 +58,14 @@ export const workerAnalysisSchema = z.object({
     useCases: shortTexts,
     buyerIntentKeywords: shortTexts,
   }).strict(),
-  evidence: z.array(z.object({
+  evidence: z.array(z.preprocess(normalizeImageEvidence, z.object({
     imageId: shortText,
-    observation: shortText,
+    observation: shortText.describe("One nonempty string describing this image, including any surface evidence."),
+    matSurface: z.enum(["coir", "regular", "uncertain"]).optional(),
     matchingWallet: z.enum(["visible", "absent", "uncertain"]).optional(),
     notebookSet: z.enum(["visible", "absent", "uncertain"]).optional(),
     overlays: galleryOverlaySchema.optional(),
-  }).strict()).min(1),
+  }).strict())).min(1),
 }).strict();
 
 const synthesizedTextControlSchema = z.object({
@@ -222,7 +239,7 @@ const ERROR_HINTS: Readonly<Record<string, string>> = {
   NEW_PRODUCT_PROFILE_REQUIRED: "Product does not match any configured product profile for this store; operator must add the new product type profile before retrying.",
   PRODUCT_PROFILE_AMBIGUOUS: "Visual evidence and breadcrumb could not disambiguate the store product profile; operator review required.",
   CUSTOMIZER_AUDIT_REQUIRED: 'Retry job_analyze_and_research with the full customizerAssessment citing firstImageId. Use a decision object such as {"action":"keep_current"} and preserve optionRoles.',
-  CUSTOMIZER_OPTION_ROLES_REQUIRED: "Retry job_analyze_and_research with the complete assessment. Supply optionRoles for the IDs in reasons using the source evidence. If none can be classified safely, submit optionRoles: [].",
+  CUSTOMIZER_OPTION_ROLES_REQUIRED: "Retry job_analyze_and_research with the complete assessment. Keep previous optionRoles and add exactly one role for every missing ID in reasons using the source evidence. If the full set cannot be classified safely, submit optionRoles: [].",
   CUSTOMIZER_AUDIT_INVALID: "Verify customizerAssessment confidence, reason, and kept control IDs against customizerDigest.",
   CUSTOMIZER_AUDIT_UNSAFE: "Ensure static designs use remove_customizer and custom designs use valid baseline control IDs or mark_error.",
   CUSTOMIZER_FORM_MISSING: "Neither saved snapshot has editable form controls for this visibly custom design. Report CUSTOMIZER_FORM_MISSING via job_patch_draft blocker.",

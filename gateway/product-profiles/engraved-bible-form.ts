@@ -105,5 +105,5 @@ export function projectEngravedBibleForm(source: ProductCustomization | null, re
     return { ...input, instructions, required: false, minLength: 0 };
   });
   const projected = { ...form, textInputs, optionGroups, conditionalRules: colorRules(form, optionGroups) };
-  return projectStoreForm(projected, group => removed?.has(group.id) || isSideSelector(group) || !group.options.length);
+  return projectStoreForm(projected, group => removed?.has(group.id) || isSideSelector(group) || !group.options.length, removed);
 }

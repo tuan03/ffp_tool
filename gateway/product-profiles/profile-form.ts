@@ -3,6 +3,8 @@ import { withoutColorFee } from "../../src/shared/customization-color";
 
 import { isColorGroup, projectFreeOptions } from "./color-form";
 import { isSideSelector, projectEngravedBibleForm } from "./engraved-bible-form";
+import { isOptionalExtra, optionalBranchIds } from "./optional-branches";
+import { projectReviewedSizes } from "./size-branches";
 import { BAG_KEY, COVER_KEY, isNotebookProfile, NIV_KEY, WALLET_KEY } from "./store-presets";
 import { projectStoreForm } from "./store-form";
 
@@ -14,6 +16,7 @@ export interface OptionRole {
 export interface ProfileFormContext {
   readonly profileKey: string;
   readonly optionOrder?: readonly string[];
+  readonly reviewedSizes?: boolean;
   readonly roles?: readonly OptionRole[];
 }
 
@@ -53,6 +56,10 @@ function classify(group: Record<string, unknown>, profile: ProfileFormContext): 
   const values = records(group.options).map(option => axis(String(option.label ?? "")));
   if (profile.profileKey === NIV_KEY && isSideSelector(group)) return "side";
   if (isColorGroup(group)) return "personalization";
+  if (profile.profileKey !== NIV_KEY && isOptionalExtra(group) && /\b(?:back|reverse)\s+(?:side\s+)?(?:design|print|printing)\b/.test(label)) return "service";
+  if (/^(?:item |product )?dimensions? l\s*[x×]\s*w$/.test(label)
+    || (/\b(?:thickness|gsm|weight)\b/.test(label) && values.every(value => /\d\s*gsm\b/.test(value)))) return "store_option";
+  if (/^(?:priority production|do you want your images processed in high definition)$/.test(label)) return "service";
   if (label === "image beautification options") {
     const raw = records(group.options).some(choice =>
       /^raw image(?:\s*[-–—:]\s*i confirm (?:the|my) image is clear[.!]?)?$/i.test(String(choice.label).trim())
@@ -89,17 +96,22 @@ function paidGroups(form: ProductCustomization): Record<string, unknown>[] {
 
 export function profileOptionEvidence(form: ProductCustomization | null, profile: ProfileFormContext = { profileKey: "" }): {
   personal: CustomizationOptionGroup[]; unresolved: CustomizationOptionGroup[];
+  optionalExtras: CustomizationOptionGroup[];
 } {
   const personal: CustomizationOptionGroup[] = [];
   const unresolved: CustomizationOptionGroup[] = [];
-  if (!form) return { personal, unresolved };
-  for (const group of paidGroups(form)) {
-    if (!validGroup(group)) continue;
+  const optionalExtras: CustomizationOptionGroup[] = [];
+  if (!form) return { personal, unresolved, optionalExtras };
+  const seen = new Set<string>();
+  for (const group of [...paidGroups(form), ...records(form.optionGroups)]) {
+    if (!validGroup(group) || seen.has(group.id)) continue;
+    seen.add(group.id);
     const role = classify(group, profile);
     if (role === "unknown") unresolved.push(group);
+    if (role === "personalization" && !isColorGroup(group) && isOptionalExtra(group)) optionalExtras.push(group);
     if (role === "personalization" && !form.optionGroups?.some(current => current.id === group.id)) personal.push(group);
   }
-  return { personal, unresolved };
+  return { personal, unresolved, optionalExtras };
 }
 
 // Some Amazon color labels include a size available only from that seller.
@@ -141,16 +153,21 @@ export function normalizeProfileForm(form: ProductCustomization | null, profile:
   const restored = new Set<string>();
   const paid = new Set(paidGroups(form));
   const selectors = new Set([...paid, ...records(form.optionGroups)]);
+  const extras: Record<string, unknown>[] = [];
+  const physical = new Set<string>();
   for (const group of selectors) {
     const id = String(group.id ?? "");
     let role = classify(group, profile);
     if (role === "side") continue;
-    if (paid.has(group) && role === "unknown" && validGroup(group)) {
+    if (validGroup(group)) {
       const matches = profile.roles?.filter(candidate => candidate.id === id);
-      if (matches?.length === 1) role = matches[0].role;
+      if (matches?.length === 1 && (role === "unknown" || (role === "personalization"
+        && !isColorGroup(group) && isOptionalExtra(group) && matches[0].role === "service"))) role = matches[0].role;
+      if (role === "service" && isOptionalExtra(group)) extras.push(group);
     }
     if (role === "store_option" || role === "service") {
       if (id) removed.add(id);
+      if (id && role === "store_option") physical.add(id);
     } else if (paid.has(group)) {
       if (role !== "personalization" || !validGroup(group)
         || (isColorGroup(group) && form.pricing?.designSelection?.choiceGroupIds?.includes(id))) throw new Error(conflict);
@@ -160,11 +177,14 @@ export function normalizeProfileForm(form: ProductCustomization | null, profile:
   const projected = projectFreeOptions({ form, include: (group): group is CustomizationOptionGroup =>
     validGroup(group) && (restored.has(group.id) || isColorGroup(group)) });
   if (!projected) return null;
-  assertIndependentControls(projected, removed, profile.profileKey);
-  const prepared = { ...projected, optionGroups: projected.optionGroups?.map(cleanColor) };
+  const excluded = optionalBranchIds(projected, extras);
+  for (const id of excluded) removed.add(id);
+  const resolved = profile.reviewedSizes ? projectReviewedSizes(projected, removed, physical) : projected;
+  assertIndependentControls(resolved, removed, profile.profileKey);
+  const prepared = { ...resolved, optionGroups: resolved.optionGroups?.map(cleanColor) };
   if (profile.profileKey === NIV_KEY) {
     // Keep side branches until back-only instructions have been derived.
     return projectEngravedBibleForm(prepared, removed);
   }
-  return projectStoreForm(prepared, group => removed.has(group.id));
+  return projectStoreForm(prepared, group => removed.has(group.id), excluded);
 }

@@ -8,6 +8,9 @@ import type { GptSeoJob } from "../../src/modules/custom-gpt-seo";
 import { resolveStoreProfile } from "../../src/modules/seo-content";
 import { getQueueSchemaSql } from "../custom-gpt-seo/postgres-database";
 import { buildDefaultProfilesForStore, productProfilePresetKey, ProductProfileRepository, storeProductProfileInputSchema } from "../product-profiles";
+import { resolveMatSurface } from "../product-profiles/mat-surface";
+import { COIR_MAT, REGULAR_MAT, rugMetafields, withRugSizes } from "../product-profiles/rug-specifications";
+import { applyProfileTemplate } from "../product-profiles/seo-input";
 import { workerAnalysisSchema } from "../seo-worker/mcp-server";
 import { compileStageInstructions } from "../seo-worker/prompt-compiler";
 import { SeoWorkerRepository } from "../seo-worker/repository";
@@ -25,6 +28,76 @@ function createPgliteDb(pg: PGlite) {
       ),
   };
 }
+
+test("Chillgen upgrades empty templates once without replacing custom settings", async () => {
+  const pg = await PGlite.create();
+  try {
+    await pg.exec(getQueueSchemaSql("public"));
+    const repo = new ProductProfileRepository(createPgliteDb(pg));
+    const store = "chillgen-real";
+    const [rect, round] = buildDefaultProfilesForStore(store);
+    const legacy = await repo.upsertProfile(store, { ...rect, isActive: false,
+      variants: rect.variants.slice(1), descriptionTemplate: { prefixHtml: "intro", suffixHtml: "", aiCopyRules: ["custom"] } });
+    const custom = await repo.upsertProfile(store, { ...round, descriptionTemplate: { ...round.descriptionTemplate, suffixHtml: "Custom" } });
+    const profiles = await repo.ensureStoreDefaultsSeeded(store);
+    const upgraded = profiles.find(p => p.profileKey === rect.profileKey);
+    assert.equal(upgraded?.version, legacy.version + 1);
+    assert.equal(upgraded.isActive, false);
+    assert.deepEqual(upgraded.variants, legacy.variants);
+    assert.equal(upgraded.descriptionTemplate.prefixHtml, "intro");
+    assert.deepEqual(profiles.find(p => p.profileKey === round.profileKey), custom);
+    assert.ok(profiles.some(p => p.profileKey === COIR_MAT));
+    assert.deepEqual(await repo.ensureStoreDefaultsSeeded(store), profiles);
+  } finally {
+    await pg.close();
+  }
+});
+
+test("Chillgen derives a single price-free guide from selected sizes", () => {
+  const guides = buildDefaultProfilesForStore("capozen").map(withRugSizes);
+  const examples = ["61 × 91.4 cm", "Ø 61 cm", "45.7 × 45.7 cm", "20\"x31\" (50.8 × 78.7 cm) + 20", "61 × 182.9 cm", "61 × 40.6 cm", "61 × 40.6 cm"];
+  for (const [i, template] of guides.entries()) {
+    const html = applyProfileTemplate("<p>Intro</p>", template);
+    assert.ok(html.includes(examples[i]), examples[i]);
+    assert.equal(applyProfileTemplate(html, template), html);
+    assert.equal(html.split("Size Guide").length, 2);
+    assert.doesNotMatch(html, /USD|\$/);
+    assert.equal(applyProfileTemplate("<h3>Technical Specifications</h3>", template), "<h3>Technical Specifications</h3>");
+  }
+  assert.deepEqual(rugMetafields(COIR_MAT).map(field => field.value).slice(0, 3), ["DES-05", "Doormat", "Faux Coir"]);
+  assert.equal(rugMetafields(COIR_MAT).some(f => f.key === "amazon_backing_material"), false);
+});
+
+test("MCP accepts Coir gallery notes without weakening the evidence contract", () => {
+  const schema = workerAnalysisSchema.shape.evidence;
+  const expected = { imageId: "image-1", observation: "Fibrous texture", matSurface: "coir", overlays: { tiled: false, regions: [] } };
+  const { observation, ...rest } = expected;
+  for (const count of [5, 9]) {
+    const images = Array.from({ length: count }, (_, i) => ({ ...rest, imageId: "image-" + (i + 1),
+      ...(count === 5 ? { observations: observation } : { observation }), matSurfaceEvidence: observation }));
+    assert.deepEqual(schema.parse(images), images.map(({ imageId }) => ({ ...expected, imageId })));
+  }
+  assert.deepEqual(schema.parse([{ ...expected, matSurfaceReason: "Coarse look", visibleDetails: "Pile", summary: "Mat", description: "Mat" }]), [expected]);
+  for (const invalid of [{ ...rest, matSurfaceEvidence: "coir" }, { ...rest, observations: " " },
+    { ...expected, matSurface: "natural" }, { ...expected, imageId: "" }, { ...expected, overlay: {} },
+    { ...expected, overlays: { tiled: "no" } }]) assert.equal(schema.safeParse([invalid]).success, false);
+  const prompt = compileStageInstructions({ stage: "OBSERVE_AND_ANALYZE", source: "amazon", remainingImagesCount: 0,
+    hasCustomizerAudit: false, hasWalletPolicy: false, hasDoormatProfiles: true });
+  assert.match(prompt, /"observation":.*"matSurface":/);
+});
+
+test("mat evidence only refines automatic doormats and conflicts require review", () => {
+  const evidence = { evidence: [{ imageId: "a", matSurface: "coir", observation: "Fibrous surface" }] };
+  assert.equal(workerAnalysisSchema.shape.evidence.parse(evidence.evidence)[0].matSurface, "coir");
+  assert.equal(resolveMatSurface(REGULAR_MAT, "etsy", {}, evidence, ["a"]), COIR_MAT);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "etsy", { chillgenMatChoice: COIR_MAT }, {}, []), COIR_MAT);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "etsy", {}, evidence, ["other"]), REGULAR_MAT);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "amazon", { sourceTitle: "Faux Coir Door Mat" }, {}, []), COIR_MAT);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "amazon", { productDetails: { Material: "Cotton" } }, evidence, ["a"]), undefined);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "amazon", { preset: REGULAR_MAT, chillgenPresetLocked: true }, evidence, ["a"]), REGULAR_MAT);
+  assert.equal(resolveMatSurface(REGULAR_MAT, "manual", {}, evidence, ["a"]), REGULAR_MAT);
+  assert.equal(resolveMatSurface("chillgen_rect_rug_v1", "amazon", {}, evidence, ["a"]), "chillgen_rect_rug_v1");
+});
 
 test("only the untouched Preaureum Bible Cover template upgrades once, keeping all sales settings", async () => {
   const legacy = {
@@ -132,7 +205,12 @@ test("starter profiles preserve store pricing and Etsy wallet evidence is scoped
   assert.deepEqual(bags[0]?.variants.map(v => v.price), [48.90, 68.90, 99.90]);
   assert.deepEqual(bags[1]?.variants.map(v => v.price), [48.90, 74.90, 68.90, 94.90, 99.90, 125.90]);
   const rugs = buildDefaultProfilesForStore("chillgen-real").map(profile => storeProductProfileInputSchema.parse(profile));
-  assert.deepEqual(rugs.map(p => p.variants.length), [4, 5, 6, 6, 3, 3]);
+  assert.deepEqual(rugs.map(p => p.variants.length), [4, 5, 6, 6, 3, 3, 3]);
+  assert.deepEqual(rugs[6]?.variants.map(v => v.price), [35.9, 50.9, 65.9]);
+  for (const rug of rugs) assert.match(rug.descriptionTemplate.suffixHtml, /amazon-product-specifications/);
+  assert.match(rugs[6]?.descriptionTemplate.suffixHtml ?? "", /Faux Coir/);
+  assert.doesNotMatch(rugs[6]?.descriptionTemplate.suffixHtml ?? "", /Rubber|Polyester|Flat Woven/);
+  assert.deepEqual(rugs[5]?.variants.map(v => v.price), [25.9, 29.9, 34.9]);
   assert.deepEqual(buildDefaultProfilesForStore("capozen"), rugs);
   assert.deepEqual(buildDefaultProfilesForStore("capozen-other"), []);
   const snapshot = { preset: "preaureum_handbag_v1", etsyCatalogOnly: true, etsyPriceProfile: "preaurem",
@@ -631,5 +709,16 @@ test("Store Product Profiles: per-store isolation, Jeminise 12-profile seed pari
     }
   } finally {
     await pg.close();
+  }
+});
+
+test("mixed material doormats use the first image only and default to regular", () => {
+  const snapshot = { customizationAuditSource: { pricing: { paidOptionGroups: [{
+    label: "Choose Doormat Material", options: [{ label: "Coir Doormat" }, { label: "Standard Doormat" }],
+  }] } } };
+  for (const [matSurface, key] of [["uncertain", REGULAR_MAT], ["regular", REGULAR_MAT], ["coir", COIR_MAT]]) {
+    const analysis = { evidence: [{ imageId: "other", observation: "Fibers", matSurface: "coir" },
+      { imageId: "first", observation: "Main surface", matSurface }] };
+    assert.equal(resolveMatSurface(COIR_MAT, "amazon", snapshot, analysis, ["first", "other"]), key);
   }
 });

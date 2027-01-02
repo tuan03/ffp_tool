@@ -1,3 +1,4 @@
+import { COIR_MAT, rugTemplate } from "./rug-specifications";
 import type { ProductProfileVariant, StoreProductProfileInput } from "./types";
 
 // Starter tables mirror the crawler's presets. Existing saved profiles stay authoritative.
@@ -65,6 +66,15 @@ const rugTables = [
       ["Large: 36\"x24\"", "DM-LG", 34.90],
     ],
   },
+  {
+    profileKey: COIR_MAT, displayName: "DES-05B Coir Doormat", shopifyProductType: "Doormat",
+    visualRecognitionGuide: "Door mat with coir or faux coir surface. Exclude other rug types and coconut artwork.",
+    sizes: [
+      ["Small: 24\"x16\"", "CDM-SM", 35.90],
+      ["Medium: 32\"x20\"", "CDM-MD", 50.90],
+      ["Large: 36\"x24\"", "CDM-LG", 65.90],
+    ],
+  },
 ] as const;
 
 const bagSizes = [
@@ -85,7 +95,7 @@ export function buildRugProfiles(): StoreProductProfileInput[] {
   return rugTables.map(({ sizes, ...profile }) => ({
     ...profile,
     isActive: true,
-    descriptionTemplate: emptyCopyTemplate(),
+    descriptionTemplate: rugTemplate(profile.profileKey),
     breadcrumbHints: [profile.shopifyProductType],
     optionOrder: [sizeOption],
     variants: sizes.map(([size, code, price]) => ({ options: { [sizeOption]: size }, code, price, currency: "USD" })),
